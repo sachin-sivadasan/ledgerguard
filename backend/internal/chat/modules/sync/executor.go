@@ -44,10 +44,14 @@ func (e *executor) triggerSync(ctx context.Context, call chat.ToolCall) chat.Too
 		return errorResult(call.ID, "sync service not available")
 	}
 
-	// Fire and forget — sync runs in background
+	// Fire and forget — sync runs in background. Detach from the chat request's
+	// cancellation but keep its values (request-scoped logger + request_id), so the
+	// triggered sync's logs stay attributable to the chat request that asked for it.
+	bgCtx := context.WithoutCancel(ctx)
+
 	if args.AppID != nil {
 		go func() {
-			_ = e.trigger.TriggerSync(context.Background(), *args.AppID)
+			_ = e.trigger.TriggerSync(bgCtx, *args.AppID)
 		}()
 		return chat.ToolResult{
 			ToolCallID: call.ID,
@@ -56,7 +60,7 @@ func (e *executor) triggerSync(ctx context.Context, call chat.ToolCall) chat.Too
 	}
 
 	go func() {
-		_ = e.trigger.TriggerSyncAll(context.Background())
+		_ = e.trigger.TriggerSyncAll(bgCtx)
 	}()
 	return chat.ToolResult{
 		ToolCallID: call.ID,

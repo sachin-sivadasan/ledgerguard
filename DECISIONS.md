@@ -1115,9 +1115,9 @@ much weight this decision can bear. The option space, for whenever it is revisit
 **Date:** 2026-09-27 (decision), recorded 2026-12-16
 **Status:** Accepted, **not deployed** — Phase 1 is built but unmerged (PR #108); Phases 2, 3
 and 5 are unbuilt. The host it targeted was lost (`docs/DISASTER_RECOVERY.md`).
-**An optional alternative is proposed in ADR-052** (Postgres sink behind an env gate). This
-ADR is **retained either way** — the two are kept side by side as a record of the options, not
-as a replacement. If 052 is chosen, note the choice here; do not delete this entry.
+**ADR-052 proposes an additional, env-gated Postgres sink that complements this entry** — it
+does not replace it. Vector tails stdout, so the two paths are independent and both can run;
+see ADR-052 for why `LOG_SINK` selects sinks rather than designs.
 
 **Context:**
 There was no centralized log store: structured JSON went to Docker's `json-file` driver and
@@ -1158,15 +1158,25 @@ technical property of Elasticsearch.
   make the store a searchable email index — decide before it ships (`future.md`, PII item).
 - MCP server pin is load-bearing: 0.2.0+ requires the ES v9 client, which ES 8.x rejects.
 
-### ADR-052: Log store = Postgres table behind an env gate (PROPOSED — OPTIONAL alternative to ADR-051)
+### ADR-052: Additional Postgres log sink, env-gated (PROPOSED — complements ADR-051)
 
 **Date:** 2026-12-16
-**Status:** **PROPOSED, OPTIONAL — no code written.**
-This does **not** supersede ADR-051. Both are retained deliberately: 051 is the Elasticsearch
-path, 052 is the Postgres path, and the two are kept side by side as a record of the option
-space. Read **050 → 051 → 052 in order** — 050 is how logs are written (settled), 051 and 052
-are two answers to where they go. Pick one when the host is rebuilt; neither is in force
-today, since nothing is deployed and PR #108 remains open.
+**Status:** **PROPOSED — no code written.**
+This **adds a sink; it does not replace ADR-051.** All three observability ADRs are part of
+one plan, read in order:
+- **ADR-050** — *how* logs are written (zap + ECS). **Built.**
+- **ADR-051** — Elasticsearch + Vector + MCP, for searchable history. **Planned.**
+- **ADR-052** — a Postgres sink **in addition**, switchable at runtime via `LOG_SINK`.
+
+**They do not compete, and the reason is structural:** Vector feeds Elasticsearch by tailing
+the container's **stdout** (`docs/LOGS_MCP_SETUP.md` Phase 3). The Postgres sink is a second
+zap core teed off the same logger. Neither reads the other's output, so enabling one has no
+effect on the other. `LOG_SINK` therefore selects sinks (`none` | `postgres`), it does not
+select *between designs*.
+
+*Corrected 2026-12-16: an earlier revision of this entry framed 051 and 052 as competing
+options to pick between, and said to choose one when the host is rebuilt. That was wrong —
+they are independent layers, and the env gate is what makes running both safe.*
 
 **Context:**
 ADR-051 chose a single-node Elasticsearch on the shared Hetzner box. It was never deployed
@@ -1267,7 +1277,9 @@ quality. Different constraints flip that.
 - Still does not provide alerting. Ops alerting remains a separate scheduler querying
   `sync_jobs` state (see `future.md`) — and that approach is now *more* coherent, since both
   it and this read from the same database.
-- **If this path is chosen:** note the choice in ADR-051 (keep that entry), close PR #108 with
-  a pointer here, and drop the `elasticsearch` service and `lg_esdata` volume from the branch.
-  If the ES path is chosen instead, this ADR stays as the recorded alternative and why it was
-  not taken.
+- **Sequencing with ADR-051:** the Postgres sink ships first — it needs only a migration and
+  a config flag, and it works the moment the API boots. The ES path (PR #108 → Phases 2/3/5)
+  follows when the host has room for it. Running both is the intended end state: Postgres for
+  cheap always-on queryability with PII redaction, ES for search quality and history.
+- If the box turns out not to have room for Elasticsearch, `LOG_SINK=postgres` alone is a
+  complete, useful configuration — which is the point of making the sink independent.

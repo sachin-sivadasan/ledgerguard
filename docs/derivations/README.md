@@ -30,10 +30,11 @@ trade-offs are the useful part.
 | 3 | `DECISIONS.md` ADR-051 | Where do logs go? — the Elasticsearch answer | Decided, never deployed |
 | 4 | `DECISIONS.md` ADR-052 + [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where do logs go? — the Postgres answer | **Proposed, optional** |
 
-ADR-051 and ADR-052 are **two answers to the same question**, retained in parallel rather than
-one superseding the other. ADR-052 carries a side-by-side comparison of all four store options
-(ES / Postgres / Loki / managed off-box). Neither is in force: nothing is deployed, and the
-choice gets made when the host is rebuilt.
+ADR-051 and ADR-052 are **two independent layers of one plan, not competing options.** Vector
+feeds Elasticsearch by tailing stdout; the Postgres sink is a second zap core teed off the same
+logger — neither reads the other's output, so both can run. `LOG_SINK` selects sinks, not
+designs. ADR-052 also carries a comparison of the four store options (ES / Postgres / Loki /
+managed off-box) for reference. Nothing is deployed yet.
 
 ## Reading one
 

@@ -160,8 +160,9 @@ it.** A log store nobody operates beats a better one nobody turned on.
   will not remain adequate if volume grows an order of magnitude.
 - **Tracing, metrics, frontend logs, PII review of message contents** — all still out of
   scope, as in the parent derivation.
-- **Any of it existing.** Nothing here is built. ADR-052 is `PROPOSED, OPTIONAL` and ADR-051
-  (the Elasticsearch path) is retained alongside it — the two are parallel answers to the same
-  question, not a replacement. Neither is in force; PR #108 is still open, and the choice gets
-  made when the host is rebuilt. ADR-052 carries a side-by-side comparison of all four store
-  options.
+- **Replacing ADR-051.** It does not. The Elasticsearch path (PR #108 → Phases 2/3/5) is a
+  separate layer fed by Vector tailing **stdout**, so it is unaffected by whether this sink is
+  enabled. Both are intended to run: Postgres for cheap always-on queryability with PII
+  redaction, ES for search quality and history. `LOG_SINK` turns this sink on and off; it does
+  not choose between designs.
+- **Any of it existing.** Nothing here is built.

@@ -11,6 +11,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 // Mock implementations
@@ -374,4 +375,50 @@ func (m *mockTransactionRepo) GetTransactionSummary(_ context.Context, _ uuid.UU
 
 func (m *mockAppRepoForSync) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
 	return nil
+}
+
+// ctxCapturingAppRepo records the context SyncApp reaches the repo layer with, then stops
+// the sync early (the error short-circuits SyncApp — we only care about the context).
+type ctxCapturingAppRepo struct {
+	*mockAppRepoForSync
+	gotCtx chan context.Context
+}
+
+func (m *ctxCapturingAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*entity.App, error) {
+	m.gotCtx <- ctx
+	return nil, errors.New("stop here — context already captured")
+}
+
+// TestTriggerSync_BackgroundContextKeepsRequestIDAndSurvivesCancel pins both halves of the
+// fire-and-forget contract: the background sync must (a) inherit the enqueuing request's
+// correlation id so its logs tie back to the click that started it, and (b) NOT be
+// cancelled when that request's context is cancelled, which happens as soon as the HTTP
+// handler returns. context.Background() satisfied (b) and silently broke (a).
+func TestTriggerSync_BackgroundContextKeepsRequestIDAndSurvivesCancel(t *testing.T) {
+	repo := &ctxCapturingAppRepo{
+		mockAppRepoForSync: &mockAppRepoForSync{},
+		gotCtx:             make(chan context.Context, 1),
+	}
+	svc := NewSyncService(&mockTransactionFetcher{}, nil, repo, nil, nil, nil)
+
+	parent := logging.ContextWithRequestID(context.Background(), "req-abc123")
+	parent, cancel := context.WithCancel(parent)
+
+	if err := svc.TriggerSync(parent, uuid.New(), uuid.New(), uuid.New()); err != nil {
+		t.Fatalf("TriggerSync returned error: %v", err)
+	}
+	// The request ends immediately — the background sync must outlive it.
+	cancel()
+
+	select {
+	case got := <-repo.gotCtx:
+		if id := logging.RequestIDFromContext(got); id != "req-abc123" {
+			t.Errorf("background context lost the request id: got %q, want %q", id, "req-abc123")
+		}
+		if err := got.Err(); err != nil {
+			t.Errorf("background context was cancelled with the request: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SyncApp never reached the repo layer — background sync did not start")
+	}
 }

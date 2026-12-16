@@ -92,11 +92,16 @@ func New(cfg Config) *chi.Mux {
 		MaxAge:           300,
 	}))
 
-	r.Use(chimw.Logger)
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.RequestID)
-	r.Use(lgmw.RequestLogger) // attach a request-scoped zap logger (request_id) to context
-	r.Use(lgmw.ResponseLogger)
+	r.Use(lgmw.RequestLogger)  // attach a request-scoped zap logger (request_id) to context
+	r.Use(lgmw.ResponseLogger) // the access log — structured, and carries request_id
+	// NOTE: chimw.Logger is deliberately NOT registered. It duplicated ResponseLogger
+	// (method/path/status/bytes/elapsed) but held its OWN log.Logger instance, which
+	// zap.RedirectStdLog does not bridge (it redirects only the stdlib package-global
+	// logger) — so it emitted plain ANSI-coloured text, not ECS JSON, and ran before
+	// chimw.RequestID so it never carried a request id either. See
+	// docs/derivations/logging-and-log-search.md, centrepiece category 6.
 
 	// Public routes
 	r.Get("/health", cfg.HealthHandler.Health)

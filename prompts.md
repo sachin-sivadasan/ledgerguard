@@ -2092,3 +2092,23 @@
 - Verified current (no change): `39-settings-preferences`, `05-sync-pipeline`, `31-queue-sync-system`.
 - All changed/new `.puml` pass `plantuml -checkonly`; Postman JSON valid.
 - **Flagged (not deleted, per directive):** `integrations/shopify/oauth` + `/callback` appear in the API map + Postman but no longer exist in `router.go` (only manual-token routes remain) — remove in a follow-up once confirmed. `docs/diagrams/frontend-screen-flow.excalidraw` (hand-laid, no Reports content) flagged for regeneration rather than risky hand-editing of its JSON.
+
+---
+
+### [2026-12-16] Context Restore + Logging Derivation + Observability ADRs
+
+**Original:**
+> I'm resuming this project after several months away. [...] reconstruct the project context from the existing files [...] Last things I remember: a logging system, and a Hetzner account block. [...] Then: use the derivations skill to write a WANT→NEED→ADD doc for this logging system, because I want to revisit later and introduce it in other projects.
+
+**Improved:**
+> (1) Reconstruct project state from the repo alone — git history, open PRs/issues, docs — without inventing missing context; identify what the "logging system" and "Hetzner account block" were. (2) Write a grounded `WANT→NEED→ADD` derivation of the logging subsystem with every ADD cited `file:line`, verified from code rather than from the runbook, unbuilt steps marked in the step. (3) Review it adversarially against the code and fold corrections in as dated lines. (4) Record the previously-undocumented decisions behind the stack as ADRs, honestly marking what was never evaluated. (5) Note deferred observability scope and an ops-alerting design in `future.md`.
+
+**Result:**
+- **Context restored:** "logging system" = PR #99 (zap + ecszap structured logging, merged). "Hetzner account block" = the Hetzner box (account K0387809126) **cancelled for non-payment in 2026-09**; Postgres + Redis data lost; `docs/DISASTER_RECOVERY.md` was the last thing written (now merged as PR #109). **Backend still down** — `api.ledgerspear.com` resolves but `/health` does not respond.
+- **NEW `docs/derivations/logging-and-log-search.md`** — 18-step chain, 59 cited `file:line` refs, reviewed against the code. Review **changed its conclusion**: the centrepiece listed 5 places `request_id` is absent and claimed completeness; there are **9**. Newly found: chi's own access log (`router.go:95`, registered before `RequestID`, and not bridged because chi holds its own `log.Logger`), panic stacks to stderr, `TriggerSync`'s `context.Background()` goroutine (`sync_service.go:135-141`), and `http.Server` with no `ErrorLog`. 11 dated corrections recorded in-step.
+- **Corrected two runbook claims:** `LOGS_MCP_SETUP.md` says "only two deliberate stdlib `log` calls remain" (there are **six**) and calls `RedirectStdLog` a third-party safety net (it is **load-bearing for the domain layer**, which may not import zap per CLAUDE.md §3).
+- **NEW `docs/derivations/log-store-postgres-proposed.md`** + `README.md` index with the 050→051→052 reading order.
+- **`DECISIONS.md` ADR-050/051/052** — zap+ecszap; ES+Vector+MCP-over-SSH; and Postgres-behind-an-env-gate as a **retained parallel option** (not a supersession), with a 4-option comparison table. 050/051 record honestly that **alternatives were never evaluated** and that `log/slog` has no counter-argument on record.
+- **`future.md`** — deferred observability scope + an ops-alerting design (alert on DB state, not log lines; external pinger + backup dead-man's-switch first; Watcher excluded by the ES basic licence).
+- **PII finding:** three sites log plaintext email addresses (`org_service.go:173`, `auth.go:115`, `email_noop.go:21`) — shipping log-shipping as specified would make the store searchable by customer email.
+- Merged PR #109 + #105. **PR #108 (Elasticsearch) deliberately left open** pending the ES-vs-Postgres choice.

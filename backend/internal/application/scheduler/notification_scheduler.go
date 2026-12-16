@@ -59,16 +59,23 @@ func (s *NotificationScheduler) Stop() {
 func (s *NotificationScheduler) run(ctx context.Context) {
 	defer close(s.doneCh)
 
+	// Per-iteration recovery: a recover at the top of run() would RETURN, silently
+	// ending the schedule after one panic. Wrapping each tick keeps it alive.
+	tick := func() {
+		defer logging.Recover(ctx, "notification-scheduler-tick")
+		s.checkAndSend(ctx)
+	}
+
 	ticker := time.NewTicker(s.checkInterval)
 	defer ticker.Stop()
 
 	// Check immediately on start
-	s.checkAndSend(ctx)
+	tick()
 
 	for {
 		select {
 		case <-ticker.C:
-			s.checkAndSend(ctx)
+			tick()
 		case <-s.stopCh:
 			logging.FromContext(ctx).Info("notification scheduler stopped")
 			return

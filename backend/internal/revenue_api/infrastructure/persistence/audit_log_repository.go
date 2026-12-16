@@ -87,11 +87,14 @@ func (r *PostgresAuditLogRepository) CreateAsync(auditLog *entity.AuditLog) {
 // asyncWorker processes audit logs from the channel
 func (r *PostgresAuditLogRepository) asyncWorker() {
 	for auditLog := range r.logChan {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := r.Create(ctx, auditLog); err != nil {
-			logging.FromContext(ctx).Error("failed to create audit log", zap.Error(err))
-		}
-		cancel()
+		func() {
+			defer logging.Recover(context.Background(), "revenue-api-audit-writer")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := r.Create(ctx, auditLog); err != nil {
+				logging.FromContext(ctx).Error("failed to create audit log", zap.Error(err))
+			}
+		}()
 	}
 }
 

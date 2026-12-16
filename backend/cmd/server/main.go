@@ -1015,6 +1015,10 @@ func run() error {
 		IdleTimeout:  60 * time.Second,
 	}
 
+	// DELIBERATELY NOT RECOVERED: a panic in the serving loop must terminate the
+	// process. A recovered ListenAndServe goroutine leaves a live process that
+	// serves nothing and still passes liveness checks. Supervision belongs above
+	// the process (docker restart policy), not inside it.
 	go func() {
 		zap.L().Info("server starting", zap.String("port", cfg.Server.Port))
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

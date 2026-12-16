@@ -10,6 +10,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 const (
@@ -68,6 +70,7 @@ func (c *MixpanelClient) SetUserProperties(_ context.Context, userID string, pro
 }
 
 func (c *MixpanelClient) send(url string, payload interface{}) {
+	defer logging.Recover(context.Background(), "mixpanel-send")
 	data, err := json.Marshal(payload)
 	if err != nil {
 		zap.L().Error("mixpanel payload marshal failed", zap.Error(err))

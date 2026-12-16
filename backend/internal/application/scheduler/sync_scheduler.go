@@ -48,17 +48,24 @@ func (s *SyncScheduler) Stop() {
 func (s *SyncScheduler) run(ctx context.Context) {
 	defer close(s.doneCh)
 
+	// Per-iteration recovery: a recover at the top of run() would RETURN, silently
+	// ending the schedule after one panic. Wrapping each tick keeps it alive.
+	tick := func() {
+		defer logging.Recover(ctx, "sync-scheduler-tick")
+		s.syncAll(ctx)
+	}
+
 	// Calculate time until next 00:00 or 12:00 UTC
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 
 	// Run initial sync
-	s.syncAll(ctx)
+	tick()
 
 	for {
 		select {
 		case <-ticker.C:
-			s.syncAll(ctx)
+			tick()
 		case <-s.stopCh:
 			logging.FromContext(ctx).Info("sync scheduler stopped")
 			return

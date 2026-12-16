@@ -164,14 +164,17 @@ func (s *InMemoryRateLimitStore) cleanup() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		s.mu.Lock()
-		now := time.Now()
-		for key, entry := range s.counters {
-			if now.After(entry.expiresAt) {
-				delete(s.counters, key)
+		func() {
+			defer logging.Recover(context.Background(), "rate-limiter-cleanup")
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			now := time.Now()
+			for key, entry := range s.counters {
+				if now.After(entry.expiresAt) {
+					delete(s.counters, key)
+				}
 			}
-		}
-		s.mu.Unlock()
+		}()
 	}
 }
 

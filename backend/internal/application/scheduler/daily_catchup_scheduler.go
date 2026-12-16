@@ -57,16 +57,23 @@ func (s *DailyCatchupScheduler) Stop() {
 func (s *DailyCatchupScheduler) run(ctx context.Context) {
 	defer close(s.doneCh)
 
+	// Per-iteration recovery: a recover at the top of run() would RETURN, silently
+	// ending the schedule after one panic. Wrapping each tick keeps it alive.
+	tick := func() {
+		defer logging.Recover(ctx, "daily-catchup-scheduler-tick")
+		s.check(ctx)
+	}
+
 	ticker := time.NewTicker(s.checkInterval)
 	defer ticker.Stop()
 
 	// Check immediately on start
-	s.check(ctx)
+	tick()
 
 	for {
 		select {
 		case <-ticker.C:
-			s.check(ctx)
+			tick()
 		case <-s.stopCh:
 			logging.FromContext(ctx).Info("daily catchup scheduler stopped")
 			return

@@ -75,3 +75,31 @@ func TestRecover_FallsBackToGlobalLogger(t *testing.T) {
 }
 
 var _ = zapcore.InfoLevel
+
+// The per-iteration pattern used by every ticker loop and queue consumer in this
+// codebase: recovery must wrap the WORK, not the loop. A recover placed at the top
+// of the goroutine returns when it fires, silently ending the schedule for the
+// process's lifetime — a stall that is harder to notice than a crash.
+func TestRecover_PerIterationKeepsLoopAlive(t *testing.T) {
+	var b strings.Builder
+	ctx := ContextWithLogger(context.Background(), newLogger(bufSyncer{b: &b}, "info", "test"))
+
+	runs := 0
+	tick := func() {
+		defer Recover(ctx, "test-tick")
+		runs++
+		if runs == 2 {
+			panic("bad item on the second tick")
+		}
+	}
+	for i := 0; i < 4; i++ {
+		tick()
+	}
+
+	if runs != 4 {
+		t.Errorf("loop stopped after the panic: ran %d of 4 iterations", runs)
+	}
+	if n := strings.Count(b.String(), "panic recovered in goroutine"); n != 1 {
+		t.Errorf("expected exactly 1 recovered-panic line, got %d", n)
+	}
+}

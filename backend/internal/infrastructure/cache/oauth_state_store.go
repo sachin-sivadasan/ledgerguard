@@ -1,10 +1,13 @@
 package cache
 
 import (
+	"context"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 // OAuthStateData holds the user info associated with an OAuth state
@@ -73,13 +76,16 @@ func (s *OAuthStateStore) cleanup() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		s.mu.Lock()
-		now := time.Now()
-		for state, data := range s.states {
-			if now.Sub(data.CreatedAt) > s.ttl {
-				delete(s.states, state)
+		func() {
+			defer logging.Recover(context.Background(), "oauth-state-cleanup")
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			now := time.Now()
+			for state, data := range s.states {
+				if now.Sub(data.CreatedAt) > s.ttl {
+					delete(s.states, state)
+				}
 			}
-		}
-		s.mu.Unlock()
+		}()
 	}
 }

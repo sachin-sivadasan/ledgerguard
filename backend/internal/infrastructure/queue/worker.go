@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -87,27 +88,59 @@ func (wp *WorkerPool) workerLoop(ctx context.Context, workerID string) {
 		default:
 		}
 
-		payload, err := Dequeue(ctx, wp.client, wp.queueKey, dequeueTimeout)
-		if err != nil {
-			if ctx.Err() != nil {
-				return // Context cancelled
+		// Per-iteration recovery. NOT a recover at the top of this function: that
+		// would return, retiring this worker for the process's lifetime and shrinking
+		// the pool silently. This covers the dequeue scaffolding; processJob has its
+		// own recovery for the job itself. `done` distinguishes "ctx cancelled, stop"
+		// from "keep polling" without letting a panic escape the goroutine.
+		done := func() (stop bool) {
+			// A recovered panic falls through to the named return (stop=false) and the
+			// loop re-polls. Sleep first: if the panic is in the dequeue scaffolding
+			// rather than one payload, an un-delayed retry spins at full CPU emitting a
+			// stack trace per iteration. The error path below already backs off.
+			defer func() {
+				if r := recover(); r != nil {
+					logging.FromContext(ctx).Error("panic recovered in goroutine",
+						zap.String("goroutine", "queue-worker-loop"),
+						zap.String("panic", fmt.Sprint(r)),
+						zap.String("stack", string(debug.Stack())))
+					time.Sleep(time.Second)
+				}
+			}()
+
+			payload, err := Dequeue(ctx, wp.client, wp.queueKey, dequeueTimeout)
+			if err != nil {
+				if ctx.Err() != nil {
+					return true // Context cancelled
+				}
+				logging.FromContext(ctx).Warn("dequeue error",
+					zap.String("worker_id", workerID),
+					zap.Error(err))
+				time.Sleep(time.Second)
+				return false
 			}
-			logging.FromContext(ctx).Warn("dequeue error",
-				zap.String("worker_id", workerID),
-				zap.Error(err))
-			time.Sleep(time.Second)
-			continue
-		}
 
-		if payload == nil {
-			continue // Timeout, no item
-		}
+			if payload == nil {
+				return false // Timeout, no item
+			}
 
-		wp.processJob(ctx, workerID, payload)
+			wp.processJob(ctx, workerID, payload)
+			return false
+		}()
+		if done {
+			return
+		}
 	}
 }
 
 func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *SyncJobPayload) {
+	// Per-job recovery: a panic in one job must not take down the worker (which would
+	// shrink the pool for the process's lifetime) or the process.
+	// NOTE: this ctx is the worker-pool context — the pool never rebinds a job-scoped
+	// logger (only the processors do, see processors/logging.go), so this line carries
+	// no job_id/app_id. Correcting that is a follow-up, not a claim made here.
+	defer logging.Recover(ctx, "queue-process-job")
+
 	jobID := payload.JobID
 
 	// Bug 2 fix: Acquire lock BEFORE MarkStarted to avoid bouncing processing→pending
@@ -251,18 +284,32 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	defer hbTicker.Stop()
 	defer lockTicker.Stop()
 
+	// Per-iteration recovery, NOT a recover at the top of this function. A top-level
+	// recover returns, which kills the heartbeat for the rest of the job — and a dead
+	// heartbeat is not merely a stall: periodic recovery gates on HasHeartbeat
+	// (recovery.go) and re-enqueues a job whose heartbeat has lapsed, so a panic here
+	// would silently start a SECOND worker on a still-running sync.
+	beat := func() {
+		defer logging.Recover(ctx, "queue-heartbeat-tick")
+		_ = wp.lockManager.Heartbeat(ctx, jobID)
+	}
+	extend := func() {
+		defer logging.Recover(ctx, "queue-lock-extend")
+		// Bug 12 fix: Ownership-aware lock extension
+		_, _ = wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+	}
+
 	// Initial heartbeat
-	_ = wp.lockManager.Heartbeat(ctx, jobID)
+	beat()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-hbTicker.C:
-			_ = wp.lockManager.Heartbeat(ctx, jobID)
+			beat()
 		case <-lockTicker.C:
-			// Bug 12 fix: Ownership-aware lock extension
-			_, _ = wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+			extend()
 		}
 	}
 }

@@ -1,0 +1,54 @@
+# Derivations
+
+A derivation is the **dependency argument** for a subsystem: why each part exists, in the
+order the parts became necessary. One file per subsystem or integration — deliberately
+crossing service boundaries, which is what per-service docs cannot do.
+
+A derivation is not a design doc (no alternatives weighed), not a spec (no acceptance
+criteria), and not a tutorial (no steps to follow). It answers one question: **why is this
+piece here** — and backwards: **what breaks if you remove it.**
+
+Each one is written in `WANT → need → ADD` steps, where every ADD names the real artefact
+and cites it `file:line`, and unbuilt steps are marked as unbuilt *in the step*. Written
+from the code, never from memory, and reviewed before publishing.
+
+| Derivation | Explains | Verified against |
+|---|---|---|
+| [logging-and-log-search.md](logging-and-log-search.md) | Why the logger is zap+ECS, why `request_id` exists in four forms to survive the hops it makes, and the nine places correlation stops (five by construction, four by accident — two of those on every request) | `bbce19b`, 2026-12-16 |
+| [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
+
+### The observability decision trail
+
+These four documents are meant to be read in order. Each answers a different question, and
+they are kept side by side on purpose — including the options not taken, because the
+trade-offs are the useful part.
+
+| Read | Document | Question it answers | Status |
+|---|---|---|---|
+| 1 | `logging-and-log-search.md` | How does logging work today, and where does correlation break? | Built (①-⑮), reviewed |
+| 2 | `DECISIONS.md` ADR-050 | Why zap + ECS field naming? | Settled, shipped |
+| 3 | `DECISIONS.md` ADR-051 | Where do logs go? — the Elasticsearch answer | Decided, never deployed |
+| 4 | `DECISIONS.md` ADR-052 + [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where do logs go? — the Postgres answer | **Proposed, optional** |
+
+ADR-051 and ADR-052 are **two answers to the same question**, retained in parallel rather than
+one superseding the other. ADR-052 carries a side-by-side comparison of all four store options
+(ES / Postgres / Loki / managed off-box). Neither is in force: nothing is deployed, and the
+choice gets made when the host is rebuilt.
+
+## Reading one
+
+Read the slab first — the whole chain is one code block, top to bottom. The `## Detail`
+toggles are there for the steps you stop at, not to be read in order. If a derivation has
+a centrepiece section between the slab and the detail, that is the question the document
+exists to settle; read it before the toggles.
+
+## Keeping them true
+
+A derivation is falsified by the system growing. Prefer statements of **what a piece is
+for** over statements of **where things appear** or **how many there are** — the first
+survives a refactor, the second does not.
+
+When you touch a subsystem that has a derivation, re-read the chain and ask whether each
+step's ADD is still the real one. **Add a dated line rather than silently rewriting** —
+the history of why a part changed is often the most useful thing in the file. If a
+correction changes what the document concludes, say so in the header.

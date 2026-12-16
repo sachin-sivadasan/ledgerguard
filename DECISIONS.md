@@ -1068,3 +1068,206 @@ Append `docker builder prune -f && docker image prune -f` to the documented rede
 - Each deploy leaves ~0 orphaned cache + no dangling images; disk stays flat.
 - `image prune` (no `-a`) only removes untagged images, so no running/tagged image of either co-hosted project is at risk; safe to run on the shared box.
 - Deferred safety net (as in checkoutmate): a `daemon.json` build-cache GC ceiling if the deploy-time prune is ever skipped — logged in future.md.
+
+### ADR-050: Structured logging = zap + ecszap (alternatives not evaluated)
+
+**Date:** 2026-09-27 (decision), recorded 2026-12-16
+**Status:** Adopted (shipped — PR #99)
+
+**Context:**
+The backend logged through the Go stdlib `log` package (~376 `log.Printf`/`Println` sites,
+grep-counted) with no structured logger and no correlation id, so a log line could not be
+filtered by app, org, or request. Fixing that required picking a structured logging library
+and an on-the-wire field schema.
+
+**Decision:**
+Use **zap v1.27.0** with the **`go.elastic.co/ecszap` v1.0.2** encoder, wired in
+`internal/infrastructure/logging`, so emitted fields are ECS-shaped (`@timestamp`,
+`log.level`, `message`, `service.name`, `service.version`).
+
+**Why, recorded honestly:** chosen for **parity with the `zoko-logs` stack already running on
+this machine** — the same Elasticsearch + MCP arrangement that already works there (see
+ADR-051). zap was the familiar default; **ECS follows from the store being Elasticsearch**,
+not from a property of the logger.
+
+**Alternatives were NOT evaluated at decision time.** Recorded so a future reader knows how
+much weight this decision can bear. The option space, for whenever it is revisited:
+- **`log/slog`** (Go stdlib since 1.21; this module is on go 1.25, `go.mod:3`) — satisfies
+  the same need with **zero dependencies**, and is unused anywhere in this tree. This is the
+  alternative a reviewer will raise first, and it has no recorded counter-argument.
+- zerolog / logrus — not considered.
+
+**Consequences:**
+- Field names match the Phase-2 Elasticsearch index template by construction, so the shipper
+  (`docs/LOGS_MCP_SETUP.md` Phase 3) stays a dumb pipe with no translation layer.
+- Two third-party dependencies where the stdlib would do, and **`ecszap` maintenance lags
+  zap** — smoke-test its output on upgrades.
+- `zap.RedirectStdLog` (installed in `Init`) bridges the **stdlib package-global** logger
+  only. A dependency holding its own `log.New(...)` is not bridged — chi's access logger does
+  exactly that, which is why an unstructured access line still escapes the pipeline. See
+  `docs/derivations/logging-and-log-search.md`, centrepiece category 6.
+- The domain layer may not import zap (CLAUDE.md §3), so its breadcrumbs stay on stdlib `log`
+  and reach the stream only via the bridge — losing `request_id`. That trade is a direct
+  consequence of this ADR; it is derived in full in the derivation above.
+
+### ADR-051: Log store = single-node Elasticsearch + Vector + MCP over SSH (parity choice)
+
+**Date:** 2026-09-27 (decision), recorded 2026-12-16
+**Status:** Accepted, **not deployed** — Phase 1 is built but unmerged (PR #108); Phases 2, 3
+and 5 are unbuilt. The host it targeted was lost (`docs/DISASTER_RECOVERY.md`).
+**An optional alternative is proposed in ADR-052** (Postgres sink behind an env gate). This
+ADR is **retained either way** — the two are kept side by side as a record of the options, not
+as a replacement. If 052 is chosen, note the choice here; do not delete this entry.
+
+**Context:**
+There was no centralized log store: structured JSON went to Docker's `json-file` driver and
+was read with `docker logs` on the shared Hetzner box. That gives no search, no history past
+container restarts, and no way for Claude to answer questions from real logs.
+
+**Decision:**
+Stand up **single-node Elasticsearch 8.15.3** bound to `127.0.0.1:9200` only, a **Vector**
+shipper reading the api container's Docker logs, and the
+**`@elastic/mcp-server-elasticsearch` MCP server pinned at 0.1.1**, reached over an **SSH
+tunnel** with a read-only, index-scoped API key. Phase order is fixed 1→5 and retention +
+mappings (Phase 2) must land before any document is indexed.
+
+**Why, recorded honestly:** **parity with the existing `zoko-logs` setup** — the same stack is
+already running and understood on this machine, and its MCP server already works
+(`docs/LOGS_MCP_SETUP.md:3-8`). Operational familiarity was the deciding factor, not a
+technical property of Elasticsearch.
+
+**Alternatives were NOT evaluated at decision time.** The option space for a revisit:
+- **Store:** Loki (far lighter for a shared box), ClickHouse, or simply logrotate + a nightly
+  off-box copy — all satisfy "a store that outlives the container". ES is the heaviest option
+  on a box already capped for RAM.
+- **Shipper:** Filebeat, Fluent Bit, Promtail.
+- **Access path:** Tailscale or WireGuard instead of an SSH tunnel. SSH was in practice forced
+  by an unstated constraint — *add no new daemon to the shared box* — not by the security
+  requirement, which several options meet.
+
+**Consequences:**
+- ES heap is capped at 512 MB with `mem_limit: 1200m` on a box shared with checkoutmate; the
+  15-day ILM delete exists to stop log volume filling a disk that is **not only ours**.
+- **The basic self-generated license excludes Watcher**, so log-based alerting is not
+  available from this stack — ElastAlert2 would be another container on the same constrained
+  box. This pushes ops alerting toward DB-state queries instead; see the ops-alerting entry in
+  `future.md`.
+- The read-only API key scopes to **indices, not tenants**: anyone who can query the store
+  reads every org's lines. `org_id` is a convenience filter, not an isolation boundary.
+- Three sites currently log plaintext email addresses, so shipping Phase 3 as specified would
+  make the store a searchable email index — decide before it ships (`future.md`, PII item).
+- MCP server pin is load-bearing: 0.2.0+ requires the ES v9 client, which ES 8.x rejects.
+
+### ADR-052: Log store = Postgres table behind an env gate (PROPOSED — OPTIONAL alternative to ADR-051)
+
+**Date:** 2026-12-16
+**Status:** **PROPOSED, OPTIONAL — no code written.**
+This does **not** supersede ADR-051. Both are retained deliberately: 051 is the Elasticsearch
+path, 052 is the Postgres path, and the two are kept side by side as a record of the option
+space. Read **050 → 051 → 052 in order** — 050 is how logs are written (settled), 051 and 052
+are two answers to where they go. Pick one when the host is rebuilt; neither is in force
+today, since nothing is deployed and PR #108 remains open.
+
+**Context:**
+ADR-051 chose a single-node Elasticsearch on the shared Hetzner box. It was never deployed
+(Phase 1 unmerged in PR #108, Phases 2/3/5 unbuilt) and the host it targeted was lost in
+2026-09 (`docs/DISASTER_RECOVERY.md`). Re-examining it before rebuilding surfaced three
+problems that are properties of the design, not of the outage:
+1. **It dies with the box.** The DR lesson was "a backup on the same box dies with the box";
+   logs are no different. Had the ES stack been running in 2026-09 it would have burned along
+   with the evidence of what happened.
+2. **Heaviest option, most constrained machine.** A JVM with a 512 MB heap on a box shared
+   with another product, which already needs disk-hygiene rules (ADR-049).
+3. **No alerting.** The basic self-generated licence excludes Watcher (ADR-051), so the chosen
+   store cannot do the one thing an operator most wants from a log store.
+
+A fourth consideration is a capability Postgres has and ES did not: ADR-051's read-only API key
+scopes to **indices, not tenants or fields**, and three code sites log plaintext email
+addresses — so that design could not expose logs for debugging without exposing customer
+emails.
+
+**Decision (proposed):**
+Write structured logs to a **Postgres table** in the database LedgerGuard already runs,
+**in addition to stdout**, behind an environment gate.
+
+- **Sink is additive, never a replacement.** stdout/`docker logs` keeps working exactly as
+  today (zap `zapcore.NewTee`, unused in the tree so far). If Postgres is unreachable —
+  precisely the incident where logs matter most — logging degrades to today's behaviour
+  instead of disappearing.
+- **Gate:** `LOG_SINK=none|postgres` on `LogConfig` (`internal/infrastructure/config/config.go:26-29`),
+  **defaulting to `postgres` in production** and following the `CheckRevoked: true` pattern
+  (`config.go:144`) of secure/useful-by-default-with-a-kill-switch. **Not opt-in.** Unlike a
+  normal feature flag, a log sink that is off does not withhold a feature — it **destroys
+  data permanently**: you cannot enable it after an incident and learn what happened. An
+  opt-in default reliably produces an empty store at the exact moment it is needed.
+- **Schema:** one table (next migration number is **000048**), ECS JSON in a `jsonb` column,
+  GIN index, plus typed/indexed columns for the correlation keys that the derivation
+  establishes as load-bearing: `request_id`, `org_id`, `app_id`, `job_id`, `level`, `ts`.
+- **Writes are async and batched** off the request path, bounded, and **drop rather than
+  block** when the buffer is full (an alert must never be able to stall a request).
+- **Retention** by a daily scheduler mirroring `AuditRetentionScheduler`
+  (`internal/application/scheduler/audit_retention_scheduler.go:19-48`) — `LOG_RETENTION_DAYS`,
+  defaulting to a real number (not 0), since these are operational records, not the
+  compliance records that justified `AUDIT_RETENTION_DAYS=0`.
+- **Access for Claude:** a Postgres MCP server pointed at a **read-only role scoped to a
+  redacting view**, not the table and not the product schema. The view drops or hashes
+  email fields, so log debugging cannot read customer PII — the gap ADR-051 had no answer for.
+
+**Alternatives considered (this time they were):**
+- **Keep ADR-051 (single-node ES).** Best full-text search and a proven MCP server, but all
+  three problems above stand. Rejected for this box.
+- **Loki + Promtail.** Much lighter than ES, no JVM. Rejected because Claude-queryability is
+  the actual goal and there is no first-party Loki MCP server comparable to `@elastic`'s —
+  it trades away the objective to save resources.
+- **Managed off-box (Better Stack / Axiom / Grafana Cloud free tier).** Strongest resilience
+  (survives host loss) and **alerting is bundled**, which fixes ADR-051's worst gap. Rejected
+  for now because logs carry customer store domains and emails, and `DECISIONS.md:316` sells
+  "user data never leaves our infrastructure" — shipping them to a vendor contradicts the
+  product's own positioning. **Revisit if that positioning changes.**
+- **Shared/external clusters belonging to another organisation.** Not an option at any price:
+  LedgerGuard's logs contain third-party personal data, and placing them on infrastructure
+  owned by a different company would make that company an unwitting processor with no DPA.
+  Copying an architecture is fine; sharing a cluster is not.
+
+**The option space side by side** (kept for reference — the point of retaining both 051 and 052
+is that the trade-offs stay legible, not that one "won"):
+
+| | ES on-box (051) | Postgres (052) | Loki | Managed off-box |
+|---|---|---|---|---|
+| New daemon to operate | Yes (JVM) | **None** | Yes | None |
+| RAM cost on shared box | ~1.2 GB | **~0** | Low | **0** |
+| Search quality | **Best** | Adequate | Label-based | Good |
+| Claude/MCP access | **Proven server** | Generic PG server | Weak/DIY | Vendor-dependent |
+| Can restrict PII from the log reader | No (index-scoped only) | **Yes (redacting view)** | No | Vendor-dependent |
+| Survives host loss | No | No | No | **Yes** |
+| Alerting included | **No** (basic licence) | No | Yes (Grafana) | **Yes** |
+| Cost | Free | Free | Free | Free tier, then paid |
+| Data leaves our infra | No | No | No | **Yes** |
+
+Reading of the table: **no option wins outright.** ES buys search and loses resources and PII
+control; Postgres buys simplicity and PII control and loses search quality; managed buys
+survivability and alerting and loses data residency — which is the one thing the product's
+positioning sells (`DECISIONS.md:316`). 052 is proposed because *for this box, at this volume,
+with Claude-queryability as the goal*, simplicity and PII control are worth more than search
+quality. Different constraints flip that.
+
+**Consequences:**
+- No new daemon, no JVM, nothing new to operate: one table in a database that is already
+  running, already monitored, and already backed up.
+- **The nightly `pg_dump` will balloon** unless the log table is excluded —
+  add `--exclude-table-data=logs` to the DR runbook §5 backup command. Logs are not worth
+  restoring; the product data is.
+- **Logs die with the database.** Same single-point failure as ES-on-the-same-box, which is
+  exactly why the stdout tee is non-negotiable. For true survivability, logs must leave the
+  box — see the managed-service alternative.
+- Not Elasticsearch-grade search: `jsonb` + GIN + `ILIKE` is adequate at single-API volume
+  and will not stay adequate if volume grows an order of magnitude.
+- Log writes share an instance with product data. Bounded async batching contains it; the
+  `LOG_SINK=none` kill switch is the escape hatch if it does not.
+- Still does not provide alerting. Ops alerting remains a separate scheduler querying
+  `sync_jobs` state (see `future.md`) — and that approach is now *more* coherent, since both
+  it and this read from the same database.
+- **If this path is chosen:** note the choice in ADR-051 (keep that entry), close PR #108 with
+  a pointer here, and drop the `elasticsearch` service and `lg_esdata` volume from the branch.
+  If the ES path is chosen instead, this ADR stays as the recorded alternative and why it was
+  not taken.

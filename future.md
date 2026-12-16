@@ -402,3 +402,94 @@ The Activation report (Growth · Archetype E, shipped) joins RELATIONSHIP_INSTAL
 - **Per-subscription event fetch** (`:62-85`): the processor iterates existing subscriptions to get shop GIDs, so it only fetches events for shops that **already have a subscription**. Installs by stores that never subscribed (the top of the funnel) are only captured via real-time webhooks, not backfill — so the install universe is still under-counted historically.
 - **Fix:** drive event fetch from the install-event/store universe (or a store list) rather than only existing subscriptions, so non-converting installs are captured. Then the funnel's Installs stage reflects reality. Same event pipeline also feeds the Installs report and Uninstall Context.
 - **Resolved (ADR-046):** the `DEV LIMIT` 10-subscription caps in the event + status processors, and the 1-month/12-month sync windows (now full history from `SyncHistoryStart`).
+
+## Observability — what the logging chain does NOT cover (P2, parked 2026-12-16)
+Deferred scope, lifted from the "What this does not include" section of
+`docs/derivations/logging-and-log-search.md` (the WANT→NEED→ADD derivation of the logging
+system). Parked for a later pass — nothing here is in progress. Steps ⑯-⑱ referenced below
+are the unbuilt phases of `docs/LOGS_MCP_SETUP.md` (ES store / retention+mappings /
+Vector shipper + MCP access).
+
+- **Metrics and traces.** Logs only. No Prometheus, no OpenTelemetry, no spans. `request_id`
+  is a correlation id, not a trace id — nothing propagates it to an external service and
+  nothing accepts an inbound `traceparent`. Decide deliberately if/when a second service
+  appears, because retrofitting trace context across the queue hop is the expensive part.
+- **Alerting.** Nothing watches these logs. No rule fires on an error rate, a sync
+  `partial_failure`, or the 503 repo-error signature. The runbook anticipates a
+  `/debug-ledgerguard` skill capturing query recipes after the first real debugging
+  session; that session has not happened.
+- **Frontend logs.** `frontend-flutter` is outside the chain entirely. Mixpanel analytics
+  exists separately and is not part of this pipeline.
+- **The audit log is NOT this.** `audit_logs` is a product feature with its own retention
+  (`AUDIT_RETENTION_DAYS`, **default 0 = keep forever**) and its own GDPR exposure — it
+  stores request IPs + user agents. It is a database table, not a log stream, and ⑰'s
+  15-day ILM cliff has nothing to do with it. Do not conflate the two when reasoning about
+  retention commitments. **Action when the host returns: set a real retention value** — the
+  machinery shipped in PR #94 and is switched off.
+- **Log-based access control.** The read-only ES key in ⑱ scopes to **indices, not tenants**.
+  Anyone who can query the store reads every org's lines; `org_id` is a filter for
+  convenience, not an isolation boundary.
+- **PII review of log contents.** Nothing audits what gets written into `message` fields or
+  structured values. **Corrected 2026-12-16 — this is not merely a future risk: three sites
+  already log plaintext email addresses**, `application/service/org_service.go:173`,
+  `interfaces/http/middleware/auth.go:115` (which also logs `firebase_uid`), and
+  `infrastructure/external/email_noop.go:21` (`zap.String("to", msg.To)`). Combined
+  with the index-not-tenant scoping above, shipping Phase 3 as specified turns the log store
+  into a searchable email index. **Decide before ⑱ ships** — drop the field or hash it;
+  cheap now, a reindex later. Related: the revenue-API audit sanitiser's denylist
+  (`revenue_api/.../audit_logger.go:116-119`) is substring-based and has no `email`/`mail`
+  entry, so an `?email=` query param would be captured verbatim (latent — no such endpoint
+  today).
+- **Any of ⑯-⑱ actually working.** Stated loudly because the derivation reads as a finished
+  system and is not: no log store running, nothing shipping to one, no MCP connection. What
+  exists today is well-structured ECS JSON going to `docker logs` — on a host that is itself
+  currently down (`docs/DISASTER_RECOVERY.md`). ⑯ is written but unmerged (PR #108).
+
+## Ops alerting — design + rule table (P2, parked 2026-12-16)
+Nothing watches the system today (see the Observability section above). This is the agreed
+shape when it gets picked up. **Distinction that matters:** *product* alerts ("this merchant
+is churning" → the user) already exist — `application/scheduler/notification_scheduler.go`,
+FCM via `infrastructure/external/firebase_messaging.go:35`, per-user prefs, device tokens.
+*Ops* alerts ("the system is broken" → us) do not exist at all. This entry is ops only.
+
+**Core design call: alert on STATE, not on log lines.** Most of what we'd want to know
+already has a DB row — `sync_jobs.status` carries `partial_failure`
+(`domain/entity/sync_job.go:18`, set at `queue/processors/full_sync_processor.go:204`).
+Querying that column beats pattern-matching log text: it can't break when someone rewords a
+log string, and **it works today without Elasticsearch**. Log-based rules only earn their
+place for things with no state record (panics, 5xx spikes) — a later, smaller slice.
+
+### Rule table (deliberately short — a muted alerting system is worse than none)
+| Alert | Source | Why |
+|---|---|---|
+| `/health` unreachable 2 min | External pinger | Host/container death |
+| Nightly backup ping missing | Dead-man's switch | Silent data-loss risk |
+| Sync `failed` / `partial_failure` | `sync_jobs` table | Core pipeline broken |
+| No successful sync in 24h for an active app | `sync_jobs` table | Catches *stopped*, not just *failed* |
+| Postgres or Redis unreachable | Deepened `/health` | Everything else is downstream |
+
+### Implementation order
+1. **External black-box check — no code, ~10 min, free.** Healthchecks.io / UptimeRobot /
+   Better Stack hitting `GET /health` (`interfaces/http/router/router.go:102`). Covers the
+   one case nothing internal can: the whole box is gone — which is what happened in 2026-09.
+   An internal watcher is the thing that dies in that scenario. **Can be set up before the
+   host returns**, so it's watching from the moment DNS repoints. Add a **dead-man's-switch**
+   on the DR runbook §5 `pg_dump` cron (cron pings on success; alert when pings stop) —
+   backup-didn't-run is silent by nature.
+2. **`ops_alert_scheduler.go`** beside the existing four in `application/scheduler/`. Every
+   ~15 min, query the rule table's DB-sourced conditions. Needs: **dedupe/cooldown** (one
+   alert per condition per hour via a Redis key + TTL) and a **kill switch**
+   (`OPS_ALERTS_ENABLED`) — an alerting loop that fires every tick during an outage is how
+   people learn to ignore alerts.
+3. **Delivery = Telegram/Slack webhook, not email.** The `EmailSender` seam from PR #98
+   exists but is a no-op (`infrastructure/external/email_noop.go:20`); real email means a
+   provider + SPF/DKIM/warmup. A webhook sender implementing the same interface is one HTTP
+   POST. (Note `email_noop.go:21` currently logs the recipient address — see the PII item.)
+4. **Log-based rules: DEFER until ES is running and has spare RAM.** Trap to know first:
+   Phase 1's compose sets `xpack.license.self_generated.type=basic`, and **Watcher is not in
+   the basic license** — so log-based alerting means ElastAlert2, another container on a box
+   already capped at 512 MB ES heap and shared with checkoutmate. Not worth it for the
+   handful of rules that genuinely need log text.
+
+**Blocked on:** a running host for 2-3 (1 is not blocked). Step 2 is TDD-able offline
+against a fake clock + stub sender, so it can be built before the host returns.

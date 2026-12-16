@@ -28,7 +28,14 @@ func NewAuditRetentionScheduler(svc *service.AuditRetentionService) *AuditRetent
 func (s *AuditRetentionScheduler) Start(ctx context.Context) {
 	logging.FromContext(ctx).Info("audit retention scheduler started (daily)")
 	go func() {
-		s.svc.PruneOnce(ctx, time.Now().UTC())
+		// Per-iteration recovery, NOT one defer at the top of the goroutine: a
+		// top-level recover would return and silently end the schedule after the
+		// first panic. Wrapping each run keeps the ticker alive.
+		prune := func() {
+			defer logging.Recover(ctx, "audit-retention-prune")
+			s.svc.PruneOnce(ctx, time.Now().UTC())
+		}
+		prune()
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
 		for {
@@ -38,7 +45,7 @@ func (s *AuditRetentionScheduler) Start(ctx context.Context) {
 			case <-s.stopCh:
 				return
 			case <-ticker.C:
-				s.svc.PruneOnce(ctx, time.Now().UTC())
+				prune()
 			}
 		}
 	}()

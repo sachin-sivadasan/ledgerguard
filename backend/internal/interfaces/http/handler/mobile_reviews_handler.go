@@ -93,11 +93,19 @@ func (h *MobileReviewsHandler) GetMobileReviews(w http.ResponseWriter, r *http.R
 	var wg sync.WaitGroup
 	if digitsOnly.MatchString(links.IosAppID) {
 		wg.Add(1)
-		go func() { defer wg.Done(); resp.AppStore = h.appleBlock(r.Context(), links.IosAppID) }()
+		go func() {
+			defer wg.Done()
+			defer logging.Recover(r.Context(), "mobile-reviews-apple")
+			resp.AppStore = h.appleBlock(r.Context(), links.IosAppID)
+		}()
 	}
 	if packageFormat.MatchString(links.PlayPackage) {
 		wg.Add(1)
-		go func() { defer wg.Done(); resp.GooglePlay = h.googleBlock(r.Context(), links.PlayPackage) }()
+		go func() {
+			defer wg.Done()
+			defer logging.Recover(r.Context(), "mobile-reviews-google")
+			resp.GooglePlay = h.googleBlock(r.Context(), links.PlayPackage)
+		}()
 	}
 	wg.Wait()
 
@@ -121,8 +129,16 @@ func (h *MobileReviewsHandler) appleBlock(ctx context.Context, iosAppID string) 
 		wg      sync.WaitGroup
 	)
 	wg.Add(2)
-	go func() { defer wg.Done(); sum, sumErr = h.store.AppleLookup(ctx, iosAppID, "us") }()
-	go func() { defer wg.Done(); reviews, revErr = h.store.AppleReviews(ctx, iosAppID, "us") }()
+	go func() {
+		defer wg.Done()
+		defer logging.Recover(ctx, "mobile-reviews-apple-lookup")
+		sum, sumErr = h.store.AppleLookup(ctx, iosAppID, "us")
+	}()
+	go func() {
+		defer wg.Done()
+		defer logging.Recover(ctx, "mobile-reviews-apple-reviews")
+		reviews, revErr = h.store.AppleReviews(ctx, iosAppID, "us")
+	}()
 	wg.Wait()
 
 	if sumErr != nil {

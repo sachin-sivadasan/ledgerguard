@@ -44,6 +44,7 @@ func (s *AuditService) Log(
 
 	// Log asynchronously to avoid blocking the main request
 	go func() {
+		defer logging.Recover(ctx, "audit-log-write")
 		if err := s.repo.Create(context.Background(), auditLog); err != nil {
 			logging.FromContext(ctx).Error("Failed to create audit log", zap.Error(err))
 		}

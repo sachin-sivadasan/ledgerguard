@@ -19,6 +19,7 @@ from the code, never from memory, and reviewed before publishing.
 | [ledger-rebuild.md](ledger-rebuild.md) | How raw transactions become subscriptions and snapshots: the ten inference rules applied to Shopify data (two with a recorded reason), what "price" means, and why every sync destroys `subscription_events` | `9ae472e`, 2026-12-16 |
 | [risk-and-cancel-trap.md](risk-and-cancel-trap.md) | Why a Shopify cancel is not churn, which of seven rules actually writes `risk_state`, and why CLAUDE.md §13 documents a function with no production caller | `67c0a95`, 2026-12-16 |
 | [demo-mode.md](demo-mode.md) | The mock/live boundary across 33 providers and two server-side handlers: what demo mode is for (recorded three times, incompatibly), and the seven places fabricated data reaches a paying user | `cd1b7a4`, 2026-12-17 |
+| [auth-and-tenancy.md](auth-and-tenancy.md) | Firebase sign-in → org membership → partner account → one app's financials: the fifteen points that resolve who may see what, four denial codes for one question, and the admin gate that cannot say no | `0fefb4b`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
 
 ### The observability decision trail

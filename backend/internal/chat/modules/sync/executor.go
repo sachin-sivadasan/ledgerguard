@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/chat"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 // SyncTrigger abstracts the sync service so the module doesn't import application layer.
@@ -51,6 +53,7 @@ func (e *executor) triggerSync(ctx context.Context, call chat.ToolCall) chat.Too
 
 	if args.AppID != nil {
 		go func() {
+			defer logging.Recover(bgCtx, "chat-trigger-sync")
 			_ = e.trigger.TriggerSync(bgCtx, *args.AppID)
 		}()
 		return chat.ToolResult{
@@ -60,6 +63,7 @@ func (e *executor) triggerSync(ctx context.Context, call chat.ToolCall) chat.Too
 	}
 
 	go func() {
+		defer logging.Recover(bgCtx, "chat-trigger-sync-all")
 		_ = e.trigger.TriggerSyncAll(bgCtx)
 	}()
 	return chat.ToolResult{

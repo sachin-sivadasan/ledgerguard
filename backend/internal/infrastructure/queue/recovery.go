@@ -163,13 +163,20 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 // StartPeriodicRecovery runs periodic recovery checks
 func (rs *RecoveryService) StartPeriodicRecovery(ctx context.Context) {
 	go func() {
+		// Per-iteration recovery (see audit_retention_scheduler): a top-level
+		// recover would end periodic recovery after a single panic, which is the
+		// quietest possible failure for a crash-recovery service.
+		sweep := func() {
+			defer logging.Recover(ctx, "queue-periodic-recovery")
+			rs.recoverStuckJobs(ctx)
+		}
 		ticker := time.NewTicker(rs.interval)
 		defer ticker.Stop()
 
 		for {
 			select {
 			case <-ticker.C:
-				rs.recoverStuckJobs(ctx)
+				sweep()
 			case <-rs.stopCh:
 				return
 			case <-ctx.Done():

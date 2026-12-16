@@ -134,6 +134,7 @@ func (s *SyncService) WithReadModelBuilder(builder ReadModelRebuilder) *SyncServ
 // Used as a fallback when queue-based sync is not enabled.
 func (s *SyncService) TriggerSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID) error {
 	go func() {
+		defer logging.Recover(ctx, "sync-service-trigger")
 		// Detach from the request's cancellation (the handler returns immediately) but KEEP
 		// its values — the request-scoped logger and request_id — so the background sync's
 		// logs tie back to the click that triggered it. context.Background() would drop both.

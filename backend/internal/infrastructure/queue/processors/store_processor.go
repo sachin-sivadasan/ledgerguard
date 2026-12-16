@@ -12,6 +12,8 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 // storeBrandWorkers controls concurrent HTTP fetches.
@@ -139,6 +141,7 @@ func (p *StoreProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 		go func(d string) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer logging.Recover(ctx, "store-processor-brand-fetch")
 
 			shop, err := p.brandFetcher.FetchBrand(ctx, d)
 			if err != nil {

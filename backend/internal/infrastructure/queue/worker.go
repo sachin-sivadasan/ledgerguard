@@ -87,27 +87,45 @@ func (wp *WorkerPool) workerLoop(ctx context.Context, workerID string) {
 		default:
 		}
 
-		payload, err := Dequeue(ctx, wp.client, wp.queueKey, dequeueTimeout)
-		if err != nil {
-			if ctx.Err() != nil {
-				return // Context cancelled
+		// Per-iteration recovery. NOT a recover at the top of this function: that
+		// would return, retiring this worker for the process's lifetime and shrinking
+		// the pool silently. This covers the dequeue scaffolding; processJob has its
+		// own recovery for the job itself. `done` distinguishes "ctx cancelled, stop"
+		// from "keep polling" without letting a panic escape the goroutine.
+		done := func() bool {
+			defer logging.Recover(ctx, "queue-worker-loop")
+
+			payload, err := Dequeue(ctx, wp.client, wp.queueKey, dequeueTimeout)
+			if err != nil {
+				if ctx.Err() != nil {
+					return true // Context cancelled
+				}
+				logging.FromContext(ctx).Warn("dequeue error",
+					zap.String("worker_id", workerID),
+					zap.Error(err))
+				time.Sleep(time.Second)
+				return false
 			}
-			logging.FromContext(ctx).Warn("dequeue error",
-				zap.String("worker_id", workerID),
-				zap.Error(err))
-			time.Sleep(time.Second)
-			continue
-		}
 
-		if payload == nil {
-			continue // Timeout, no item
-		}
+			if payload == nil {
+				return false // Timeout, no item
+			}
 
-		wp.processJob(ctx, workerID, payload)
+			wp.processJob(ctx, workerID, payload)
+			return false
+		}()
+		if done {
+			return
+		}
 	}
 }
 
 func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *SyncJobPayload) {
+	// Per-job recovery: a panic in one job must not take down the worker (which would
+	// shrink the pool for the process's lifetime) or the process. Carries the job's
+	// correlation fields so the panic lands inside that sync's story.
+	defer logging.Recover(ctx, "queue-process-job")
+
 	jobID := payload.JobID
 
 	// Bug 2 fix: Acquire lock BEFORE MarkStarted to avoid bouncing processing→pending
@@ -246,6 +264,7 @@ func (wp *WorkerPool) reEnqueueWithBackoff(ctx context.Context, workerID string,
 }
 
 func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID, syncType, workerID string) {
+	defer logging.Recover(ctx, "queue-heartbeat-loop")
 	hbTicker := time.NewTicker(wp.lockManager.HeartbeatInterval())
 	lockTicker := time.NewTicker(wp.lockManager.LockExtensionInterval())
 	defer hbTicker.Stop()

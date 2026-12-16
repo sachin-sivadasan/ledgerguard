@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 // Cache defines the interface for caching operations
@@ -194,14 +196,17 @@ func (c *InMemoryCache) cleanup() {
 	for {
 		select {
 		case <-ticker.C:
-			c.mu.Lock()
-			now := time.Now()
-			for key, e := range c.items {
-				if !e.expiresAt.IsZero() && now.After(e.expiresAt) {
-					delete(c.items, key)
+			func() {
+				defer logging.Recover(context.Background(), "cache-cleanup")
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				now := time.Now()
+				for key, e := range c.items {
+					if !e.expiresAt.IsZero() && now.After(e.expiresAt) {
+						delete(c.items, key)
+					}
 				}
-			}
-			c.mu.Unlock()
+			}()
 		case <-c.stopCh:
 			return
 		}

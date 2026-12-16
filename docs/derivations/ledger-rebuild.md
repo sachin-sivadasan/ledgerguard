@@ -260,7 +260,9 @@ double-run harmless is ⑪–⑬ below.
                     its metadata.
 
 ⑭ WANT: the lifecycle history of a subscription survives, for churn analysis and audit
-        ⟹ ADD (NOT BUILT — the opposite is built): subscription_events.subscription_id is
+        └─ need: those rows outlive the subscription rows ⑪ replaces — so their identity
+                 cannot be a foreign key to a row the rebuild deletes and re-creates
+           ⟹ ADD (NOT BUILT — the opposite is built): subscription_events.subscription_id is
                   `REFERENCES subscriptions(id) ON DELETE CASCADE`
                   (migrations/000023_create_subscription_events_table.up.sql:5), its own
                   header calling it "all state transitions for churn analysis and auditing".

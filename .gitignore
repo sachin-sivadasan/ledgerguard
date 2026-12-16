@@ -84,3 +84,4 @@ backend/server
 # Firebase local build/cache
 frontend/app/.firebase/
 **/.firebase/
+.superpowers/

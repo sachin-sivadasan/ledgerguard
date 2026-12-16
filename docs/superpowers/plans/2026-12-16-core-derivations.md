@@ -23,6 +23,26 @@ Write one derivation per subsystem into `docs/derivations/`, using the
 - Shape per the skill: title · `Verified against <repo>@<sha>, <date>.` · one bold
   sentence · the chain in ONE fenced slab · centrepiece (only if there is one) ·
   `## Detail` toggles · `## The reusable core = N pieces` · `## What this does not include`.
+- **Every step has all three lines, in order: `WANT:` → `└─ need:` → `⟹ ADD:`.**
+  A step that jumps from WANT to ADD asserts a conclusion without saying what would
+  have to be true for it, which is the whole argument. This is checked mechanically
+  before any task is committed — the counts of WANT, `└─ need:` and `⟹ ADD` inside the
+  slab must be equal and must equal the step count:
+  ```bash
+  python3 - <<'EOF'
+  import pathlib
+  s = pathlib.Path("docs/derivations/<file>.md").read_text().split("\n")
+  f = [i for i,l in enumerate(s) if l.strip()=="```"]; slab = s[f[0]+1:f[1]]
+  w=sum("WANT:" in l for l in slab); n=sum("└─ need:" in l for l in slab); a=sum("⟹ ADD" in l for l in slab)
+  print(w, n, a, "OK" if w==n==a else "BROKEN")
+  EOF
+  ```
+  (Task 2 shipped with 18 WANTs, 18 ADDs and 17 needs — the missing one was on its most
+  consequential step. Two review passes checking whether claims were TRUE both missed it,
+  because neither was checking whether steps were COMPLETE.)
+- `CHOICE:` stays optional — but an inference the repo never justified is close to an
+  unmarked choice. Where you record an inference with no recorded reason, consider whether
+  it is really a CHOICE and mark it if so. Do not force one onto a genuinely forced step.
 - One ADD per step. No forward references. Number the steps.
 - Keep each file under ~400 lines.
 

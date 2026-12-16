@@ -17,6 +17,7 @@ from the code, never from memory, and reviewed before publishing.
 | [logging-and-log-search.md](logging-and-log-search.md) | Why the logger is zap+ECS, why `request_id` exists in four forms to survive the hops it makes, and the nine places correlation stops (five by construction, four by accident — two of those on every request) | `bbce19b`, 2026-12-16 |
 | [sync-pipeline.md](sync-pipeline.md) | One click to a finished sync: enqueue, worker pool, locks and heartbeats, the three-wave order, crash recovery — and the lost bug numbers (the queue's "Bug N fix" comments resolve nowhere; their reasons live under a different numbering that diverges after 10) | `411b7b1`, 2026-12-16 |
 | [ledger-rebuild.md](ledger-rebuild.md) | How raw transactions become subscriptions and snapshots: the ten inference rules applied to Shopify data (two with a recorded reason), what "price" means, and why every sync destroys `subscription_events` | `9ae472e`, 2026-12-16 |
+| [risk-and-cancel-trap.md](risk-and-cancel-trap.md) | Why a Shopify cancel is not churn, which of seven rules actually writes `risk_state`, and why CLAUDE.md §13 documents a function with no production caller | `67c0a95`, 2026-12-16 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
 
 ### The observability decision trail

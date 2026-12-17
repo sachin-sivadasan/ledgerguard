@@ -336,3 +336,20 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [ ] Billing auto-pay + low-balance alert — the actual cause of the September loss, and
       the one item no script here addresses
 
+## Tenant isolation batch — F6, F7, F8, F12 (2026-12-17)
+
+- [x] F6 test fails on the old code with **200 and another org's reviews**; passes after
+- [x] Checked the other three `appRepo.FindByID` call sites in handlers — `sync.go:101`,
+      `queue_sync.go:60,229` already ownership-check. Only `review.go` was open
+- [x] F8 covers all six entry points, asserts no state change AND no audit row on rejection
+- [x] F8 keeps the same-org path working (suspend + remove succeed)
+- [x] F7: ten pre-existing resolver tests went red with "authentication required" after the
+      gate — one per resolver — then were given an authenticated context
+- [x] Chat tool calls still authorize: `handler.go:106` threads `r.Context()` through
+      `RouteToolCall` → `ExecuteTool`, so the user reaches the resolver
+- [x] `authorizeApp` placed in `helpers.go`, outside what gqlgen regenerates
+- [x] `go build ./...` clean, `gofmt` clean, full suite green apart from the pre-existing F71
+- [ ] Exercised against a real database / live request path — no host
+- [ ] Frontend impact of 404-instead-of-200 on these paths not checked — none expected,
+      since every one of them was serving data the client never had a legitimate id for
+

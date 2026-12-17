@@ -2990,3 +2990,40 @@ cause. The test harness also fooled itself once — 400 repeated bytes gzip to ~
 "too small" case passed a dump that should have cleared the floor.
 
 **Not installed.** There is no host. Install is step 4's first task, not a follow-up.
+
+---
+
+## 2026-12-17 — Tenant isolation batch (F6, F7, F8, F12)
+
+Four findings, one shape: **an ID arrives from the client and nothing checks it belongs to
+the caller.** Fixed together so the answer is consistent — resolve the caller's scope, compare,
+and return *not found* rather than *forbidden*, because confirming an ID exists in another
+tenant is itself the leak.
+
+| Commit | Finding | What changed |
+|--------|---------|--------------|
+| `2fa6bef` | F6 | `ReviewHandler.findApp` UUID branch → `resolveAppFromRequest` |
+| `860d843` | F8 | Org check on six member-management entry points |
+| `33b34ac` | F7 | `authorizeApp` on all nine unscoped chat GraphQL resolvers |
+| `e845225` | F12 | `hmac.Equal` for the internal service key |
+
+| File | Change |
+|------|--------|
+| `backend/internal/interfaces/http/handler/review.go` | `findApp` returns `*appLookupError`; UUID branch ownership-checked |
+| `backend/internal/interfaces/http/handler/review_tenant_test.go` | NEW — cross-org denied, own app allowed |
+| `backend/internal/application/service/org_service.go` | `ErrMemberNotInOrg`, `ErrInvitationNotInOrg`; `orgID` added to `RevokeInvitation` + `UpdateNotificationPrefs` |
+| `backend/internal/application/service/org_tenant_isolation_test.go` | NEW — five member calls + invitation revoke |
+| `backend/internal/interfaces/http/handler/org_handler.go` | `writeMemberActionError`; org passed through both handlers that lacked it |
+| `backend/internal/chat/graphql/helpers.go` | NEW `authorizeApp`, `ErrNotFound` |
+| `backend/internal/chat/graphql/schema.resolvers.go` | 9 resolvers gated |
+| `backend/internal/chat/graphql/tenant_isolation_test.go` | NEW |
+| `backend/internal/chat/graphql/resolver_test.go` | Authenticated context fixtures |
+| `backend/internal/interfaces/http/middleware/auth.go` | `hmac.Equal` |
+
+**The measurement worth keeping:** after gating the resolvers, **ten pre-existing tests failed
+with "authentication required"** — one per resolver. The suite had been passing precisely
+because nothing was checked. That is the clearest statement of how wide F7 was.
+
+**Scope note:** `authorizeApp` lives in `helpers.go`, not `schema.resolvers.go`, because gqlgen
+regenerates the latter. Resolver bodies are preserved on regeneration, but the helper is safer
+where it cannot be touched.

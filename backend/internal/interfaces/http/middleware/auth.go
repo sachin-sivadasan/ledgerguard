@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -217,7 +218,11 @@ func (m *InternalKeyMiddleware) Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		if key != m.internalKey {
+		// Constant-time: a byte-by-byte != leaks the shared secret's prefix
+		// through response timing, and this key is the only thing standing in
+		// front of the service-to-service routes. hmac.Equal is already used
+		// elsewhere in this codebase for exactly this.
+		if !hmac.Equal([]byte(key), []byte(m.internalKey)) {
 			writeError(w, http.StatusUnauthorized, "invalid internal key")
 			return
 		}

@@ -2112,3 +2112,22 @@
 - **`future.md`** — deferred observability scope + an ops-alerting design (alert on DB state, not log lines; external pinger + backup dead-man's-switch first; Watcher excluded by the ES basic licence).
 - **PII finding:** three sites log plaintext email addresses (`org_service.go:173`, `auth.go:115`, `email_noop.go:21`) — shipping log-shipping as specified would make the store searchable by customer email.
 - Merged PR #109 + #105. **PR #108 (Elasticsearch) deliberately left open** pending the ES-vs-Postgres choice.
+
+---
+
+## S1 batch — the three cheap fixes (2026-12-17)
+
+**Original:**
+> do #2
+
+**Improved:**
+> Execute step 2 of the post-derivation plan: the three S1 fixes that need no running host — the admin gate (F1/F2), the transaction `ON CONFLICT` key (F4), and the Partner-client cent truncation (F13). TDD each (failing test first), one commit per fix on a branch off `main`, full `go test ./...` before each commit, and update `DATABASE_SCHEMA.md` / `DECISIONS.md` / `IMPLEMENTATION_LOG.md` / `TEST_PLAN.md` / `verification.md` / `docs/DERIVATION_FINDINGS.md` as each lands. Do the cent fix first — it changes what a resync produces, so it must be in before the Hetzner rebuild re-ingests everything.
+
+**Result:**
+- `633f675` **F13** — `parseAmountCents` parses the decimal digits directly instead of `int64(dollars*100)`. The old code lost a cent on most real amounts because 19.99 is 19.989999999999998 in binary float.
+- `1508606` **F4** — migration 48 + composite conflict target on transactions, finishing the follow-up ADR-048 recorded and never did. Added a source-level guard test and **verified it fails when the fix is reverted**, since this package has no DB harness.
+- `5a0fd89` **F1/F2** — `/admin` moved off `RequireRoles(ADMIN, OWNER)`, which could not deny anyone, onto an email allowlist (ADR-053). Also found and fixed an unqualified `DELETE FROM shops` that wiped every tenant's shop cache when resetting one app.
+- **Two new findings while in the code:** F70 (`api_usage_status` has the same unscoped upsert *and no `app_id` column* — schema change, needs confirmation) and F71 (`TestGetCohorts_JSON` has been red on `main` since before this batch; it asserts a hardcoded `2026-05` cohort).
+- **Honest gap:** the `shops` scoping SQL and the two-apps-same-GID upsert are reviewed but not executed — there is no database test harness in the repo.
+
+**Reusable pattern:** when fixing a defect in a package with no integration-test harness, write the guard at whatever level *is* testable (here: a source scan for the wrong SQL shape) and prove it works by reverting the fix and watching it fail. A guard you never saw go red is not a guard.

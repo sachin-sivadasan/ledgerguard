@@ -1246,3 +1246,32 @@ flutter test --watch
 | EVT-003 | Filter `?storeDomain=` matches a subscription | Domain resolved to its `ShopifyShopGID`; `filters.ShopGIDs` set for `IN (...)` query | ✓ |
 | EVT-004 | Filter `?storeDomain=` matches no subscription | `filters.ShopGIDs` empty; `StoreDomain` propagated for ILIKE fallback | ✓ |
 | EVT-005 | Filter `?storeDomain=` with multiple subs on same domain | All matching GIDs collected into `ShopGIDs` | Pending |
+
+### 17. S1 batch (2026-12-17)
+
+#### 17.1 Money parsing — `parseAmountCents`
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| MON-001 | "19.99", "0.29", "249.00", "0.07" | 1999, 29, 24900, 7 — no cent lost to float | ✓ |
+| MON-002 | "1.005" (three decimals) | 101 — half away from zero at the cent | ✓ |
+| MON-003 | "-19.99", "-0.29" | -1999, -29 | ✓ |
+| MON-004 | "", "not-a-number" | 0 — matches the old ignored-error behaviour | ✓ |
+| MON-005 | `parseAmounts` on a real transaction node | gross 1999, net 1699, currency USD | ✓ |
+
+#### 17.2 Upsert tenancy scoping
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| UPS-001 | No `ON CONFLICT (shopify_gid)` in `internal/infrastructure/persistence` | Guard passes; verified it fails when either transaction site is reverted | ✓ |
+| UPS-002 | Two apps upsert the same transaction GID (needs a DB) | Two rows, neither reassigned | Pending |
+
+#### 17.3 Platform-admin gate
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| ADM-001 | No user in context | 401 | ✓ |
+| ADM-002 | Authenticated OWNER not on the allowlist | 403 | ✓ |
+| ADM-003 | Listed operator | 200 | ✓ |
+| ADM-004 | Allowlist entry differing in case/whitespace | 200 | ✓ |
+| ADM-005 | Empty allowlist | 403 for everyone | ✓ |
+| ADM-006 | User with no email | 403 | ✓ |
+| ADM-007 | `ResetAppData` leaves other apps\' shops rows intact (needs a DB) | Only this app\'s unreferenced domains deleted | Pending |
+

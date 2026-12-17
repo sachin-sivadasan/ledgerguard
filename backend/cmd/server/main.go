@@ -24,7 +24,6 @@ import (
 	chatsubs "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/subscriptions"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/config"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
@@ -903,8 +902,15 @@ func run() error {
 		zap.L().Info("auth middleware initialized", zap.Bool("require_email_verified", cfg.Firebase.RequireEmailVerified))
 	}
 
-	// Initialize admin middleware (requires ADMIN or OWNER role)
-	adminMW := middleware.RequireRoles(valueobject.RoleAdmin, valueobject.RoleOwner)
+	// Initialize admin middleware. /admin is the cross-tenant operator surface,
+	// so it is gated on an explicit email allowlist, not on an org role: every
+	// signup is RoleOwner, which RequireRoles admits unconditionally.
+	adminMW := middleware.RequirePlatformAdmin(cfg.Server.PlatformAdmins)
+	if len(cfg.Server.PlatformAdmins) == 0 {
+		zap.L().Warn("no platform admins configured; /api/v1/admin is closed to everyone (set PLATFORM_ADMIN_EMAILS)")
+	} else {
+		zap.L().Info("platform admin allowlist loaded", zap.Int("count", len(cfg.Server.PlatformAdmins)))
+	}
 
 	// Initialize internal key middleware for service-to-service calls
 	var internalMW func(http.Handler) http.Handler

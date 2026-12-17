@@ -72,7 +72,7 @@ type Config struct {
 	UsageStatusHandler        *apikeyhandler.UsageStatusHandler
 	RevenueAPIGraphQLHandler  http.Handler
 	AuthMW                    func(next http.Handler) http.Handler
-	AdminMW                   func(next http.Handler) http.Handler // RequireRoles(ADMIN)
+	AdminMW                   func(next http.Handler) http.Handler // RequirePlatformAdmin(allowlist)
 	InternalMW                func(next http.Handler) http.Handler // Internal key authentication
 	APIKeyAuthMW              func(next http.Handler) http.Handler // API key validation
 	APIKeyRateLimiterMW       func(next http.Handler) http.Handler // Per-key rate limiting

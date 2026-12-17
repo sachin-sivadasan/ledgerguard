@@ -52,6 +52,7 @@ services:
     environment:
       SERVER_PORT: "8080"
       INTERNAL_KEY: "${INTERNAL_KEY}"
+      PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
       # Use the UNIQUE container name, not "postgres" — the api also joins
       # checkoutmate_default where a service named "postgres" already exists
       # (name collision would route us to checkoutmate's DB).

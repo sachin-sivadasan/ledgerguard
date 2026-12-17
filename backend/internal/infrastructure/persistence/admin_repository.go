@@ -211,6 +211,30 @@ func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID uuid.U
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// shops has no app_id — it is keyed by myshopify_domain and shared across apps.
+	// This used to be an unqualified DELETE FROM shops, so resetting ONE app wiped
+	// every other app's shop cache too. Delete only the domains this app referenced
+	// that no other app still references. Must run before the per-app deletes below,
+	// which are what tell us the domains.
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM shops s
+		WHERE s.myshopify_domain IN (
+			SELECT myshopify_domain FROM subscriptions WHERE app_id = $1
+			UNION
+			SELECT myshopify_domain FROM transactions  WHERE app_id = $1
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM subscriptions o
+			WHERE o.myshopify_domain = s.myshopify_domain AND o.app_id <> $1
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM transactions o
+			WHERE o.myshopify_domain = s.myshopify_domain AND o.app_id <> $1
+		)`, appID)
+	if err != nil {
+		return nil, fmt.Errorf("delete from shops: %w", err)
+	}
+
 	tables := []string{
 		"sync_jobs",
 		"app_events",
@@ -220,7 +244,8 @@ func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID uuid.U
 		"transactions",
 	}
 
-	deleted := make(map[string]int64, len(tables))
+	deleted := make(map[string]int64, len(tables)+1)
+	deleted["shops"] = tag.RowsAffected()
 	for _, table := range tables {
 		tag, err := tx.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE app_id = $1", table), appID)
 		if err != nil {
@@ -228,13 +253,6 @@ func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID uuid.U
 		}
 		deleted[table] = tag.RowsAffected()
 	}
-
-	// shops table is a global cache (no app_id) — clear all
-	tag, err := tx.Exec(ctx, "DELETE FROM shops")
-	if err != nil {
-		return nil, fmt.Errorf("delete from shops: %w", err)
-	}
-	deleted["shops"] = tag.RowsAffected()
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit tx: %w", err)

@@ -12,6 +12,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/scheduler"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 	"go.uber.org/zap"
 )
 
@@ -115,12 +116,25 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Destructive and cross-tenant: an operator can reset any app, so record who
+	// did it. This is the only audit trail for the deletion.
+	actor := "unknown"
+	if user := middleware.UserFromContext(r.Context()); user != nil {
+		actor = user.Email
+	}
+	logging.FromContext(r.Context()).Warn("admin reset app data requested",
+		zap.String("actor", actor), zap.String("app_id", appID.String()))
+
 	deleted, err := h.adminRepo.ResetAppData(r.Context(), appID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("reset app data failed", zap.String("app_id", appID.String()), zap.Error(err))
 		writeJSONError(w, http.StatusInternalServerError, "failed to reset app data")
 		return
 	}
+
+	logging.FromContext(r.Context()).Warn("admin reset app data completed",
+		zap.String("actor", actor), zap.String("app_id", appID.String()),
+		zap.Any("deleted", deleted))
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{

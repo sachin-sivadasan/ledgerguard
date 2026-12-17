@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,67 @@ func (r *PostgresOrganizationRepository) Create(ctx context.Context, org *entity
 		org.UpdatedAt,
 	)
 	return err
+}
+
+// CreateWithOwner inserts the organization and its owning member in one
+// transaction. CreateOrganization used to issue the two writes independently, so
+// a failure in between left an org with no members — and migration 000042's
+// repair keys on a missing membership row, which is exactly what that orphan
+// looks like, so it would create a second org for the same user.
+func (r *PostgresOrganizationRepository) CreateWithOwner(ctx context.Context, org *entity.Organization, member *entity.OrgMember) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful Commit
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO organizations (
+			id, name, slug, plan_tier, webhook_url, webhook_secret,
+			sso_provider, sso_config, created_by, created_at, updated_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`,
+		org.ID,
+		org.Name,
+		nilIfEmpty(org.Slug),
+		string(org.PlanTier),
+		nilIfEmpty(org.WebhookURL),
+		nilIfEmpty(org.WebhookSecret),
+		nilIfEmpty(org.SSOProvider),
+		nullableJSON(org.SSOConfig),
+		org.CreatedBy,
+		org.CreatedAt,
+		org.UpdatedAt,
+	); err != nil {
+		return fmt.Errorf("insert organization: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO org_members (
+			id, org_id, user_id, role, status, notification_prefs,
+			invited_by, suspended_by, suspended_at, joined_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`,
+		member.ID,
+		member.OrgID,
+		member.UserID,
+		string(member.Role),
+		string(member.Status),
+		nullableJSON(member.NotificationPrefs),
+		member.InvitedBy,
+		member.SuspendedBy,
+		member.SuspendedAt,
+		member.JoinedAt,
+	); err != nil {
+		return fmt.Errorf("insert owning member: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit organization: %w", err)
+	}
+	return nil
 }
 
 func (r *PostgresOrganizationRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.Organization, error) {

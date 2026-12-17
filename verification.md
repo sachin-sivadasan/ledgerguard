@@ -403,3 +403,26 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [ ] Rollback-on-partial-failure cannot be proven by a mock; the tests assert the service
       contract (all-or-nothing in one call), not Postgres behaviour
 
+### Review round (PR #121, 2026-12-17)
+
+- [x] **Critical caught by review, verified myself:** the F5 fix scoped on `event.AppID`,
+      which `handler/webhook.go:89,113,137,161` populates from `X-Shopify-Webhook-Id` — a
+      per-delivery UUID — and the generic handler fills from `X-Shopify-API-Version`. It
+      matched `apps.partner_app_id` (a `gid://partners/App/...`) never, so it would have
+      silently dropped EVERY subscription-update and billing-failure webhook. Strictly
+      worse than the bug it fixed
+- [x] Rescoped to the webhook's **shop domain**, which the handlers do populate.
+      Case-insensitive, trimmed; an absent domain is treated as unscopeable, not as a pass
+- [x] **New HTTP-level tests in the handler package**, driving the real handler with the
+      headers Shopify sends. Verified: restoring `event.AppID` as the scope makes
+      `TestHandleSubscriptionUpdate_AppliesToItsOwnShop` fail with "0 writes, want 1"
+- [x] Dependency failures now return `errWebhookLookupFailed` and the handler surfaces it,
+      instead of logging "not found" for a connection reset
+- [x] Reviewer independently verified clean: the extracted upsert SQL and all 19 args are
+      byte-identical to the original; empty-slice behaviour unchanged; `CreateWithOwner`'s
+      two INSERTs match their originals column for column; the ledger accumulation loop had
+      no write dependency; `DeleteByAppID` has no production callers; no mock made a test vacuous
+- [ ] **F74 raised, not fixed:** these endpoints verify no HMAC and identify no app, so the
+      shop domain is the only scope available. A GID collision between two apps on the SAME
+      shop remains unscoped
+

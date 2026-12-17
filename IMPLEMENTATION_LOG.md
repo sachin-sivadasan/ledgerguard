@@ -3062,3 +3062,13 @@ copies would be two chances to get that wrong again.
 **S1 is nearly closed.** Ten of twelve S1 findings are fixed. The two left are F3 (every sync
 destroys `subscription_events` via cascade — a schema decision) and F9 (backups, built but
 not installable without a host).
+
+**Revised after review (2026-12-17):** the F5 fix as first written scoped on
+`event.AppID` against `apps.partner_app_id`. The handlers populate `AppID` from
+`X-Shopify-Webhook-Id`, a per-delivery UUID, so the check matched nothing and would have
+dropped every subscription-update and billing-failure webhook — worse than the bug. Rescoped
+to the shop domain, which the handlers do supply, and the webhook tenancy tests moved to the
+**handler** package so they exercise the thing that derives the identifier. F5 is therefore
+**mitigated, not fixed**, and F74 records why: these endpoints verify no HMAC and carry no
+app identity at all.
+

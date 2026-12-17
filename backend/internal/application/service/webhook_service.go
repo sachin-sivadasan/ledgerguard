@@ -194,6 +194,37 @@ func (s *WebhookService) ProcessAppInstalled(ctx context.Context, event WebhookE
 	return nil
 }
 
+// subscriptionForEvent resolves the subscription a webhook names and confirms it
+// belongs to an app record for the webhook's own Shopify app GID.
+//
+// FindByShopifyGID resolves by GID alone, and since migration 45 a subscription
+// GID is unique only per app. Without this check a webhook for app A could
+// resolve, mutate and re-risk app B's subscription — and Shopify's retries make
+// that repeatable rather than a one-off. Returns (nil, nil) when there is no
+// match, which the callers already treat as "nothing to do".
+func (s *WebhookService) subscriptionForEvent(ctx context.Context, event WebhookEvent, subscriptionGID string) (*entity.Subscription, error) {
+	sub, err := s.subRepo.FindByShopifyGID(ctx, subscriptionGID)
+	if err != nil || sub == nil {
+		return nil, err
+	}
+
+	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, event.AppID)
+	if err != nil {
+		return nil, err
+	}
+	for _, app := range apps {
+		if app.ID == sub.AppID {
+			return sub, nil
+		}
+	}
+
+	logging.FromContext(ctx).Warn("webhook names a subscription belonging to another app; ignoring",
+		zap.String("subscription_gid", subscriptionGID),
+		zap.String("webhook_app_gid", event.AppID),
+		zap.String("subscription_app_id", sub.AppID.String()))
+	return nil, nil
+}
+
 // ProcessSubscriptionUpdate handles subscription status change webhooks
 func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event WebhookEvent) error {
 	var payload SubscriptionUpdatePayload
@@ -204,10 +235,11 @@ func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event We
 	logging.FromContext(ctx).Info("Processing subscription update", zap.String("subscription_id", payload.ID), zap.String("status", payload.Status))
 
 	// Find subscription by Shopify GID
-	sub, err := s.subRepo.FindByShopifyGID(ctx, payload.ID)
-	if err != nil {
-		// Subscription might not exist yet (new subscription)
-		logging.FromContext(ctx).Warn("Subscription not found", zap.String("subscription_id", payload.ID), zap.Error(err))
+	sub, err := s.subscriptionForEvent(ctx, event, payload.ID)
+	if err != nil || sub == nil {
+		// Subscription might not exist yet (new subscription), or it belongs to
+		// another app — either way there is nothing to apply.
+		logging.FromContext(ctx).Warn("Subscription not found for this app", zap.String("subscription_id", payload.ID), zap.Error(err))
 		return nil
 	}
 
@@ -347,9 +379,9 @@ func (s *WebhookService) ProcessBillingFailure(ctx context.Context, event Webhoo
 	logging.FromContext(ctx).Info("Processing billing failure", zap.String("subscription_id", payload.SubscriptionID), zap.String("error_code", payload.ErrorCode))
 
 	// Find subscription
-	sub, err := s.subRepo.FindByShopifyGID(ctx, payload.SubscriptionID)
-	if err != nil {
-		logging.FromContext(ctx).Warn("Subscription not found", zap.String("subscription_id", payload.SubscriptionID), zap.Error(err))
+	sub, err := s.subscriptionForEvent(ctx, event, payload.SubscriptionID)
+	if err != nil || sub == nil {
+		logging.FromContext(ctx).Warn("Subscription not found for this app", zap.String("subscription_id", payload.SubscriptionID), zap.Error(err))
 		return nil
 	}
 

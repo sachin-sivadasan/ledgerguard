@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 47 and counting. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 51 and counting. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -71,6 +71,10 @@ Severity: **S1** can lose or corrupt a customer's data, or expose another tenant
 | F43 | Handler panics bypass the structured logger (`chimw.Recoverer` before `RequestID`); three plaintext-email log sites; `/metrics/latest` is a live route returning hardcoded constants | `router.go:95`, `handler/metrics.go:82-95` | **Verified** |
 | F44 | Four `Transaction` carrier fields are read, defaulted and persisted but never written by anything, making three "prefer Shopify's value, else infer" branches dead | `transaction_repository.go` | Reviewed |
 | F45 | Unbounded container logs — no `max-size`/`max-file` on any compose service, on a shared box | `deploy/cohost/docker-compose.cohost.yml` | **Verified** |
+| F48 | **The sync→done auto-reload cannot fire.** `_onSyncStatusChanged` sets `_lastLoadedAt = null` to mean "force stale", but the gate's `isStale` disjunct requires it to be NON-null — so all four disjuncts are false and no load runs. It also leaves the timestamp null, so that screen's staleness trigger stays dead until another disjunct fires | `data_loading_mixin.dart:59-71` vs `:81-82` | **Verified** |
+| F49 | **The "Synced N min ago" string and the sync badge are both dead.** They read `last_sync_at` and `sync_status`, neither of which `ListApps` ever emits; the badge defaults to `'synced'`, so it is **always green** | `apps_screen.dart:194-200`, `app.go:256-266` | Reviewed |
+| F50 | A screen chip writes to its own provider while the refresh gate reads `AppsProvider.selectedAppId`, so picking app B then navigating >2 min later silently reverts to app A — and reverts an "All apps" selection too, since the gate only passes a non-null id | `dashboard_screen.dart:111` vs `data_loading_mixin.dart:76` | Reviewed |
+| F51 | A demo-mode toggle cancels no in-flight request, so a late live response is assigned, hidden while demo is on, and reappears unlabelled — possibly for the wrong app — when demo goes off | `demo_mode_coordinator.dart:141-175` | Reviewed |
 | F46 | Three unreachable `resolveAppFromRequest` call sites in `export_handler.go` — no `/export` route and no `ExportHandler` field exist | `export_handler.go:48, :119, :168` | Reviewed |
 
 ## Documentation that asserts false things as FACT

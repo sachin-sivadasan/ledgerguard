@@ -344,10 +344,19 @@ is the question this document exists for, and the premise it was written from wa
 ㉗ WANT: the page the partner is looking at shows the new data once the sync finishes,
         without them hitting reload
         └─ need: something notices the transition and re-runs the screen's load
-           ⟹ ADD: a 5s/30s adaptive poll whose empty result clears isSyncing, plus
-                  DataLoadingMixin's syncing→done listener that re-fires loadData
+           ⟹ ADD (built, and the reload HALF CANNOT FIRE): a 5s/30s adaptive poll whose
+                  empty result clears isSyncing, plus DataLoadingMixin's syncing→done
+                  listener which sets _lastLoadedAt = null and calls _evaluateAndLoad
                   frontend-flutter/lib/providers/sync_status_provider.dart:62-114
                   frontend-flutter/lib/core/mixins/data_loading_mixin.dart:59-71
+                  ⚠ Corrected 2026-12-17 (by docs/derivations/freshness-and-refresh.md):
+                    this step said the listener "re-fires loadData". It cannot. The gate's
+                    isStale disjunct requires _lastLoadedAt != NON-null
+                    (data_loading_mixin.dart:81-82), and the listener sets it to null to
+                    mean "force stale" — so all four disjuncts are false and no load runs.
+                    It also leaves _lastLoadedAt null, so that screen's staleness trigger
+                    stays dead until some other disjunct fires. See freshness-and-refresh
+                    ⑱ for the full trace.
                   ⚠ There is no completion signal. "Finished" is inferred from the
                     ABSENCE of a processing job, so completed, failed, cancelled and
                     partial_failure are indistinguishable to the UI, and a sync that

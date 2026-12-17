@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -228,17 +229,41 @@ func (h *OrgHandler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// writeMemberActionError maps an org member-management failure to a response.
+// ErrMemberNotInOrg becomes 404 rather than 403: telling the caller that a
+// member ID exists in some other org is itself the leak.
+func writeMemberActionError(w http.ResponseWriter, err error, fallback string) {
+	switch {
+	case errors.Is(err, service.ErrMemberNotInOrg):
+		writeJSONError(w, http.StatusNotFound, "member not found")
+	case errors.Is(err, service.ErrCannotRemoveOwner), errors.Is(err, service.ErrCannotSuspendOwner):
+		writeJSONError(w, http.StatusForbidden, err.Error())
+	default:
+		writeJSONError(w, http.StatusInternalServerError, fallback)
+	}
+}
+
 // RevokeInvitation cancels a pending invitation.
 // DELETE /api/v1/orgs/:orgId/invitations/:id
 func (h *OrgHandler) RevokeInvitation(w http.ResponseWriter, r *http.Request) {
+	org := middleware.OrgFromContext(r.Context())
 	user := middleware.UserFromContext(r.Context())
+	if org == nil {
+		writeJSONError(w, http.StatusForbidden, "org context required")
+		return
+	}
 	invID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid invitation ID")
 		return
 	}
 
-	if err := h.orgService.RevokeInvitation(r.Context(), invID, user.ID); err != nil {
+	if err := h.orgService.RevokeInvitation(r.Context(), org.ID, invID, user.ID); err != nil {
+		if errors.Is(err, service.ErrInvitationNotInOrg) {
+			// 404, not 403: confirming it exists is itself a leak.
+			writeJSONError(w, http.StatusNotFound, "invitation not found")
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, "failed to revoke invitation")
 		return
 	}
@@ -303,13 +328,7 @@ func (h *OrgHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.orgService.RemoveMember(r.Context(), org.ID, memberID, user.ID); err != nil {
-		status := http.StatusInternalServerError
-		msg := "failed to remove member"
-		if err == service.ErrCannotRemoveOwner {
-			status = http.StatusForbidden
-			msg = err.Error()
-		}
-		writeJSONError(w, status, msg)
+		writeMemberActionError(w, err, "failed to remove member")
 		return
 	}
 
@@ -342,7 +361,7 @@ func (h *OrgHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.orgService.ChangeRole(r.Context(), org.ID, memberID, user.ID, role); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to change role")
+		writeMemberActionError(w, err, "failed to change role")
 		return
 	}
 
@@ -361,13 +380,7 @@ func (h *OrgHandler) SuspendMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.orgService.SuspendMember(r.Context(), org.ID, memberID, user.ID); err != nil {
-		status := http.StatusInternalServerError
-		msg := "failed to suspend member"
-		if err == service.ErrCannotSuspendOwner {
-			status = http.StatusForbidden
-			msg = err.Error()
-		}
-		writeJSONError(w, status, msg)
+		writeMemberActionError(w, err, "failed to suspend member")
 		return
 	}
 
@@ -386,7 +399,7 @@ func (h *OrgHandler) UnsuspendMember(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.orgService.UnsuspendMember(r.Context(), org.ID, memberID, user.ID); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to unsuspend member")
+		writeMemberActionError(w, err, "failed to unsuspend member")
 		return
 	}
 
@@ -421,8 +434,14 @@ func (h *OrgHandler) UpdateNotificationPrefs(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := h.orgService.UpdateNotificationPrefs(r.Context(), memberID, prefs); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to update notification preferences")
+	org := middleware.OrgFromContext(r.Context())
+	if org == nil {
+		writeJSONError(w, http.StatusForbidden, "org context required")
+		return
+	}
+
+	if err := h.orgService.UpdateNotificationPrefs(r.Context(), org.ID, memberID, prefs); err != nil {
+		writeMemberActionError(w, err, "failed to update notification preferences")
 		return
 	}
 

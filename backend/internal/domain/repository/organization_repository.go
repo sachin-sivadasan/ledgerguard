@@ -16,7 +16,15 @@ import (
 //   - All methods may return other errors for database/network failures.
 type OrganizationRepository interface {
 	// Create persists a new organization.
+	//
+	// Prefer CreateWithOwner for signup: an organization with no members is an
+	// orphan that migration 000042's repair cannot tell apart from a user who
+	// simply has no org, so it creates a second one.
 	Create(ctx context.Context, org *entity.Organization) error
+
+	// CreateWithOwner persists an organization and its owning member in ONE
+	// transaction. Either both rows exist afterwards or neither does.
+	CreateWithOwner(ctx context.Context, org *entity.Organization, member *entity.OrgMember) error
 
 	// FindByID returns the organization with the given ID.
 	// Returns ErrOrgNotFound if no org exists with that ID.

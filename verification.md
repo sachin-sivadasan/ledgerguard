@@ -384,3 +384,45 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [x] **`go test ./...` is fully green for the first time this session** — it had been red
       on `main` throughout, which is why every earlier run in this file says "apart from
       the pre-existing F71"
+
+## Atomicity + webhook scoping — F5, F10, F11 (2026-12-17)
+
+- [x] All three tests verified RED before the fix: the webhook test cancelled and churned
+      another app's subscription; the org test did not surface the failure; the ledger test
+      never called `ReplaceForApp`
+- [x] `go test ./...` green across all packages
+- [x] `subscriptionForEvent` reuses `FindAllByPartnerAppID`, the same lookup the
+      install/uninstall webhook paths already use — no new resolution rule invented
+- [x] Upsert SQL and args shared between `Upsert` and `ReplaceForApp`, so the `ON CONFLICT`
+      target cannot drift between them again (ADR-048 corrected it once)
+- [x] Ledger rebuild's accumulation loop is now pure computation — no writes inside it
+- [x] `DeleteByAppID` has no remaining production callers; kept in the interface with a
+      comment saying the rebuild must not use it
+- [ ] Transactions exercised against a real database — no host. Both new repository methods
+      follow `PlanLabelRepository.ReplaceAll`, which is in production, but the SQL is unrun
+- [ ] Rollback-on-partial-failure cannot be proven by a mock; the tests assert the service
+      contract (all-or-nothing in one call), not Postgres behaviour
+
+### Review round (PR #121, 2026-12-17)
+
+- [x] **Critical caught by review, verified myself:** the F5 fix scoped on `event.AppID`,
+      which `handler/webhook.go:89,113,137,161` populates from `X-Shopify-Webhook-Id` — a
+      per-delivery UUID — and the generic handler fills from `X-Shopify-API-Version`. It
+      matched `apps.partner_app_id` (a `gid://partners/App/...`) never, so it would have
+      silently dropped EVERY subscription-update and billing-failure webhook. Strictly
+      worse than the bug it fixed
+- [x] Rescoped to the webhook's **shop domain**, which the handlers do populate.
+      Case-insensitive, trimmed; an absent domain is treated as unscopeable, not as a pass
+- [x] **New HTTP-level tests in the handler package**, driving the real handler with the
+      headers Shopify sends. Verified: restoring `event.AppID` as the scope makes
+      `TestHandleSubscriptionUpdate_AppliesToItsOwnShop` fail with "0 writes, want 1"
+- [x] Dependency failures now return `errWebhookLookupFailed` and the handler surfaces it,
+      instead of logging "not found" for a connection reset
+- [x] Reviewer independently verified clean: the extracted upsert SQL and all 19 args are
+      byte-identical to the original; empty-slice behaviour unchanged; `CreateWithOwner`'s
+      two INSERTs match their originals column for column; the ledger accumulation loop had
+      no write dependency; `DeleteByAppID` has no production callers; no mock made a test vacuous
+- [ ] **F74 raised, not fixed:** these endpoints verify no HMAC and identify no app, so the
+      shop domain is the only scope available. A GID collision between two apps on the SAME
+      shop remains unscoped
+

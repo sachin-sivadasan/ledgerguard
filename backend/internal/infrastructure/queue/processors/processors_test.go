@@ -352,6 +352,9 @@ func (m *mockSubRepo) FindByAppIDAndDomain(_ context.Context, _ uuid.UUID, _ str
 func (m *mockSubRepo) FindByRiskState(_ context.Context, _ uuid.UUID, _ valueobject.RiskState) ([]*entity.Subscription, error) {
 	return nil, nil
 }
+func (m *mockSubRepo) ReplaceForApp(ctx context.Context, appID uuid.UUID, subs []*entity.Subscription) error {
+	return nil
+}
 func (m *mockSubRepo) DeleteByAppID(_ context.Context, _ uuid.UUID) error     { return nil }
 func (m *mockSubRepo) SoftDeleteByAppID(_ context.Context, _ uuid.UUID) error { return nil }
 func (m *mockSubRepo) FindDeletedByAppID(_ context.Context, _ uuid.UUID) ([]*entity.Subscription, error) {

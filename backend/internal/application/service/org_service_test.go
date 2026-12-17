@@ -53,6 +53,10 @@ func TestInviteMember_SendsEmailWhenSenderSet(t *testing.T) {
 
 type mockOrgRepo struct {
 	orgs map[uuid.UUID]*entity.Organization
+	// memberSink receives the owner written by CreateWithOwner, mirroring the
+	// real repository's single transaction over both tables.
+	memberSink         *mockMemberRepo
+	createWithOwnerErr error
 }
 
 func newMockOrgRepo() *mockOrgRepo {
@@ -61,6 +65,18 @@ func newMockOrgRepo() *mockOrgRepo {
 
 func (r *mockOrgRepo) Create(_ context.Context, org *entity.Organization) error {
 	r.orgs[org.ID] = org
+	return nil
+}
+
+// CreateWithOwner writes both or neither, like the transaction it stands in for.
+func (r *mockOrgRepo) CreateWithOwner(ctx context.Context, org *entity.Organization, member *entity.OrgMember) error {
+	if r.createWithOwnerErr != nil {
+		return r.createWithOwnerErr
+	}
+	r.orgs[org.ID] = org
+	if r.memberSink != nil {
+		return r.memberSink.Create(ctx, member)
+	}
 	return nil
 }
 
@@ -276,6 +292,7 @@ func (r *mockOrgAuditRepo) CountByOrgID(_ context.Context, orgID uuid.UUID) (int
 func setupOrgService() (*OrgService, *mockOrgRepo, *mockMemberRepo, *mockInvitationRepo, *mockOrgAuditRepo) {
 	orgRepo := newMockOrgRepo()
 	memberRepo := newMockMemberRepo()
+	orgRepo.memberSink = memberRepo
 	invRepo := newMockInvitationRepo()
 	auditRepo := newMockOrgAuditRepo()
 	auditSvc := NewOrgAuditService(auditRepo)

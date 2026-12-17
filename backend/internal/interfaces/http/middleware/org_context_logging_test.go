@@ -21,6 +21,9 @@ import (
 type stubOrgRepo struct{ org *entity.Organization }
 
 func (s *stubOrgRepo) Create(context.Context, *entity.Organization) error { return nil }
+func (s *stubOrgRepo) CreateWithOwner(context.Context, *entity.Organization, *entity.OrgMember) error {
+	return nil
+}
 func (s *stubOrgRepo) FindByID(context.Context, uuid.UUID) (*entity.Organization, error) {
 	return s.org, nil
 }

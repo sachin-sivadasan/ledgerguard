@@ -78,12 +78,11 @@ func (s *OrgService) CreateOrganization(ctx context.Context, name string, creato
 	}
 	org.Slug = base + "-" + org.ID.String()[:8]
 
-	if err := s.orgRepo.Create(ctx, org); err != nil {
-		return nil, err
-	}
-
+	// One transaction over both rows: an org with no members is an orphan that
+	// migration 000042's repair cannot distinguish from a user with no org, so
+	// it would create a second one.
 	member := entity.NewOrgMember(org.ID, creatorID, valueobject.OrgRoleOwner, nil)
-	if err := s.memberRepo.Create(ctx, member); err != nil {
+	if err := s.orgRepo.CreateWithOwner(ctx, org, member); err != nil {
 		return nil, err
 	}
 

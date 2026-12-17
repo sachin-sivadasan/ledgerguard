@@ -6,13 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"go.uber.org/zap"
 )
 
@@ -194,6 +197,63 @@ func (s *WebhookService) ProcessAppInstalled(ctx context.Context, event WebhookE
 	return nil
 }
 
+// errWebhookLookupFailed marks a dependency failure, so the callers can tell it
+// apart from the two legitimate "nothing to apply" cases.
+var errWebhookLookupFailed = errors.New("webhook subscription lookup failed")
+
+// subscriptionForEvent resolves the subscription a webhook names and confirms it
+// is for the shop the webhook is about.
+//
+// FindByShopifyGID resolves by GID alone, and since migration 45 a subscription
+// GID is unique only per app, so a GID shared across two apps let one tenant's
+// webhook mutate the other's subscription.
+//
+// The scope is the SHOP DOMAIN, not the app, because a Shopify webhook as
+// received here carries no app identity: X-Shopify-Webhook-Id is a per-delivery
+// UUID and the generic handler reads X-Shopify-API-Version. An earlier version
+// of this check matched event.AppID against apps.partner_app_id and therefore
+// matched nothing, which would have silently dropped every subscription-update
+// and billing-failure webhook — worse than the bug it fixed. See F74: these
+// endpoints verify no HMAC and identify no app, so domain is the only scope
+// actually available.
+//
+// Returns (nil, nil) when there is nothing to apply, and errWebhookLookupFailed
+// when the lookup itself failed.
+func (s *WebhookService) subscriptionForEvent(ctx context.Context, event WebhookEvent, subscriptionGID string) (*entity.Subscription, error) {
+	sub, err := s.subRepo.FindByShopifyGID(ctx, subscriptionGID)
+	if err != nil {
+		if errors.Is(err, persistence.ErrSubscriptionNotFound) {
+			// Ordinary: the subscription may not exist yet.
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: %w", errWebhookLookupFailed, err)
+	}
+	if sub == nil {
+		return nil, nil
+	}
+
+	// No shop domain on the event means no scope to check against. Treat it as
+	// unverifiable rather than silently applying: the generic handler path is
+	// the one that omits it.
+	if event.ShopID == "" {
+		logging.FromContext(ctx).Warn("webhook carries no shop domain; cannot scope the subscription",
+			zap.String("subscription_gid", subscriptionGID),
+			zap.String("topic", event.Topic))
+		return nil, nil
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(sub.MyshopifyDomain), strings.TrimSpace(event.ShopID)) {
+		logging.FromContext(ctx).Warn("webhook names a subscription for a different shop; ignoring",
+			zap.String("subscription_gid", subscriptionGID),
+			zap.String("webhook_shop", event.ShopID),
+			zap.String("subscription_shop", sub.MyshopifyDomain),
+			zap.String("subscription_app_id", sub.AppID.String()))
+		return nil, nil
+	}
+
+	return sub, nil
+}
+
 // ProcessSubscriptionUpdate handles subscription status change webhooks
 func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event WebhookEvent) error {
 	var payload SubscriptionUpdatePayload
@@ -204,10 +264,16 @@ func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event We
 	logging.FromContext(ctx).Info("Processing subscription update", zap.String("subscription_id", payload.ID), zap.String("status", payload.Status))
 
 	// Find subscription by Shopify GID
-	sub, err := s.subRepo.FindByShopifyGID(ctx, payload.ID)
+	sub, err := s.subscriptionForEvent(ctx, event, payload.ID)
 	if err != nil {
-		// Subscription might not exist yet (new subscription)
-		logging.FromContext(ctx).Warn("Subscription not found", zap.String("subscription_id", payload.ID), zap.Error(err))
+		// A dependency failed. Surface it rather than acking, so it is not
+		// indistinguishable from an absent subscription in the logs.
+		return fmt.Errorf("resolve subscription %s: %w", payload.ID, err)
+	}
+	if sub == nil {
+		// Either it does not exist yet, or it is not for this shop. Both are
+		// logged inside subscriptionForEvent.
+		logging.FromContext(ctx).Warn("no subscription to update for this webhook", zap.String("subscription_id", payload.ID))
 		return nil
 	}
 
@@ -347,9 +413,12 @@ func (s *WebhookService) ProcessBillingFailure(ctx context.Context, event Webhoo
 	logging.FromContext(ctx).Info("Processing billing failure", zap.String("subscription_id", payload.SubscriptionID), zap.String("error_code", payload.ErrorCode))
 
 	// Find subscription
-	sub, err := s.subRepo.FindByShopifyGID(ctx, payload.SubscriptionID)
+	sub, err := s.subscriptionForEvent(ctx, event, payload.SubscriptionID)
 	if err != nil {
-		logging.FromContext(ctx).Warn("Subscription not found", zap.String("subscription_id", payload.SubscriptionID), zap.Error(err))
+		return fmt.Errorf("resolve subscription %s: %w", payload.SubscriptionID, err)
+	}
+	if sub == nil {
+		logging.FromContext(ctx).Warn("no subscription to escalate for this webhook", zap.String("subscription_id", payload.SubscriptionID))
 		return nil
 	}
 

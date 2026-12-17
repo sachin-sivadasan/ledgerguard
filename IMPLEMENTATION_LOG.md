@@ -3027,3 +3027,48 @@ because nothing was checked. That is the clearest statement of how wide F7 was.
 **Scope note:** `authorizeApp` lives in `helpers.go`, not `schema.resolvers.go`, because gqlgen
 regenerates the latter. Resolver bodies are preserved on regeneration, but the helper is safer
 where it cannot be touched.
+
+---
+
+## 2026-12-17 — Atomicity + webhook scoping (F5, F10, F11)
+
+Three findings where a failure partway through left the database in a state the product
+then presented as fact, plus one more cross-tenant lookup.
+
+| Commit | Finding | What changed |
+|--------|---------|--------------|
+| `b29b596` | F5 | Webhook subscription lookup scoped to the webhook's own Shopify app GID |
+| `5af0042` | F11 | `OrganizationRepository.CreateWithOwner` — org + owner in one transaction |
+| `a9ad62a` | F10 | `SubscriptionRepository.ReplaceForApp` — the rebuild's swap in one transaction |
+
+| File | Change |
+|------|--------|
+| `backend/internal/application/service/webhook_service.go` | NEW `subscriptionForEvent`; both call sites use it |
+| `backend/internal/application/service/webhook_tenant_test.go` | NEW — **first tests this service has had** |
+| `backend/internal/domain/repository/organization_repository.go` | `CreateWithOwner` added; `Create` documented as the orphan risk |
+| `backend/internal/infrastructure/persistence/org_repository.go` | Transactional implementation |
+| `backend/internal/application/service/org_service.go` | One call instead of two writes |
+| `backend/internal/application/service/org_atomicity_test.go` | NEW |
+| `backend/internal/domain/repository/subscription_repository.go` | `ReplaceForApp` added, with why the rebuild must not use `DeleteByAppID` |
+| `backend/internal/infrastructure/persistence/subscription_repository.go` | `subscriptionUpsertSQL` + `subscriptionUpsertArgs` shared by `Upsert` and `ReplaceForApp` |
+| `backend/internal/domain/service/ledger_service.go` | Delete + upsert loop → one `ReplaceForApp` |
+| `backend/internal/domain/service/ledger_atomicity_test.go` | NEW |
+| 5 test files across 4 packages | `ReplaceForApp` / `CreateWithOwner` added to mocks |
+
+**Why the upsert SQL is now shared:** `Upsert` and `ReplaceForApp` write the same row the
+same way, and ADR-048 already had to correct the `ON CONFLICT` target on one of them. Two
+copies would be two chances to get that wrong again.
+
+**S1 is nearly closed.** Ten of twelve S1 findings are fixed. The two left are F3 (every sync
+destroys `subscription_events` via cascade — a schema decision) and F9 (backups, built but
+not installable without a host).
+
+**Revised after review (2026-12-17):** the F5 fix as first written scoped on
+`event.AppID` against `apps.partner_app_id`. The handlers populate `AppID` from
+`X-Shopify-Webhook-Id`, a per-delivery UUID, so the check matched nothing and would have
+dropped every subscription-update and billing-failure webhook — worse than the bug. Rescoped
+to the shop domain, which the handlers do supply, and the webhook tenancy tests moved to the
+**handler** package so they exercise the thing that derives the identifier. F5 is therefore
+**mitigated, not fixed**, and F74 records why: these endpoints verify no HMAC and carry no
+app identity at all.
+

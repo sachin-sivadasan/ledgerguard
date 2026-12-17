@@ -736,9 +736,7 @@ func (c *ShopifyPartnerClient) parseTransaction(node transactionNode, appID uuid
 	// Shopify's retained fee (revenue-share cut) — populates the Profit & Expense
 	// report and enables the Fee Guard (actual vs expected per revenue-share tier).
 	if node.ShopifyFee != nil {
-		var dollars float64
-		_, _ = fmt.Sscanf(node.ShopifyFee.Amount, "%f", &dollars)
-		tx.ShopifyFeeCents = int64(dollars * 100)
+		tx.ShopifyFeeCents = parseAmountCents(node.ShopifyFee.Amount)
 	}
 
 	// Shopify's netAmount has a payment-processing deduction baked in that the Partner
@@ -795,16 +793,12 @@ func (c *ShopifyPartnerClient) parseAmounts(node transactionNode) (grossCents, n
 	currency = "USD"
 
 	if node.GrossAmount != nil {
-		var dollars float64
-		_, _ = fmt.Sscanf(node.GrossAmount.Amount, "%f", &dollars)
-		grossCents = int64(dollars * 100)
+		grossCents = parseAmountCents(node.GrossAmount.Amount)
 		currency = node.GrossAmount.CurrencyCode
 	}
 
 	if node.NetAmount != nil {
-		var dollars float64
-		_, _ = fmt.Sscanf(node.NetAmount.Amount, "%f", &dollars)
-		netCents = int64(dollars * 100)
+		netCents = parseAmountCents(node.NetAmount.Amount)
 		if currency == "USD" && node.NetAmount.CurrencyCode != "" {
 			currency = node.NetAmount.CurrencyCode
 		}

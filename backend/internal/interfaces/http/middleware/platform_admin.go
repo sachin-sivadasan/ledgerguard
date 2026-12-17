@@ -39,6 +39,15 @@ func RequirePlatformAdmin(emails []string) func(http.Handler) http.Handler {
 				return
 			}
 
+			// The allowlist matches an address, so an unverified address would let
+			// anyone who can self-register as ops@… take the whole operator surface.
+			// Checked here rather than relying on FIREBASE_REQUIRE_EMAIL_VERIFIED,
+			// which defaults to false and is not set in deploy/.
+			if !EmailVerifiedFromContext(r.Context()) {
+				writeError(w, http.StatusForbidden, "verified email required")
+				return
+			}
+
 			next.ServeHTTP(w, r)
 		})
 	}

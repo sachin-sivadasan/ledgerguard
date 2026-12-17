@@ -11,6 +11,10 @@ import (
 )
 
 func platformAdminProbe(t *testing.T, allowlist []string, user *entity.User) int {
+	return platformAdminProbeVerified(t, allowlist, user, true)
+}
+
+func platformAdminProbeVerified(t *testing.T, allowlist []string, user *entity.User, verified bool) int {
 	t.Helper()
 
 	reached := false
@@ -21,7 +25,9 @@ func platformAdminProbe(t *testing.T, allowlist []string, user *entity.User) int
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil)
 	if user != nil {
-		req = req.WithContext(SetUserContext(req.Context(), user))
+		ctx := SetUserContext(req.Context(), user)
+		ctx = SetEmailVerifiedContext(ctx, verified)
+		req = req.WithContext(ctx)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -63,5 +69,14 @@ func TestRequirePlatformAdmin(t *testing.T) {
 				t.Errorf("status = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// The allowlist matches an email address, so an unverified address is a way in
+// for anyone who can self-register as that address.
+func TestRequirePlatformAdmin_RejectsUnverifiedEmail(t *testing.T) {
+	got := platformAdminProbeVerified(t, []string{"ops@ledgerspear.com"}, operator("ops@ledgerspear.com"), false)
+	if got != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", got, http.StatusForbidden)
 	}
 }

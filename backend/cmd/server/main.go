@@ -24,6 +24,7 @@ import (
 	chatsubs "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/subscriptions"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/config"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
@@ -906,6 +907,11 @@ func run() error {
 	// so it is gated on an explicit email allowlist, not on an org role: every
 	// signup is RoleOwner, which RequireRoles admits unconditionally.
 	adminMW := middleware.RequirePlatformAdmin(cfg.Server.PlatformAdmins)
+	// In-org privileged routes (a customer acting on their own org) keep the role
+	// check. Every signup is OWNER, so today this admits every authenticated user —
+	// which is what those routes require; it is only the cross-tenant surface that
+	// needed a different axis.
+	orgAdminMW := middleware.RequireRoles(valueobject.RoleAdmin, valueobject.RoleOwner)
 	if len(cfg.Server.PlatformAdmins) == 0 {
 		zap.L().Warn("no platform admins configured; /api/v1/admin is closed to everyone (set PLATFORM_ADMIN_EMAILS)")
 	} else {
@@ -991,6 +997,7 @@ func run() error {
 		RevenueAPIGraphQLHandler:       revenueAPIGraphQLHandler,
 		AuthMW:                         authMW,
 		AdminMW:                        adminMW,
+		OrgAdminMW:                     orgAdminMW,
 		InternalMW:                     internalMW,
 	}
 

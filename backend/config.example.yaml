@@ -3,6 +3,10 @@
 
 server:
   port: "8080"
+  # Emails allowed on /api/v1/admin — the cross-tenant operator surface. NOT an
+  # org role: every signup is OWNER. Empty means nobody, which is the safe
+  # default. Override with PLATFORM_ADMIN_EMAILS (comma-separated).
+  platform_admins: []
 
 database:
   host: "localhost"

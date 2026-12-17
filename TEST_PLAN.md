@@ -1255,7 +1255,7 @@ flutter test --watch
 | MON-001 | "19.99", "0.29", "249.00", "0.07" | 1999, 29, 24900, 7 — no cent lost to float | ✓ |
 | MON-002 | "1.005" (three decimals) | 101 — half away from zero at the cent | ✓ |
 | MON-003 | "-19.99", "-0.29" | -1999, -29 | ✓ |
-| MON-004 | "", "not-a-number" | 0 — matches the old ignored-error behaviour | ✓ |
+| MON-004 | "", "not-a-number" | (0, ok=false) — and the caller logs a warning rather than absorbing it | ✓ |
 | MON-005 | `parseAmounts` on a real transaction node | gross 1999, net 1699, currency USD | ✓ |
 
 #### 17.2 Upsert tenancy scoping
@@ -1273,5 +1273,7 @@ flutter test --watch
 | ADM-004 | Allowlist entry differing in case/whitespace | 200 | ✓ |
 | ADM-005 | Empty allowlist | 403 for everyone | ✓ |
 | ADM-006 | User with no email | 403 | ✓ |
+| ADM-008 | Listed operator whose Firebase email is unverified | 403 "verified email required" | ✓ |
+| ADM-009 | Manual Partner-token routes with the platform gate open and the org gate closed | 403 — they must sit behind the org gate, not the operator allowlist | ✓ |
 | ADM-007 | `ResetAppData` leaves other apps\' shops rows intact (needs a DB) | Only this app\'s unreferenced domains deleted | Pending |
 

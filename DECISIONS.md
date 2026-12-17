@@ -1332,3 +1332,22 @@ grow for in-org permissions, which is what it is actually for.
   the human — acceptable for a single-operator product, worth revisiting if the team grows.
 - `ResetAppData` now logs the actor's email before and after the delete. It is the only
   audit trail for that operation; there is no audit table yet.
+
+**Amended 2026-12-17, after review (PR #117):**
+
+- **`AdminMW` gated two route groups, not one.** Besides `/admin` it gated the manual
+  Partner-token routes (`router.go:188`) — which are *customer-facing*: the caller stores
+  their own Partner API token, and the live Flutter app calls them from Connect Shopify
+  (`connect_shopify_screen.dart:93,220`). Swapping `AdminMW` wholesale would have returned
+  403 to every real customer's onboarding. Fixed by splitting the two axes: `OrgAdminMW`
+  (`RequireRoles(ADMIN, OWNER)`, unchanged behaviour) for in-org privileged routes,
+  `AdminMW` (`RequirePlatformAdmin`) for `/admin` alone. Guarded by
+  `TestManualTokenRoutesUseOrgGateNotPlatformGate`, verified to fail when reverted.
+- **The allowlist matches an email address, so the address has to be verified.**
+  `users.email` is whatever Firebase reported at signup and
+  `FIREBASE_REQUIRE_EMAIL_VERIFIED` defaults to false and is not set in `deploy/` — so an
+  allowlisted role address that nobody has claimed in Firebase yet could be self-registered
+  by anyone, handing them the whole operator surface. `RequirePlatformAdmin` now requires
+  the request's Firebase `email_verified` claim independently of that global flag.
+  **Consequence:** an operator whose Firebase email is unverified gets 403 — verify it
+  before relying on the allowlist.

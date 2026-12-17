@@ -395,8 +395,11 @@ func (r *PostgresTransactionRepository) scanTransaction(rows pgx.Rows) (*entity.
 }
 
 // FindByShopifyGID looks up a transaction by GID alone. Since migration 48 a GID
-// is unique only per app, so this can match any app's row — it exists for the
-// webhook path, which has no app_id. Do not use it on a tenant-scoped read.
+// is unique only per app, so this can match ANY app's row. It has no production
+// callers — the webhook service uses the subscription repository's version, not
+// this one — and dropping the global constraint also dropped the only index on
+// shopify_gid alone, so it is now a sequential scan. Do not use it on a
+// tenant-scoped read; prefer deleting it or adding an app_id argument.
 func (r *PostgresTransactionRepository) FindByShopifyGID(ctx context.Context, shopifyGID string) (*entity.Transaction, error) {
 	query := `
 		SELECT id, app_id, shopify_gid, myshopify_domain, shop_name, charge_type,

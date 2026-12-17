@@ -1277,3 +1277,28 @@ flutter test --watch
 | ADM-009 | Manual Partner-token routes with the platform gate open and the org gate closed | 403 — they must sit behind the org gate, not the operator allowlist | ✓ |
 | ADM-007 | `ResetAppData` leaves other apps\' shops rows intact (needs a DB) | Only this app\'s unreferenced domains deleted | Pending |
 
+### 18. Backups (2026-12-17)
+
+Run: `bash scripts/backup/test-pg-backup.sh` and `bash scripts/backup/test-restore-check.sh`.
+Both stub `docker`/`rclone`/`curl`, so they need no database, no network and no host.
+
+#### 18.1 `pg-backup.sh`
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| BAK-001 | Healthy dump | Archive kept, copied off-box, heartbeat pinged once, no `.part` left | ✓ |
+| BAK-002 | `pg_dump` exits non-zero mid-stream | Rejected despite valid gzip; no archive; `/fail` pinged; success ping NOT sent | ✓ |
+| BAK-003 | Archive under `BACKUP_MIN_BYTES` | Rejected; no archive; success ping NOT sent | ✓ |
+| BAK-004 | Archive with no `CREATE TABLE` | Rejected — restores clean and empty | ✓ |
+| BAK-005 | Off-box copy fails | Fails; success ping NOT sent; `/fail` pinged | ✓ |
+| BAK-006 | `--check` with no heartbeat and no remote configured | Warns on both, exits 0, contacts no database | ✓ |
+| BAK-007 | Real dump against a real container | — | Pending (no host) |
+
+#### 18.2 `restore-check.sh`
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| RST-001 | Healthy archive, tables present, rows present | PASSED; newest archive chosen | ✓ |
+| RST-002 | Restore errors | Fails, "THIS BACKUP IS NOT USABLE" | ✓ |
+| RST-003 | Restores cleanly into an empty database | **Fails** — the trap that makes people trust a bad backup | ✓ |
+| RST-004 | No archives present | Fails and says so | ✓ |
+| RST-005 | Explicit archive path that does not exist | Fails and says so | ✓ |
+

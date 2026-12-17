@@ -320,3 +320,19 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [ ] `\d transactions` after deploy to confirm migration 48 dropped the old constraint —
       `DROP CONSTRAINT IF EXISTS` fails silently on a name mismatch
 
+## Backups + uptime monitoring (2026-12-17)
+
+- [x] `scripts/backup/pg-backup.sh` — 20 assertions pass, including every rejection branch
+- [x] `scripts/backup/restore-check.sh` — 11 assertions pass, including the empty-restore trap
+- [x] `--check` mode validates config and tools without touching a database
+- [x] Five success gates: `PIPESTATUS`, `gzip -t`, size floor, `CREATE TABLE`, off-box copy
+- [x] Failures ping `<heartbeat>/fail`; success pings only after the off-box copy
+- [x] `BACKUP_*` documented in `deploy/.env.example`
+- [x] `docs/DISASTER_RECOVERY.md` §5 rewritten; §5a added for uptime monitoring
+- [ ] **Installed on a host** — no host exists; this is step 4's first task
+- [ ] **Uptime monitor + heartbeat created** (user action — external account, off-box by design)
+- [ ] One real backup run by hand before trusting cron
+- [ ] First quarterly restore test
+- [ ] Billing auto-pay + low-balance alert — the actual cause of the September loss, and
+      the one item no script here addresses
+

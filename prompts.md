@@ -2131,3 +2131,21 @@
 - **Honest gap:** the `shops` scoping SQL and the two-apps-same-GID upsert are reviewed but not executed — there is no database test harness in the repo.
 
 **Reusable pattern:** when fixing a defect in a package with no integration-test harness, write the guard at whatever level *is* testable (here: a source scan for the wrong SQL shape) and prove it works by reverting the fix and watching it fail. A guard you never saw go red is not a guard.
+
+---
+
+## Backups and the dead-man's switch (2026-12-17)
+
+**Original:**
+> start next
+
+**Improved:**
+> Execute step 3 of the post-derivation plan: implement finding F9 — the nightly `pg_dump` that `docs/DISASTER_RECOVERY.md` §5 specified and nobody built. Write the backup script, its installer and a restore test under `scripts/backup/`, with tests that stub `docker`/`rclone`/`curl` so they run with no host and no database. The script must refuse to report success on a dump it cannot verify or that never left the box, and must ping a dead-man's switch so that silence is the alert. Do not SSH anywhere; produce the commands for me to run. Update the runbook, `deploy/.env.example`, and the usual doc set.
+
+**Result:**
+- `scripts/backup/pg-backup.sh` with five success gates and a `/fail` ping on every failure path; `install-backup.sh`; `restore-check.sh`; 31 assertions across two stub-driven test scripts.
+- `DISASTER_RECOVERY.md` §5 rewritten around the scripts, plus a new §5a on uptime monitoring that states the thing that actually matters: the monitor has to live off the box, because nothing on the VPS can tell you the VPS is gone.
+- **Writing the tests found three real bugs in the script** — a `&&`-guarded `require_tool` that exited under `set -e`, failures raised as `cmd || die` never reaching the ERR trap so `/fail` was skipped for most failures, and an error-reporting line that could itself fail and lose the real cause.
+- **The test harness fooled itself once:** 400 repeated bytes gzip to ~30, so the "archive too small" case was passing a dump that should have cleared the floor. Incompressible padding fixed it.
+
+**Reusable pattern:** for a backup script, test the *rejection* branches, not the happy path. The happy path is the easy half; the dangerous state is a script that reports success on a truncated or empty dump, because it silences the monitor at the same time. And make the padding in such tests incompressible, or the size assertions are theatre.

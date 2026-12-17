@@ -2956,3 +2956,37 @@ Hetzner rebuild because the cent fix changes what a resync produces.
 **Not covered, logged as F70/F71:** `api_usage_status` has the same unscoped upsert and no
 `app_id` column (schema + entity change — needs confirmation per CLAUDE.md §6);
 `TestGetCohorts_JSON` fails on `main` and has since before this batch (hardcoded `2026-05`).
+
+---
+
+## 2026-12-17 — Backups and the dead-man's switch (F9)
+
+`docs/DISASTER_RECOVERY.md` §5 specified a nightly `pg_dump` and nothing implemented it.
+That is the gap that turned a payment lapse into data loss in September 2026, and it was
+still open. Implemented now, before the host is rebuilt, so it goes in with §1 rather than
+"later".
+
+| File | Change |
+|------|--------|
+| `scripts/backup/pg-backup.sh` | NEW — dump → verify → off-box copy → prune → heartbeat |
+| `scripts/backup/install-backup.sh` | NEW — installs to `/usr/local/sbin` + `/etc/cron.d`, 02:30 UTC |
+| `scripts/backup/restore-check.sh` | NEW — quarterly restore into a throwaway DB |
+| `scripts/backup/test-pg-backup.sh` | NEW — 20 assertions, docker/rclone/curl stubbed |
+| `scripts/backup/test-restore-check.sh` | NEW — 11 assertions, docker stubbed |
+| `deploy/.env.example` | `BACKUP_DIR`, `BACKUP_REMOTE`, `BACKUP_HEARTBEAT_URL`, retention, size floor |
+| `docs/DISASTER_RECOVERY.md` | §5 rewritten around the scripts; new §5a on uptime monitoring |
+
+**The design decision worth remembering:** the script refuses to report success unless the
+dump is verified *and* it left the box. Five gates — `PIPESTATUS` on `pg_dump` (a dump that
+dies mid-stream still gzips cleanly), `gzip -t`, a size floor, a `CREATE TABLE` check (a
+schema-less dump restores clean and empty), and the off-box copy. A failure pings
+`<heartbeat>/fail` immediately. Silence from the heartbeat is the alert.
+
+**Writing the tests found three real bugs in the script**, all of which would have shipped:
+`require_tool curl` guarded by `&&` exited the script under `set -e` when no heartbeat was
+configured; failures raised as `cmd || die` never pinged `/fail` because `||` does not
+trigger an `ERR` trap; and the error-reporting line could itself fail, losing the real
+cause. The test harness also fooled itself once — 400 repeated bytes gzip to ~30, so the
+"too small" case passed a dump that should have cleared the floor.
+
+**Not installed.** There is no host. Install is step 4's first task, not a follow-up.

@@ -58,18 +58,89 @@ docker builder prune -f && docker image prune -f   # disk hygiene (ADR-049)
 MRR/subscriptions after the full sync completes.
 
 ## 5. Backups going forward (so this never recurs)
-**Nightly off-box `pg_dump`** via host cron:
+
+> **This section used to be a sketch, and that is why there was nothing to restore.**
+> The runbook specified a nightly `pg_dump`; nothing implemented it (finding F9). It is
+> now implemented in `scripts/backup/`. Written 2026-12-17, **not yet installed** — the
+> host does not exist yet. Install it as part of §1, not afterwards.
+
+| Script | What it does | Run as |
+|---|---|---|
+| `scripts/backup/pg-backup.sh` | One backup: dump → verify → copy off-box → prune → ping | cron, nightly |
+| `scripts/backup/install-backup.sh` | Installs the above to `/usr/local/sbin` + `/etc/cron.d` | you, once, as root |
+| `scripts/backup/restore-check.sh` | Restores the newest archive into a throwaway DB and checks it | you, quarterly |
+| `scripts/backup/test-pg-backup.sh`, `test-restore-check.sh` | Tests, with docker stubbed — no DB needed | anyone, anytime |
+
+### What the backup script refuses to do
+
+The point is not the dump. **The point is that a backup nobody checks is not a backup**,
+and a script that reports success on a broken dump is worse than no script, because it
+also silences the monitor. So `pg-backup.sh` will not report success unless:
+
+1. `pg_dump` itself exited 0 — checked via `PIPESTATUS`, because a dump that dies
+   mid-stream still produces a perfectly valid gzip of a truncated file;
+2. the archive passes `gzip -t`;
+3. it is at least `BACKUP_MIN_BYTES`;
+4. it actually contains `CREATE TABLE` — a dump with no schema restores clean and empty;
+5. it reached `BACKUP_REMOTE`. **A local-only backup is the September failure**, so the
+   heartbeat is not pinged if the off-box copy fails.
+
+Any failure pings `<heartbeat>/fail` immediately rather than waiting for the grace period.
+
+### Install it
+
 ```bash
-# /etc/cron.d/ledgerguard-pgbackup  — 02:30 UTC daily
-30 2 * * * root docker exec ledgerguard-db pg_dump -U "$DB_USER" "$DB_NAME" \
-  | gzip > /var/backups/lg/lg-$(date +\%F).sql.gz && \
-  find /var/backups/lg -name 'lg-*.sql.gz' -mtime +14 -delete
+# on the box, in the repo, with .env already filled in
+sudo bash scripts/backup/install-backup.sh
+# then prove it works once by hand, before trusting cron
+sudo BACKUP_ENV_FILE=$PWD/.env /usr/local/sbin/lg-pg-backup
 ```
-- **Copy off the box** (the whole point): sync `/var/backups/lg` to object storage / another
-  provider (rclone/S3) — a backup on the same box dies with the box.
-- Restore test quarterly: `gunzip -c lg-YYYY-MM-DD.sql.gz | docker exec -i ledgerguard-db psql -U $DB_USER -d $DB_NAME`.
-- Also: **billing auto-pay + a monitored email**, and a low-balance/invoice alert, so a
-  payment lapse is caught long before cancellation.
+
+### Restore
+
+```bash
+# non-destructive: restores into a throwaway database and drops it
+sudo bash scripts/backup/restore-check.sh
+# the real thing, into the live database
+gunzip -c /var/backups/lg/lg-YYYY-MM-DD.sql.gz | \
+  docker exec -i ledgerguard-db psql -U "$DB_USER" -d "$DB_NAME"
+```
+
+**Do the restore test quarterly.** Put it in a calendar, because nothing else will remind
+you — a backup that has never been restored is a hypothesis.
+
+### Also, separately from any script
+
+- **Billing auto-pay on a monitored email**, plus a low-balance/invoice alert. The
+  September loss was a payment lapse, not a technical failure; no backup strategy
+  addresses that. This is the highest-value item on the page.
+- Logs are excluded from the dump (`--exclude-table-data=logs`) — schema kept, rows
+  dropped. See ADR-052; restoring logs is not worth the dump size.
+
+## 5a. Uptime monitoring
+
+Two separate things, and both are needed:
+
+| | Watches | Alerts when |
+|---|---|---|
+| **Uptime check** | `https://api.ledgerspear.com/health` | the API stops answering |
+| **Backup heartbeat** | `BACKUP_HEARTBEAT_URL` | a night passes with no backup |
+
+**It has to run off the box.** Nothing on the Hetzner VPS can tell you the Hetzner VPS is
+gone — that is the whole lesson of September, when the box disappeared and no one noticed
+for weeks. A free tier on any external monitor (Uptime Robot, Better Stack, healthchecks.io)
+is sufficient; the choice matters far less than it existing.
+
+Setup, once, in whichever you pick:
+
+1. **HTTP monitor** → `GET https://api.ledgerspear.com/health`, expect HTTP 200 containing
+   `"status":"ok"`, check every 5 minutes, alert after 2 consecutive failures.
+2. **Heartbeat/cron monitor** → period 1 day, grace 2 hours. Copy its ping URL into
+   `BACKUP_HEARTBEAT_URL` in `.env`.
+3. **Send alerts to an address you actually read**, and not one hosted on this box.
+4. Verify both fire: stop the API container briefly, and run
+   `curl -fsS "$BACKUP_HEARTBEAT_URL/fail"` by hand. An alert you have never seen arrive
+   is not an alert.
 
 ## 6. Accepted losses (document, don't chase)
 - Historical `daily_metrics_snapshot` rows before the incident (trend/audit history).

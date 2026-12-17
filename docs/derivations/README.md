@@ -24,6 +24,7 @@ from the code, never from memory, and reviewed before publishing.
 | [freshness-and-refresh.md](freshness-and-refresh.md) | How old a number on screen is, what would update it, and how a user would know: four refresh triggers behind one 2-minute clock, a date that survives in the trend and dies in the headline, and a sync-completion reload that cannot fire | `9d17aca`, 2026-12-17 |
 | [degradation-policy.md](degradation-policy.md) | What happens when a dependency is missing, and who finds out: ten optional subsystems, a missing env var that silently deletes API surface, and a health check that cannot report the one condition it was written for | `7ba3f53`, 2026-12-17 |
 | [reports-layer.md](reports-layer.md) | How a report request becomes rows on a screen: seven different answers to "how many reports are there", the conventions all 21 handlers share that nothing documents, and the reconciliation report that silently drops a month it could not read | `45182e1`, 2026-12-17 |
+| [earnings-and-fees.md](earnings-and-fees.md) | What "Shopify underpaid you" rests on: the Fee Guard derives its expected figure from the fee it is auditing, so it flags an off-tier month and cannot see a consistent overcharge at a legal rate | `7c719e3`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
 
 ### The observability decision trail

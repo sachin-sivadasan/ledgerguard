@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 63 and counting. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 69 findings; one (F32) corrected as stale. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -52,7 +52,13 @@ Severity: **S1** can lose or corrupt a customer's data, or expose another tenant
 | F47 | **A STARTER purchase changes literally nothing, silently.** `users.plan_tier` is `CHECK (plan_tier IN ('FREE','PRO'))` and no migration alters it, but `MapToPlanTier` returns STARTER and the `UPDATE` violates the constraint — and the error is logged, not returned. Razorpay takes the money, the webhook succeeds, nothing changes. The *organizations* table does allow STARTER; the three tiers are only legal on the entity nothing writes | `migrations/000001:19`, `billing_subscription.go:91-92`, `billing_service.go:296-298` | **Verified** |
 | F30 | A plan-label override is keyed on the price, so a store hitting a prorated charge silently changes plan and loses its name | `app_plan_labels`, migration 000046 | Drafted |
 | F31 | `EarningsStatusPaidOut` is never assigned — Payout History ships permanently empty and `nextPayoutDate` points at a past date, both presented as data | `earnings_calculator.go` | From the earlier sweep |
-| F32 | The Fee Guard defaults an unknown tier to 0% revenue share, flagging Shopify's real cut as a discrepancy — a false "you were underpaid" in the flagship report | `revenue_share_tier.go:144` | From the earlier sweep |
+| ~~F32~~ | **STALE — this was real and has been fixed.** The Guard compared against a 0% stored tier and falsely accused Shopify; that is `PROD_TEST_TRACKER` RPT-FEES-2, caught in production, and the per-month rate snapping is its fix. The live failure mode is the inverse — see F64. (The line originally cited, `revenue_share_tier.go:144`, was itself unreachable; the 0% came from `entity/app.go:31`) | — | **Corrected 2026-12-17** |
+| F64 | **The Fee Guard cannot detect a consistent overcharge at a legal rate.** EXPECTED is derived from the fee being audited: `snapToTierRate(EffectiveFeePct)` snaps the *observed* rate to the nearest of {0,15,20} and compares the actual fee against that, tolerance 1% of gross. 20% withheld from a developer entitled to 15%, every month, snaps to 20, variance zero — "All clear". A flag means only *this month's rate is more than 1pp from the nearest known tier*: an off-tier, transitional, mixed-rate or refund-heavy month. Detection above 21% is unbounded; the blind bands are ±1pp around 0, 15 and 20. Of nine preconditions for "Shopify underpaid you" being sound, **one holds** | `fee_shared.go:91-96`, `fee_handler.go:253-266` | **Verified** |
+| F65 | The per-transaction verifier that *would* compare against the stored entitlement — `FeeVerificationService.VerifyTransaction` — has **zero production callers** (definition, three tests, three docs) | `fee_verification_service.go:46-90` | Reviewed |
+| F66 | **`GET /api/v1/tiers` and its Flutter client share one field.** Backend emits `code/display_name/revenue_share_pct/…`; the client reads `name/rate_pct/threshold_cents/is_current_tier`. Every live tier parses to **0%**, the mock fallback cannot fire, and the Earnings fee calculator shows a 0% revenue share to every partner | `fee_handler.go:287-320` vs `earning_model.dart:263-275` | Reviewed |
+| F67 | `TaxOnFeesCents` has no writer anywhere (`NewTransactionWithFees` has zero callers, including tests) yet is persisted, scanned, summed and published as a structural zero | `entity/transaction.go:87-115` | Reviewed |
+| F68 | The Ledger Reconciliation identity is **tautological**: `ProcessingFeeCents` is *defined* as `gross − shopifyFee − net`, so `accounted ≡ gross` and the check cannot fail. `processing_suspect` is the only independent test in that report, and it false-negatives on a partial fee gap below ~15-20% of gross | `shopify_partner_client.go:753`, `ledger_reconciliation_report_handler.go:124-125` | Reviewed |
+| F69 | `nextPayoutDate` is the *earliest* date in a backward 30-day window, so it normally lands ~23 days in the **past** — and is rendered as "Next Payout". Payout Schedule is the only surface that discloses the +7-day estimate | `payout_schedule_screen.dart:218-222` | Reviewed |
 
 ## S3 — operability, observability, dead code
 

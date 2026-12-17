@@ -22,6 +22,7 @@ from the code, never from memory, and reviewed before publishing.
 | [auth-and-tenancy.md](auth-and-tenancy.md) | Firebase sign-in → org membership → partner account → one app's financials: the fifteen points that resolve who may see what, four denial codes for one question, and the admin gate that cannot say no | `0fefb4b`, 2026-12-17 |
 | [plan-and-price.md](plan-and-price.md) | What a "plan" and a "price" mean when the Partner API supplies neither: five referents for one word, a price that is one truncated charge, and the fifteen surfaces that emit a plan name that is always empty | `039e96b`, 2026-12-17 |
 | [freshness-and-refresh.md](freshness-and-refresh.md) | How old a number on screen is, what would update it, and how a user would know: four refresh triggers behind one 2-minute clock, a date that survives in the trend and dies in the headline, and a sync-completion reload that cannot fire | `9d17aca`, 2026-12-17 |
+| [degradation-policy.md](degradation-policy.md) | What happens when a dependency is missing, and who finds out: ten optional subsystems, a missing env var that silently deletes API surface, and a health check that cannot report the one condition it was written for | `7ba3f53`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
 
 ### The observability decision trail

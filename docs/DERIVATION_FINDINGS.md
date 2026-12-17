@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 51 and counting. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 57 and counting. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -75,6 +75,12 @@ Severity: **S1** can lose or corrupt a customer's data, or expose another tenant
 | F49 | **The "Synced N min ago" string and the sync badge are both dead.** They read `last_sync_at` and `sync_status`, neither of which `ListApps` ever emits; the badge defaults to `'synced'`, so it is **always green** | `apps_screen.dart:194-200`, `app.go:256-266` | Reviewed |
 | F50 | A screen chip writes to its own provider while the refresh gate reads `AppsProvider.selectedAppId`, so picking app B then navigating >2 min later silently reverts to app A — and reverts an "All apps" selection too, since the gate only passes a non-null id | `dashboard_screen.dart:111` vs `data_loading_mixin.dart:76` | Reviewed |
 | F51 | A demo-mode toggle cancels no in-flight request, so a late live response is assigned, hidden while demo is on, and reappears unlabelled — possibly for the wrong app — when demo goes off | `demo_mode_coordinator.dart:141-175` | Reviewed |
+| F52 | **`/health` cannot report the condition it was written for.** `HealthHandler.db` is a `DBChecker` interface and `main.go:196` passes a concrete `*PostgresDB`, so a nil pointer makes `h.db != nil` TRUE, `Ping` dereferences `db.Pool` and panics into a 500. The "not configured" branch is unproducible. `health_test.go:139` passes an **untyped** nil, so the test is green and certifies an unreachable branch. The same typed-nil trap is commented and fixed 150 lines away (`main.go:350-355`) | `health.go:37-43`, `main.go:196` | **Verified** |
+| F53 | **A missing `ENCRYPTION_MASTER_KEY` silently deletes the `/api/v1/apps` subtree — 56 route registrations** — and the client renders the resulting 404s as "Connect Your First App". Ten subsystems are optional at boot; **exactly one (Mixpanel, the least consequential) logs the name of the variable it did not find**; two more warn only because a connection attempt fails; seven are silent by construction | `main.go` nil-guards, `router.go:210-419` | Reviewed |
+| F54 | A nil push provider is dereferenced in `SendPush`; the panic is now *recovered* per tick (PR #114), so a deployment can send **zero push notifications indefinitely** with one Error line per tick, no alerting, and `/health` green throughout | `notification_service.go:203` | Reviewed |
+| F55 | `Config.Validate()` / `HasCriticalWarnings()` have **zero wired callers**, not even a test — while `future.md:129` lists config validation as Completed (2026-03-01) | `config.go:337-394` | Reviewed |
+| F56 | ADR-042's three-state error model is applied only at the two shared resolvers and the auth middleware; **23 live handler files answer a repository or collaborator error with 500**. Recorded as a known divergence in exactly one place (`docs/designs/03-forecasting.md:52`) | 60 handler files, 25 with 500 | Reviewed |
+| F57 | `LgServiceUnavailable` tells the user "Retrying automatically…" at **all 24 render sites, and it is false at every one** — the only retry timer belongs to the one screen that never renders that widget. And 24 of 24 screens check "no apps" *before* the 503 state, so a backend outage renders as an empty state | `lg_service_unavailable.dart:27` | Reviewed |
 | F46 | Three unreachable `resolveAppFromRequest` call sites in `export_handler.go` — no `/export` route and no `ExportHandler` field exist | `export_handler.go:48, :119, :168` | Reviewed |
 
 ## Documentation that asserts false things as FACT

@@ -233,9 +233,17 @@ type cohortsResponse struct {
 // TestGetCohorts_JSON verifies the end-to-end JSON contract.
 func TestGetCohorts_JSON(t *testing.T) {
 	appID, pa, h := cohortFixture(nil)
-	// Rebuild fixture with app-scoped subs (need appID from fixture).
+
+	// Relative to today, not a fixed date. This test asserted a hardcoded
+	// 2026-05 cohort inside a months=6 window, so it passed until the calendar
+	// moved past October 2026 and then failed permanently — and a permanently
+	// red suite is one nobody reads.
+	cohortStart := time.Now().UTC().AddDate(0, -2, 0)
+	cohortStart = month(cohortStart.Year(), cohortStart.Month())
+	wantMonth := cohortStart.Format("2006-01")
+
 	subs := []*entity.Subscription{
-		cohortSub(appID, month(2026, 5), time.Now().UTC(), valueobject.RiskStateSafe),
+		cohortSub(appID, cohortStart, time.Now().UTC(), valueobject.RiskStateSafe),
 	}
 	h = replaceCohortSubs(h, subs)
 
@@ -247,8 +255,8 @@ func TestGetCohorts_JSON(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(resp.Cohorts) != 1 || resp.Cohorts[0].CohortMonth != "2026-05" {
-		t.Errorf("expected one 2026-05 cohort, got %+v", resp.Cohorts)
+	if len(resp.Cohorts) != 1 || resp.Cohorts[0].CohortMonth != wantMonth {
+		t.Errorf("expected one %s cohort, got %+v", wantMonth, resp.Cohorts)
 	}
 }
 

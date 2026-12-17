@@ -376,3 +376,11 @@ Tracks verification points from each implementation plan. Run these after deploy
       rather than asking which org they meant. Correct for authorization, but untested
       against a real multi-org account
 
+
+## F71 — the rotting cohort test (2026-12-17)
+
+- [x] `TestGetCohorts_JSON` derives its cohort month from today instead of asserting a
+      hardcoded `2026-05` inside a `months=6` window
+- [x] **`go test ./...` is fully green for the first time this session** — it had been red
+      on `main` throughout, which is why every earlier run in this file says "apart from
+      the pre-existing F71"

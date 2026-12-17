@@ -100,8 +100,11 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	subscriptions := s.rebuildSubscriptions(appID, byDomain, now)
 	log.Printf("LedgerService: rebuilt %d subscriptions", len(subscriptions))
 
-	// Delete existing subscriptions and insert rebuilt ones
-	if err := s.subRepo.DeleteByAppID(ctx, appID); err != nil {
+	// Swap the whole set in one transaction. This used to be DeleteByAppID
+	// followed by a loop of Upserts with no transaction around them, so a
+	// failure partway through left the app holding a truncated subscription
+	// set — and the dashboard showed it as fact.
+	if err := s.subRepo.ReplaceForApp(ctx, appID, subscriptions); err != nil {
 		return nil, err
 	}
 
@@ -110,10 +113,6 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	riskSummary := RiskSummary{}
 
 	for _, sub := range subscriptions {
-		if err := s.subRepo.Upsert(ctx, sub); err != nil {
-			return nil, err
-		}
-
 		// Accumulate MRR (only from ACTIVE subscriptions)
 		if sub.IsActive() {
 			totalMRR += sub.MRRCents()

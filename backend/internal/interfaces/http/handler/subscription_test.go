@@ -71,6 +71,9 @@ func (m *mockSubscriptionRepo) FindByRiskState(ctx context.Context, appID uuid.U
 	return filtered, nil
 }
 
+func (m *mockSubscriptionRepo) ReplaceForApp(ctx context.Context, appID uuid.UUID, subs []*entity.Subscription) error {
+	return nil
+}
 func (m *mockSubscriptionRepo) DeleteByAppID(ctx context.Context, appID uuid.UUID) error {
 	return nil
 }

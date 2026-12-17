@@ -40,6 +40,9 @@ func (m *mockSubscriptionRepo) FindByAppIDAndDomain(ctx context.Context, appID u
 func (m *mockSubscriptionRepo) FindByRiskState(ctx context.Context, appID uuid.UUID, rs valueobject.RiskState) ([]*entity.Subscription, error) {
 	return m.subscriptions, m.err
 }
+func (m *mockSubscriptionRepo) ReplaceForApp(ctx context.Context, appID uuid.UUID, subs []*entity.Subscription) error {
+	return nil
+}
 func (m *mockSubscriptionRepo) DeleteByAppID(ctx context.Context, appID uuid.UUID) error {
 	return nil
 }

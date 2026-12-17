@@ -66,6 +66,7 @@ type mockSubRepoForLedger struct {
 	subscriptions []*entity.Subscription
 	upsertCalls   int
 	deleteCalls   int
+	replaceCalls  int
 	err           error
 }
 
@@ -93,6 +94,16 @@ func (m *mockSubRepoForLedger) FindByAppIDAndDomain(ctx context.Context, appID u
 
 func (m *mockSubRepoForLedger) FindByRiskState(ctx context.Context, appID uuid.UUID, riskState valueobject.RiskState) ([]*entity.Subscription, error) {
 	return nil, nil
+}
+
+// ReplaceForApp stands in for the repository transaction: all or nothing.
+func (m *mockSubRepoForLedger) ReplaceForApp(ctx context.Context, appID uuid.UUID, subs []*entity.Subscription) error {
+	m.replaceCalls++
+	if m.err != nil {
+		return m.err
+	}
+	m.subscriptions = subs
+	return nil
 }
 
 func (m *mockSubRepoForLedger) DeleteByAppID(ctx context.Context, appID uuid.UUID) error {
@@ -192,12 +203,13 @@ func TestLedgerService_RebuildFromTransactions_Success(t *testing.T) {
 		t.Errorf("expected 2 safe subscriptions, got %d", result.RiskSummary.SafeCount)
 	}
 
-	if subRepo.deleteCalls != 1 {
-		t.Errorf("expected 1 delete call, got %d", subRepo.deleteCalls)
+	// One transactional replace, not a delete followed by N upserts.
+	if subRepo.replaceCalls != 1 {
+		t.Errorf("expected 1 ReplaceForApp call, got %d", subRepo.replaceCalls)
 	}
 
-	if subRepo.upsertCalls != 2 {
-		t.Errorf("expected 2 upsert calls, got %d", subRepo.upsertCalls)
+	if len(subRepo.subscriptions) != 2 {
+		t.Errorf("expected 2 subscriptions stored, got %d", len(subRepo.subscriptions))
 	}
 }
 

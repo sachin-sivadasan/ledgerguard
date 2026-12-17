@@ -64,6 +64,13 @@ type SubscriptionRepository interface {
 	FindByRiskState(ctx context.Context, appID uuid.UUID, riskState valueobject.RiskState) ([]*entity.Subscription, error)
 	DeleteByAppID(ctx context.Context, appID uuid.UUID) error
 
+	// ReplaceForApp atomically swaps an app's entire subscription set for the one
+	// provided: delete all, then insert each, in ONE transaction. The ledger
+	// rebuild must use this rather than DeleteByAppID followed by a loop of
+	// Upserts — a failure partway through that loop leaves the app holding a
+	// truncated set, which the dashboard then presents as fact.
+	ReplaceForApp(ctx context.Context, appID uuid.UUID, subscriptions []*entity.Subscription) error
+
 	// Soft delete operations (preserves historical data)
 	SoftDeleteByAppID(ctx context.Context, appID uuid.UUID) error
 	FindDeletedByAppID(ctx context.Context, appID uuid.UUID) ([]*entity.Subscription, error)

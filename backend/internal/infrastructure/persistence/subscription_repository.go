@@ -25,8 +25,10 @@ func NewPostgresSubscriptionRepository(pool *pgxpool.Pool) *PostgresSubscription
 	return &PostgresSubscriptionRepository{pool: pool}
 }
 
-func (r *PostgresSubscriptionRepository) Upsert(ctx context.Context, subscription *entity.Subscription) error {
-	query := `
+// subscriptionUpsertSQL is shared by Upsert and ReplaceForApp so the two cannot
+// drift — notably on the ON CONFLICT target, which ADR-048 had to correct once
+// already.
+const subscriptionUpsertSQL = `
 		INSERT INTO subscriptions (
 			id, app_id, shopify_gid, shopify_shop_gid, myshopify_domain, shop_name, plan_name,
 			base_price_cents, currency, billing_interval, status,
@@ -48,9 +50,11 @@ func (r *PostgresSubscriptionRepository) Upsert(ctx context.Context, subscriptio
 			updated_at = EXCLUDED.updated_at,
 			deleted_at = EXCLUDED.deleted_at,
 			stable_domain_key = EXCLUDED.stable_domain_key
-	`
+`
 
-	_, err := r.pool.Exec(ctx, query,
+// subscriptionUpsertArgs returns the argument list for subscriptionUpsertSQL.
+func subscriptionUpsertArgs(subscription *entity.Subscription) []any {
+	return []any{
 		subscription.ID,
 		subscription.AppID,
 		subscription.ShopifyGID,
@@ -70,9 +74,39 @@ func (r *PostgresSubscriptionRepository) Upsert(ctx context.Context, subscriptio
 		subscription.UpdatedAt,
 		subscription.DeletedAt,
 		subscription.StableDomainKey,
-	)
+	}
+}
 
+func (r *PostgresSubscriptionRepository) Upsert(ctx context.Context, subscription *entity.Subscription) error {
+	_, err := r.pool.Exec(ctx, subscriptionUpsertSQL, subscriptionUpsertArgs(subscription)...)
 	return err
+}
+
+// ReplaceForApp deletes the app's subscriptions and inserts the provided set in
+// one transaction, so a partial failure leaves the previous set intact. The
+// ledger rebuild used to do this as a delete plus a loop of Upserts with no
+// transaction, which could leave an app holding a truncated set.
+func (r *PostgresSubscriptionRepository) ReplaceForApp(ctx context.Context, appID uuid.UUID, subscriptions []*entity.Subscription) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful Commit
+
+	if _, err := tx.Exec(ctx, `DELETE FROM subscriptions WHERE app_id = $1`, appID); err != nil {
+		return fmt.Errorf("clear subscriptions: %w", err)
+	}
+
+	for _, subscription := range subscriptions {
+		if _, err := tx.Exec(ctx, subscriptionUpsertSQL, subscriptionUpsertArgs(subscription)...); err != nil {
+			return fmt.Errorf("insert subscription %s: %w", subscription.ShopifyGID, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit subscriptions: %w", err)
+	}
+	return nil
 }
 
 func (r *PostgresSubscriptionRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.Subscription, error) {

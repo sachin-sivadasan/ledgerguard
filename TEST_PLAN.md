@@ -1316,3 +1316,15 @@ Both stub `docker`/`rclone`/`curl`, so they need no database, no network and no 
 | TEN-008 | Nine chat GraphQL resolvers with another tenant's app/subscription id | Not-found error from each | ✓ |
 | TEN-009 | A resolver with no user in context | Error, not data | ✓ |
 
+### 20. Atomicity and webhook scoping (2026-12-17)
+
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| WHK-001 | Subscription-update webhook for app A naming app B's subscription GID | Ignored — status and risk state untouched, no write | ✓ |
+| WHK-002 | Subscription-update webhook whose app GID owns the subscription | Applied; exactly one write | ✓ |
+| ORG-010 | `CreateOrganization` when the write fails | Error surfaces; no org, no member, no audit row | ✓ |
+| ORG-011 | `CreateOrganization` on the ordinary path | Org and OWNER member both present | ✓ |
+| LED-010 | Rebuild when the replace fails | Previous subscription set intact; no separate delete or upsert calls | ✓ |
+| LED-011 | Rebuild on the ordinary path | Exactly one `ReplaceForApp`; whole set stored | ✓ |
+| LED-012 | Replace exercised against a real database | — | Pending (no host) |
+

@@ -2167,3 +2167,22 @@
 - Checked the three sibling `appRepo.FindByID` sites before assuming F6 was isolated; `sync.go` and `queue_sync.go` already had ownership checks.
 
 **Reusable pattern:** when several findings share one root shape, fix them as a batch and give them a single answer. Separate PRs produce three slightly different conventions — 403 here, 404 there, a silent empty list somewhere else — and the inconsistency is what the next reviewer has to re-derive. Also: if adding an authorization check turns N tests red, that N is your blast-radius measurement; record it.
+
+---
+
+## Atomicity and webhook scoping (2026-12-17)
+
+**Original:**
+> keep fixing bugs
+
+**Improved:**
+> Take the next three S1 findings that need no host and no decision from me: F5 (webhook resolves a subscription by GID alone, so a webhook for one app can mutate another's), F10 (the ledger rebuild deletes then re-inserts outside a transaction, on every sync), F11 (signup creates an org and its owner as two independent writes). TDD each, prove each test fails on the old code, one commit per finding, full suite before each, then review before merge.
+
+**Result:**
+- `b29b596` **F5** — the webhook test fails on the old code by cancelling *and churning* another app's subscription. These are the **first tests this service has ever had**.
+- `5af0042` **F11** — `CreateWithOwner` does both inserts in one transaction. The old orphan state was particularly nasty: migration 000042's repair keys on a *missing membership row*, which is exactly what the orphan looks like, so it would create a second org for the same user.
+- `a9ad62a` **F10** — `ReplaceForApp` owns the transaction. Also shared the upsert SQL and its argument list between `Upsert` and `ReplaceForApp`, because ADR-048 already had to correct the `ON CONFLICT` target on one of them and two copies are two chances to get it wrong again.
+- Adding two interface methods broke **eight mocks across five packages** — a useful reminder that a repository interface is a public API.
+- **Ten of twelve S1 findings now fixed.** The two left both need something I cannot supply: F3 a schema decision, F9 a host.
+
+**Reusable pattern:** when fixing "these two writes should be one transaction", put the transaction in the repository as a single named operation (`ReplaceForApp`, `CreateWithOwner`) rather than threading a transaction handle up through the service. The service keeps one call and no knowledge of transactions, the domain layer keeps zero database dependencies, and the all-or-nothing contract becomes testable with a mock.

@@ -384,3 +384,22 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [x] **`go test ./...` is fully green for the first time this session** — it had been red
       on `main` throughout, which is why every earlier run in this file says "apart from
       the pre-existing F71"
+
+## Atomicity + webhook scoping — F5, F10, F11 (2026-12-17)
+
+- [x] All three tests verified RED before the fix: the webhook test cancelled and churned
+      another app's subscription; the org test did not surface the failure; the ledger test
+      never called `ReplaceForApp`
+- [x] `go test ./...` green across all packages
+- [x] `subscriptionForEvent` reuses `FindAllByPartnerAppID`, the same lookup the
+      install/uninstall webhook paths already use — no new resolution rule invented
+- [x] Upsert SQL and args shared between `Upsert` and `ReplaceForApp`, so the `ON CONFLICT`
+      target cannot drift between them again (ADR-048 corrected it once)
+- [x] Ledger rebuild's accumulation loop is now pure computation — no writes inside it
+- [x] `DeleteByAppID` has no remaining production callers; kept in the interface with a
+      comment saying the rebuild must not use it
+- [ ] Transactions exercised against a real database — no host. Both new repository methods
+      follow `PlanLabelRepository.ReplaceAll`, which is in production, but the SQL is unrun
+- [ ] Rollback-on-partial-failure cannot be proven by a mock; the tests assert the service
+      contract (all-or-nothing in one call), not Postgres behaviour
+

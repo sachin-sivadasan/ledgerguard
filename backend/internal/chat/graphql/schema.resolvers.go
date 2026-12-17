@@ -20,9 +20,9 @@ import (
 
 // Subscriptions is the resolver for the subscriptions field.
 func (r *queryResolver) Subscriptions(ctx context.Context, appID string, riskState *RiskState, status *AppSubscriptionStatus, domain *string, limit *int, offset *int) (*AppSubscriptionConnection, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	filters := repository.SubscriptionFilters{
@@ -76,8 +76,14 @@ func (r *queryResolver) Subscription(ctx context.Context, id string) (*AppSubscr
 	}
 
 	sub, err := r.SubscriptionRepo.FindByID(ctx, subUUID)
-	if err != nil {
-		return nil, fmt.Errorf("subscription not found: %w", err)
+	if err != nil || sub == nil {
+		return nil, fmt.Errorf("subscription %w", ErrNotFound)
+	}
+
+	// Authorize through the subscription's own app, so the answer for another
+	// tenant's subscription id is identical to the answer for a made-up one.
+	if _, err := r.authorizeApp(ctx, sub.AppID.String()); err != nil {
+		return nil, fmt.Errorf("subscription %w", ErrNotFound)
 	}
 
 	return mapEntitySubscription(sub, time.Now()), nil
@@ -85,9 +91,9 @@ func (r *queryResolver) Subscription(ctx context.Context, id string) (*AppSubscr
 
 // Metrics is the resolver for the metrics field.
 func (r *queryResolver) Metrics(ctx context.Context, appID string) (*Metrics, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	snapshot, err := r.SnapshotRepo.FindLatestByAppID(ctx, appUUID)
@@ -110,9 +116,9 @@ func (r *queryResolver) Metrics(ctx context.Context, appID string) (*Metrics, er
 
 // MetricsTrend is the resolver for the metricsTrend field.
 func (r *queryResolver) MetricsTrend(ctx context.Context, appID string, months *int, granularity *Granularity) ([]*DailySnapshot, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	m := derefInt(months, 6)
@@ -146,9 +152,9 @@ func (r *queryResolver) MetricsTrend(ctx context.Context, appID string, months *
 
 // StoreHealth is the resolver for the storeHealth field.
 func (r *queryResolver) StoreHealth(ctx context.Context, appID string, domain string) (*StoreHealth, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	sub, err := r.SubscriptionRepo.FindByAppIDAndDomain(ctx, appUUID, domain)
@@ -186,9 +192,9 @@ func (r *queryResolver) StoreHealth(ctx context.Context, appID string, domain st
 
 // Earnings is the resolver for the earnings field.
 func (r *queryResolver) Earnings(ctx context.Context, appID string) (*Earnings, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	now := time.Now()
@@ -227,9 +233,9 @@ func (r *queryResolver) Earnings(ctx context.Context, appID string) (*Earnings, 
 
 // Transactions is the resolver for the transactions field.
 func (r *queryResolver) Transactions(ctx context.Context, appID string, chargeType *ChargeType, domain *string, startDate *time.Time, endDate *time.Time, limit *int, offset *int) (*TransactionConnection, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	now := time.Now()
@@ -296,9 +302,9 @@ func (r *queryResolver) Transactions(ctx context.Context, appID string, chargeTy
 
 // RiskSummary is the resolver for the riskSummary field.
 func (r *queryResolver) RiskSummary(ctx context.Context, appID string) (*RiskSummary, error) {
-	appUUID, err := uuid.Parse(appID)
+	appUUID, err := r.authorizeApp(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	subs, err := r.SubscriptionRepo.FindByAppID(ctx, appUUID)
@@ -337,14 +343,21 @@ func (r *queryResolver) Apps(ctx context.Context) ([]*App, error) {
 		return nil, fmt.Errorf("authentication required")
 	}
 
-	partnerAccount, err := r.PartnerAccountRepo.FindByUserID(ctx, user.ID)
+	// Every account the caller can reach, not only one they connected
+	// themselves — an org member who did not do the connecting used to see an
+	// empty app list here, which is the same defect authorizeApp fixes.
+	accountIDs, err := r.callerAccountIDs(ctx, user)
 	if err != nil {
-		return nil, fmt.Errorf("no partner account found: %w", err)
+		return nil, err
 	}
 
-	apps, err := r.AppRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query apps: %w", err)
+	var apps []*entity.App
+	for accountID := range accountIDs {
+		found, err := r.AppRepo.FindByPartnerAccountID(ctx, accountID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query apps: %w", err)
+		}
+		apps = append(apps, found...)
 	}
 
 	result := make([]*App, 0, len(apps))
@@ -362,14 +375,14 @@ func (r *queryResolver) Apps(ctx context.Context) ([]*App, error) {
 
 // App is the resolver for the app field.
 func (r *queryResolver) App(ctx context.Context, id string) (*App, error) {
-	appUUID, err := uuid.Parse(id)
+	appUUID, err := r.authorizeApp(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("invalid app ID: %w", err)
+		return nil, err
 	}
 
 	a, err := r.AppRepo.FindByID(ctx, appUUID)
-	if err != nil {
-		return nil, fmt.Errorf("app not found: %w", err)
+	if err != nil || a == nil {
+		return nil, fmt.Errorf("app %w", ErrNotFound)
 	}
 
 	return &App{

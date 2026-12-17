@@ -2,7 +2,6 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -48,9 +47,9 @@ func (h *ReviewHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := h.findApp(r)
-	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "app not found")
+	app, lookupErr := h.findApp(r)
+	if lookupErr != nil {
+		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -120,9 +119,9 @@ func (h *ReviewHandler) Scrape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := h.findApp(r)
-	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "app not found")
+	app, lookupErr := h.findApp(r)
+	if lookupErr != nil {
+		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -188,25 +187,36 @@ func (h *ReviewHandler) Scrape(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// findApp resolves the app from the URL parameter (UUID or partner app ID)
-func (h *ReviewHandler) findApp(r *http.Request) (*entity.App, error) {
+// findApp resolves the app from the URL parameter (UUID or partner app ID) and
+// verifies it belongs to the caller.
+//
+// The UUID branch used to call appRepo.FindByID directly with no ownership
+// check. ADR-036 made UUIDs the only form the client sends, which left that
+// branch as the ONLY reachable path — so GET /apps/{any_uuid}/reviews served
+// any tenant's reviews. It now goes through resolveAppFromRequest, the same
+// helper the sync and queue handlers use.
+func (h *ReviewHandler) findApp(r *http.Request) (*entity.App, *appLookupError) {
 	appIDStr := chi.URLParam(r, "appID")
 
-	appID, uuidErr := uuid.Parse(appIDStr)
-	if uuidErr == nil {
-		return h.appRepo.FindByID(r.Context(), appID)
+	if _, uuidErr := uuid.Parse(appIDStr); uuidErr == nil {
+		return resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	}
 
-	// Not a UUID — try as partner app ID
+	// Not a UUID — try as partner app ID. Already scoped: the lookup is keyed
+	// by the caller's own partner account.
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		return nil, errors.New(lookupErr.message)
+		return nil, lookupErr
 	}
 	partnerAppID := appIDStr
 	if !strings.HasPrefix(partnerAppID, "gid://") {
 		partnerAppID = "gid://partners/App/" + appIDStr
 	}
-	return h.appRepo.FindByPartnerAppID(r.Context(), partnerAccount.ID, partnerAppID)
+	app, err := h.appRepo.FindByPartnerAppID(r.Context(), partnerAccount.ID, partnerAppID)
+	if err != nil || app == nil {
+		return nil, &appLookupError{http.StatusNotFound, "app not found"}
+	}
+	return app, nil
 }
 
 // deriveSentiment returns a sentiment label from rating

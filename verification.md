@@ -336,3 +336,43 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [ ] Billing auto-pay + low-balance alert — the actual cause of the September loss, and
       the one item no script here addresses
 
+## Tenant isolation batch — F6, F7, F8, F12 (2026-12-17)
+
+- [x] F6 test fails on the old code with **200 and another org's reviews**; passes after
+- [x] Checked the other three `appRepo.FindByID` call sites in handlers — `sync.go:101`,
+      `queue_sync.go:60,229` already ownership-check. Only `review.go` was open
+- [x] F8 covers all six entry points, asserts no state change AND no audit row on rejection
+- [x] F8 keeps the same-org path working (suspend + remove succeed)
+- [x] F7: ten pre-existing resolver tests went red with "authentication required" after the
+      gate — one per resolver — then were given an authenticated context
+- [x] Chat tool calls still authorize: `handler.go:106` threads `r.Context()` through
+      `RouteToolCall` → `ExecuteTool`, so the user reaches the resolver
+- [x] `authorizeApp` placed in `helpers.go`, outside what gqlgen regenerates
+- [x] `go build ./...` clean, `gofmt` clean, full suite green apart from the pre-existing F71
+- [ ] Exercised against a real database / live request path — no host
+- [x] **Review found a Critical here**: `authorizeApp` resolved the caller's partner account
+      by user only, while the rest of the system resolves org-first. `partner_accounts` holds
+      ONE `user_id` — the connector — so every other member of the org would have been denied
+      all nine resolvers. Fixed with `callerAccountIDs`; the new test is verified to fail when
+      the membership lookup is removed
+
+### Review round (PR #119, 2026-12-17)
+
+- [x] `callerAccountIDs` resolves org-context account, the caller's own account, and the
+      account of every org they are an ACTIVE member of
+- [x] `Apps` resolver fixed the same way — a non-connector member used to get an empty list
+- [x] `MemberRepo` hoisted in `main.go` and wired into the resolver; optional (nil-safe)
+- [x] Dependency failures now return `ErrUnavailable`, not `ErrNotFound` — a database outage
+      was being reported to the chat model as "that app does not exist"
+- [x] Tenant test asserts `errors.Is(err, ErrNotFound)` rather than a substring
+- [x] `ErrCannotDemoteOwner` — `ChangeRole` was reusing `ErrCannotRemoveOwner`, so a
+      role-change endpoint answered "cannot remove owner"
+- [x] Reviewer independently confirmed: both renamed org functions' callers all updated;
+      the checks sit before every mutation and audit write; `RevokeInvitation` and
+      `UpdateNotificationPrefs` ARE inside `OrgContextMW` (not the PR #117 trap); all ten
+      resolvers accounted for; `StoreHealth` kept its soft fallback; the request context
+      reaches the resolver on both entry points; no module executes GraphQL on a detached context
+- [ ] Multi-org caller on `/graphql` — `callerAccountIDs` unions all their orgs' accounts
+      rather than asking which org they meant. Correct for authorization, but untested
+      against a real multi-org account
+

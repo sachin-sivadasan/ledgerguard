@@ -695,6 +695,9 @@ func run() error {
 	var orgAuditHandler *handler.OrgAuditHandler
 	var orgContextMW func(http.Handler) http.Handler
 	var orgService *appservice.OrgService // also used to provision a default org for new users
+	// Hoisted out of the org block so the chat GraphQL resolver can resolve the
+	// caller's org memberships (authorizeApp).
+	var chatMemberRepo repository.MemberRepository
 	if db != nil && userRepo != nil {
 		orgRepo := persistence.NewPostgresOrganizationRepository(db.Pool)
 		memberRepo := persistence.NewPostgresMemberRepository(db.Pool)
@@ -711,6 +714,7 @@ func run() error {
 
 		orgHandler = handler.NewOrgHandler(orgService)
 		orgAuditHandler = handler.NewOrgAuditHandler(orgAuditService)
+		chatMemberRepo = memberRepo
 		orgContextMiddleware := middleware.NewOrgContextMiddleware(orgRepo, memberRepo)
 		orgContextMW = orgContextMiddleware.RequireOrg
 
@@ -860,6 +864,7 @@ func run() error {
 			SnapshotRepo:          snapshotRepo,
 			AppRepo:               appRepo,
 			PartnerAccountRepo:    partnerRepo,
+			MemberRepo:            chatMemberRepo,
 			SubscriptionEventRepo: subscriptionEventRepo,
 			RiskEngine:            riskEngine,
 			MetricsEngine:         metricsEngine,

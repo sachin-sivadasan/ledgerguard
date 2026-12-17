@@ -22,11 +22,16 @@ var (
 	ErrAlreadyMember           = errors.New("user is already a member of this organization")
 	ErrCannotRemoveOwner       = errors.New("cannot remove the organization owner")
 	ErrCannotSuspendOwner      = errors.New("cannot suspend the organization owner")
+	ErrCannotDemoteOwner       = errors.New("cannot change the organization owner's role")
 	ErrInsufficientRole        = errors.New("insufficient role for this action")
 	ErrInvitationExpired       = errors.New("invitation has expired")
 	ErrInvitationNotPending    = errors.New("invitation is not in pending state")
 	ErrInvitationEmailMismatch = errors.New("invitation email does not match the authenticated user")
 	ErrMemberSuspended         = errors.New("member account is suspended")
+	// Tenant isolation: the target was resolved by primary key and turned out to
+	// belong to a different organization than the caller is acting in.
+	ErrMemberNotInOrg     = errors.New("member does not belong to this organization")
+	ErrInvitationNotInOrg = errors.New("invitation does not belong to this organization")
 )
 
 // OrgService handles organization management: create, invite, accept, suspend, remove.
@@ -226,10 +231,14 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, token string, userID 
 }
 
 // RevokeInvitation cancels a pending invitation.
-func (s *OrgService) RevokeInvitation(ctx context.Context, invitationID, actorID uuid.UUID) error {
+func (s *OrgService) RevokeInvitation(ctx context.Context, orgID, invitationID, actorID uuid.UUID) error {
 	invitation, err := s.invitationRepo.FindByID(ctx, invitationID)
 	if err != nil {
 		return err
+	}
+
+	if invitation.OrgID != orgID {
+		return ErrInvitationNotInOrg
 	}
 
 	if !invitation.Status.IsPending() {
@@ -241,7 +250,7 @@ func (s *OrgService) RevokeInvitation(ctx context.Context, invitationID, actorID
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, invitation.OrgID, actorID, "invitation.revoked", "invitation", &invitationID, nil)
+	_ = s.auditService.LogAction(ctx, orgID, actorID, "invitation.revoked", "invitation", &invitationID, nil)
 	return nil
 }
 
@@ -250,6 +259,10 @@ func (s *OrgService) RemoveMember(ctx context.Context, orgID uuid.UUID, targetMe
 	member, err := s.memberRepo.FindByID(ctx, targetMemberID)
 	if err != nil {
 		return err
+	}
+
+	if member.OrgID != orgID {
+		return ErrMemberNotInOrg
 	}
 
 	if member.Role == valueobject.OrgRoleOwner {
@@ -275,6 +288,10 @@ func (s *OrgService) SuspendMember(ctx context.Context, orgID uuid.UUID, targetM
 		return err
 	}
 
+	if member.OrgID != orgID {
+		return ErrMemberNotInOrg
+	}
+
 	if member.Role == valueobject.OrgRoleOwner {
 		return ErrCannotSuspendOwner
 	}
@@ -295,6 +312,10 @@ func (s *OrgService) UnsuspendMember(ctx context.Context, orgID uuid.UUID, targe
 		return err
 	}
 
+	if member.OrgID != orgID {
+		return ErrMemberNotInOrg
+	}
+
 	member.Unsuspend()
 	if err := s.memberRepo.Update(ctx, member); err != nil {
 		return err
@@ -311,8 +332,12 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID uuid.UUID, targetMemb
 		return err
 	}
 
+	if member.OrgID != orgID {
+		return ErrMemberNotInOrg
+	}
+
 	if member.Role == valueobject.OrgRoleOwner {
-		return ErrCannotRemoveOwner // Cannot demote owner
+		return ErrCannotDemoteOwner
 	}
 
 	oldRole := member.Role
@@ -330,11 +355,16 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID uuid.UUID, targetMemb
 }
 
 // UpdateNotificationPrefs updates a member's notification preferences.
-func (s *OrgService) UpdateNotificationPrefs(ctx context.Context, memberID uuid.UUID, prefs []byte) error {
+func (s *OrgService) UpdateNotificationPrefs(ctx context.Context, orgID, memberID uuid.UUID, prefs []byte) error {
 	member, err := s.memberRepo.FindByID(ctx, memberID)
 	if err != nil {
 		return err
 	}
+
+	if member.OrgID != orgID {
+		return ErrMemberNotInOrg
+	}
+
 	member.NotificationPrefs = prefs
 	return s.memberRepo.Update(ctx, member)
 }

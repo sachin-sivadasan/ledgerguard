@@ -1302,3 +1302,17 @@ Both stub `docker`/`rclone`/`curl`, so they need no database, no network and no 
 | RST-004 | No archives present | Fails and says so | ✓ |
 | RST-005 | Explicit archive path that does not exist | Fails and says so | ✓ |
 
+### 19. Tenant isolation (2026-12-17)
+
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| TEN-001 | `GET /apps/{other org's uuid}/reviews` | 404 — not 403, and not the reviews | ✓ |
+| TEN-002 | `GET /apps/{own uuid}/reviews` | 200 | ✓ |
+| TEN-003 | `RemoveMember` with another org's member ID | `ErrMemberNotInOrg`; member still present; no audit row | ✓ |
+| TEN-004 | `SuspendMember` / `UnsuspendMember` / `ChangeRole`, same | Rejected; state unchanged; no audit row | ✓ |
+| TEN-005 | `UpdateNotificationPrefs` with another org's member ID | Rejected even though the caller is an admin — of a different org | ✓ |
+| TEN-006 | `RevokeInvitation` with another org's invitation | `ErrInvitationNotInOrg`; left pending; no audit row | ✓ |
+| TEN-007 | Same-org member suspend + remove | Succeeds — the check does not break the ordinary path | ✓ |
+| TEN-008 | Nine chat GraphQL resolvers with another tenant's app/subscription id | Not-found error from each | ✓ |
+| TEN-009 | A resolver with no user in context | Error, not data | ✓ |
+

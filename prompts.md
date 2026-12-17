@@ -2149,3 +2149,21 @@
 - **The test harness fooled itself once:** 400 repeated bytes gzip to ~30, so the "archive too small" case was passing a dump that should have cleared the floor. Incompressible padding fixed it.
 
 **Reusable pattern:** for a backup script, test the *rejection* branches, not the happy path. The happy path is the easy half; the dangerous state is a script that reports success on a truncated or empty dump, because it silences the monitor at the same time. And make the padding in such tests incompressible, or the size assertions are theatre.
+
+---
+
+## Tenant isolation batch (2026-12-17)
+
+**Original:**
+> proceed
+
+**Improved:**
+> Fix the remaining S1 tenant-isolation findings as one batch — F6 (review handler serves any tenant's reviews), F7 (nine chat GraphQL resolvers take an unchecked id), F8 (member management ignores the acting org) — plus F12 (non-constant-time internal key compare) since it is two lines. They are the same bug four times, so fix them with one consistent answer rather than three different ones. TDD each, one commit per finding, full `go test ./...` before each, then review before merge. No host required.
+
+**Result:**
+- Four commits, four findings, one shape: *an ID arrives from the client and nothing checks it belongs to the caller.* Consistent answer everywhere — resolve the caller's scope, compare, return **not found** rather than **forbidden**, because confirming an id exists in another tenant is itself the leak.
+- F6's test fails on the old code with **200 and the victim's reviews**. F8's asserts no state change *and* no audit row — the old code wrote the audit entry into the victim org's log, so their owner would have seen one of their own admins do it.
+- **The number worth keeping:** gating the resolvers made **ten pre-existing tests fail with "authentication required"** — one per resolver. The suite had been green precisely because nothing was checked.
+- Checked the three sibling `appRepo.FindByID` sites before assuming F6 was isolated; `sync.go` and `queue_sync.go` already had ownership checks.
+
+**Reusable pattern:** when several findings share one root shape, fix them as a batch and give them a single answer. Separate PRs produce three slightly different conventions — 403 here, 404 there, a silent empty list somewhere else — and the inconsistency is what the next reviewer has to re-derive. Also: if adding an authorization check turns N tests red, that N is your blast-radius measurement; record it.

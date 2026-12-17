@@ -653,7 +653,7 @@ func TestRevokeInvitation(t *testing.T) {
 
 	inv, _ := svc.InviteMember(ctx, org.ID, "revoke@test.com", valueobject.OrgRoleViewer, creatorID)
 
-	err := svc.RevokeInvitation(ctx, inv.ID, creatorID)
+	err := svc.RevokeInvitation(ctx, org.ID, inv.ID, creatorID)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

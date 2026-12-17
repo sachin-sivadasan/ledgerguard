@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 57 and counting. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 63 and counting. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -81,6 +81,12 @@ Severity: **S1** can lose or corrupt a customer's data, or expose another tenant
 | F55 | `Config.Validate()` / `HasCriticalWarnings()` have **zero wired callers**, not even a test — while `future.md:129` lists config validation as Completed (2026-03-01) | `config.go:337-394` | Reviewed |
 | F56 | ADR-042's three-state error model is applied only at the two shared resolvers and the auth middleware; **23 live handler files answer a repository or collaborator error with 500**. Recorded as a known divergence in exactly one place (`docs/designs/03-forecasting.md:52`) | 60 handler files, 25 with 500 | Reviewed |
 | F57 | `LgServiceUnavailable` tells the user "Retrying automatically…" at **all 24 render sites, and it is false at every one** — the only retry timer belongs to the one screen that never renders that widget. And 24 of 24 screens check "no apps" *before* the 503 state, so a backend outage renders as an empty state | `lg_service_unavailable.dart:27` | Reviewed |
+| F58 | **The Ledger Reconciliation report silently drops a month it could not read.** A failed transaction query hits a bare `continue` inside the per-month loop, so the verdict banner reads clean over fewer rows — on the one report whose job is proving the money ties out | `ledger_reconciliation_report_handler.go:115-118` | Reviewed |
+| F59 | **ADR-042 decided shell-level 503 handling and listed per-screen as REJECTED. Both were built.** The shell intercept exists but reads `OrganizationProvider`, so a report endpoint's 503 never reaches it and lands on that report's own provider — which is why the rejected design is in 26 providers and 28 screens. Beneath both, the API client collapses 500/502/503, so a provider that does not test the status code cannot tell an outage from a bug | `DECISIONS.md:914, :917`; `app_shell.dart:79-85`; `api_client.dart:139-142` | **Verified** |
+| F60 | Report paging is **payload paging**: `pageSlice` slices a Go slice after the repo returned every row, so page 40 costs page 1's work plus a full KPI recompute. The list endpoints next door use real SQL `LIMIT/OFFSET` | `report_paging.go:39-48` | Reviewed |
+| F61 | The report catalog is a hardcoded list where `route != null` is the **only** input to "Coming soon" — not data availability, not whether the backend route exists, not whether its filters work. A report that ships without a catalog edit is invisible; one whose data can never populate gets an ordinary live card | `reports_screen.dart:206` | Reviewed |
+| F62 | Activation's date-range chip is inert — the screen wires it and the service sends `from`/`to`, but `buildActivationReport` never reads them | `activation_report_handler.go:96, :120-133` | Reviewed |
+| F63 | CSV export is web-only across all 21 reports: on any other platform the bytes are fetched, discarded, and replaced with a snackbar. Documented nowhere. And no provider passes its cancel token to `fetchCsvBytes`, so an export in flight during an app switch is attributed to the wrong app | `file_download_stub.dart:3-5`; `future.md:27` | Reviewed |
 | F46 | Three unreachable `resolveAppFromRequest` call sites in `export_handler.go` — no `/export` route and no `ExportHandler` field exist | `export_handler.go:48, :119, :168` | Reviewed |
 
 ## Documentation that asserts false things as FACT

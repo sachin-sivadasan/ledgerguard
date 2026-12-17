@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). **Not fixed.** 47 and counting. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -48,7 +48,8 @@ Severity: **S1** can lose or corrupt a customer's data, or expose another tenant
 | F26 | `webhook_service.go:293` churns on uninstall with no `billedSince` reconciliation — **the cancel trap re-created in a second code path**. Unreached only because nothing delivers those webhooks. `:165` is its mirror, un-churning to PENDING/SAFE unconditionally | `webhook_service.go:165, :293` | **Verified** |
 | F27 | Mixed currencies are summed and stamped with the first row's currency, no warning, across Revenue at Risk, Churn, Retention and Earnings | `mrr_report_handler.go:150-156` and siblings | **Verified** |
 | F28 | `PlanName` is never populated, so **MRR-by-plan and Retention-by-Plan — documented features — render one unnamed bucket on live data**; `?plan=` and `segment=plan:<name>` can never match | `ledger_service.go:249`; `REPORTS.md:207, :212` | Drafted |
-| F29 | A paid upgrade may grant nothing: billing writes `user.PlanTier` while org gates read `organization.PlanTier`, which may never be set above FREE | billing service vs org gates | Drafted — **under review** |
+| F29 | **A paid upgrade grants almost nothing.** Billing writes `user.PlanTier`; all four org gates read `organization.PlanTier`, which no *runtime* path ever raises — only migration `000037:12-17` did, by copying the user's tier at backfill time. A PRO purchase moves one gate (AI insights); nothing else | `billing_service.go:295` vs `org gates`, `migrations/000037:12-17` | Reviewed |
+| F47 | **A STARTER purchase changes literally nothing, silently.** `users.plan_tier` is `CHECK (plan_tier IN ('FREE','PRO'))` and no migration alters it, but `MapToPlanTier` returns STARTER and the `UPDATE` violates the constraint — and the error is logged, not returned. Razorpay takes the money, the webhook succeeds, nothing changes. The *organizations* table does allow STARTER; the three tiers are only legal on the entity nothing writes | `migrations/000001:19`, `billing_subscription.go:91-92`, `billing_service.go:296-298` | **Verified** |
 | F30 | A plan-label override is keyed on the price, so a store hitting a prorated charge silently changes plan and loses its name | `app_plan_labels`, migration 000046 | Drafted |
 | F31 | `EarningsStatusPaidOut` is never assigned — Payout History ships permanently empty and `nextPayoutDate` points at a past date, both presented as data | `earnings_calculator.go` | From the earlier sweep |
 | F32 | The Fee Guard defaults an unknown tier to 0% revenue share, flagging Shopify's real cut as a discrepancy — a false "you were underpaid" in the flagship report | `revenue_share_tier.go:144` | From the earlier sweep |

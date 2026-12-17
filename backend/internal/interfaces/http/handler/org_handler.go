@@ -236,7 +236,8 @@ func writeMemberActionError(w http.ResponseWriter, err error, fallback string) {
 	switch {
 	case errors.Is(err, service.ErrMemberNotInOrg):
 		writeJSONError(w, http.StatusNotFound, "member not found")
-	case errors.Is(err, service.ErrCannotRemoveOwner), errors.Is(err, service.ErrCannotSuspendOwner):
+	case errors.Is(err, service.ErrCannotRemoveOwner), errors.Is(err, service.ErrCannotSuspendOwner),
+		errors.Is(err, service.ErrCannotDemoteOwner):
 		writeJSONError(w, http.StatusForbidden, err.Error())
 	default:
 		writeJSONError(w, http.StatusInternalServerError, fallback)

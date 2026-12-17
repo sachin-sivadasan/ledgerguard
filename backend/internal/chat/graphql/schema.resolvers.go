@@ -343,14 +343,21 @@ func (r *queryResolver) Apps(ctx context.Context) ([]*App, error) {
 		return nil, fmt.Errorf("authentication required")
 	}
 
-	partnerAccount, err := r.PartnerAccountRepo.FindByUserID(ctx, user.ID)
+	// Every account the caller can reach, not only one they connected
+	// themselves — an org member who did not do the connecting used to see an
+	// empty app list here, which is the same defect authorizeApp fixes.
+	accountIDs, err := r.callerAccountIDs(ctx, user)
 	if err != nil {
-		return nil, fmt.Errorf("no partner account found: %w", err)
+		return nil, err
 	}
 
-	apps, err := r.AppRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query apps: %w", err)
+	var apps []*entity.App
+	for accountID := range accountIDs {
+		found, err := r.AppRepo.FindByPartnerAccountID(ctx, accountID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query apps: %w", err)
+		}
+		apps = append(apps, found...)
 	}
 
 	result := make([]*App, 0, len(apps))

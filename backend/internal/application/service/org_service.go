@@ -22,6 +22,7 @@ var (
 	ErrAlreadyMember           = errors.New("user is already a member of this organization")
 	ErrCannotRemoveOwner       = errors.New("cannot remove the organization owner")
 	ErrCannotSuspendOwner      = errors.New("cannot suspend the organization owner")
+	ErrCannotDemoteOwner       = errors.New("cannot change the organization owner's role")
 	ErrInsufficientRole        = errors.New("insufficient role for this action")
 	ErrInvitationExpired       = errors.New("invitation has expired")
 	ErrInvitationNotPending    = errors.New("invitation is not in pending state")
@@ -336,7 +337,7 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID uuid.UUID, targetMemb
 	}
 
 	if member.Role == valueobject.OrgRoleOwner {
-		return ErrCannotRemoveOwner // Cannot demote owner
+		return ErrCannotDemoteOwner
 	}
 
 	oldRole := member.Role

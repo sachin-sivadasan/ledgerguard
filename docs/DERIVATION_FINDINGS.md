@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 71 findings; one (F32) corrected as stale. **Eight fixed 2026-12-17** (F1, F2, F4, F6, F7, F8, F12, F13) — see the Status column. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 73 findings; one (F32) corrected as stale. **Eight fixed 2026-12-17** (F1, F2, F4, F6, F7, F8, F12, F13) — see the Status column. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the
@@ -127,4 +127,6 @@ because they send the next reader — or the next agent — to redo closed work 
 | # | Finding | Where | Status |
 |---|---|---|---|
 | F70 | **`api_usage_status` has the same unscoped upsert as F4 — and no `app_id` column at all.** `ON CONFLICT (shopify_gid)` on a table keyed globally, so two apps sharing a usage-record GID overwrite each other. Not fixed with F4 because scoping it needs a schema + entity change, which CLAUDE.md §6 says to confirm first | `revenue_api/.../usage_status_repository.go:33,68`, `migrations/000014:15` | **Verified**, S1, open |
+| F72 | **`sync` chat module takes a client-supplied `app_id` with no ownership check** and fires `TriggerSync` on a detached context. Not currently reachable — `main.go` registers only apps/risk/subscriptions/metrics/store_health/earnings, so the module is dead code — but CLAUDE.md §12 documents it as part of the design, so whoever wires it up ships a cross-tenant sync trigger. Gate it with `authorizeApp` at the same time | `chat/modules/sync/executor.go:37-72`, `main.go:873-879` | **Verified**, S1, open (unreachable today) |
+| F73 | **`PartnerAccountRepository.FindByOrgID` has no `LIMIT` or ordering**, so an org holding two partner accounts resolves an arbitrary one — and that resolution is what every tenant check now depends on | `partner_account_repository.go:64` | Reviewed, S2, open |
 | F71 | **`TestGetCohorts_JSON` fails on `main` and has since before this batch** — it asserts a hardcoded `2026-05` cohort, so it rots with the calendar. A permanently red suite trains everyone to ignore it, which is how the next real break ships | `cohort_handler_test.go:251` | **Verified**, S3, open |

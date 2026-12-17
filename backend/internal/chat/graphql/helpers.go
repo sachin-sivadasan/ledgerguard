@@ -1,9 +1,15 @@
 package graphql
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
 
 func mapEntitySubscription(sub *entity.Subscription, now time.Time) *AppSubscription {
@@ -65,4 +71,41 @@ func derefInt(p *int, def int) int {
 		return *p
 	}
 	return def
+}
+
+// ErrNotFound is what every resolver returns for an id the caller may not see.
+// It deliberately does not distinguish "no such app" from "someone else's app":
+// confirming that an id exists is itself the leak.
+var ErrNotFound = errors.New("not found")
+
+// authorizeApp parses an app id from the arguments and confirms it belongs to
+// the caller's partner account.
+//
+// Nine of the ten query resolvers used to take an id straight from the
+// arguments and query on it. Both entry points are client-reachable — the
+// /graphql endpoint, and /api/v1/chat, which injects a client-supplied app_id
+// into tool calls — so any authenticated user could read any tenant's
+// subscriptions, metrics, earnings and transactions by passing their app id.
+func (r *queryResolver) authorizeApp(ctx context.Context, appID string) (uuid.UUID, error) {
+	appUUID, err := uuid.Parse(appID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("invalid app ID: %w", err)
+	}
+
+	user := middleware.UserFromContext(ctx)
+	if user == nil {
+		return uuid.Nil, errors.New("authentication required")
+	}
+
+	account, err := r.PartnerAccountRepo.FindByUserID(ctx, user.ID)
+	if err != nil || account == nil {
+		return uuid.Nil, fmt.Errorf("app %w", ErrNotFound)
+	}
+
+	app, err := r.AppRepo.FindByID(ctx, appUUID)
+	if err != nil || app == nil || app.PartnerAccountID != account.ID {
+		return uuid.Nil, fmt.Errorf("app %w", ErrNotFound)
+	}
+
+	return appUUID, nil
 }

@@ -190,6 +190,24 @@ func (m *mockSubscriptionEventRepo) CountByEventType(ctx context.Context, appID 
 	return nil, nil
 }
 
+// --- Authorization fixtures ---
+//
+// Every resolver now authorizes the app against the caller's partner account,
+// so a resolver test needs an authenticated context. These defaults authorize
+// whatever app id the test passes; a test that cares about the app's identity
+// overrides AppRepo with an app carrying testAccountID.
+
+var (
+	testUserID    = uuid.New()
+	testAccountID = uuid.New()
+	testUser      = &entity.User{ID: testUserID, Email: "resolver-test@example.com"}
+	testAccount   = &entity.PartnerAccount{ID: testAccountID, UserID: testUserID}
+)
+
+func testCtx() context.Context {
+	return middleware.SetUserContext(context.Background(), testUser)
+}
+
 // --- Helper to build resolver ---
 
 func newTestResolver(opts ...func(*Resolver)) *queryResolver {
@@ -197,8 +215,8 @@ func newTestResolver(opts ...func(*Resolver)) *queryResolver {
 		SubscriptionRepo:      &mockSubscriptionRepo{},
 		TransactionRepo:       &mockTransactionRepo{},
 		SnapshotRepo:          &mockSnapshotRepo{},
-		AppRepo:               &mockAppRepo{},
-		PartnerAccountRepo:    &mockPartnerAccountRepo{},
+		AppRepo:               &mockAppRepo{app: &entity.App{PartnerAccountID: testAccountID}},
+		PartnerAccountRepo:    &mockPartnerAccountRepo{account: testAccount},
 		SubscriptionEventRepo: &mockSubscriptionEventRepo{},
 		RiskEngine:            service.NewRiskEngine(),
 		MetricsEngine:         service.NewMetricsEngine(),
@@ -247,7 +265,7 @@ func TestSubscriptions_ReturnsPagedResults(t *testing.T) {
 		}
 	})
 
-	result, err := resolver.Subscriptions(context.Background(), appID.String(), nil, nil, nil, nil, nil)
+	result, err := resolver.Subscriptions(testCtx(), appID.String(), nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -283,7 +301,7 @@ func TestSubscription_SingleByID(t *testing.T) {
 		r.SubscriptionRepo = &mockSubscriptionRepo{subscription: sub}
 	})
 
-	result, err := resolver.Subscription(context.Background(), subID.String())
+	result, err := resolver.Subscription(testCtx(), subID.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -316,7 +334,7 @@ func TestMetrics_ReturnsLatestSnapshot(t *testing.T) {
 		r.SnapshotRepo = &mockSnapshotRepo{snapshot: snapshot}
 	})
 
-	result, err := resolver.Metrics(context.Background(), appID.String())
+	result, err := resolver.Metrics(testCtx(), appID.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -365,7 +383,7 @@ func TestMetricsTrend_ReturnsSnapshots(t *testing.T) {
 	})
 
 	months := 3
-	result, err := resolver.MetricsTrend(context.Background(), appID.String(), &months, nil)
+	result, err := resolver.MetricsTrend(testCtx(), appID.String(), &months, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -399,7 +417,7 @@ func TestStoreHealth_ReturnsDomainHealth(t *testing.T) {
 		r.SubscriptionRepo = &mockSubscriptionRepo{subscription: sub}
 	})
 
-	result, err := resolver.StoreHealth(context.Background(), appID.String(), "healthy-store.myshopify.com")
+	result, err := resolver.StoreHealth(testCtx(), appID.String(), "healthy-store.myshopify.com")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -433,7 +451,7 @@ func TestEarnings_AggregatesTransactions(t *testing.T) {
 		r.TransactionRepo = &mockTransactionRepo{transactions: txs}
 	})
 
-	result, err := resolver.Earnings(context.Background(), appID.String())
+	result, err := resolver.Earnings(testCtx(), appID.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -470,7 +488,7 @@ func TestRiskSummary_CalculatesFromSubscriptions(t *testing.T) {
 		r.SubscriptionRepo = &mockSubscriptionRepo{subscriptions: subs}
 	})
 
-	result, err := resolver.RiskSummary(context.Background(), appID.String())
+	result, err := resolver.RiskSummary(testCtx(), appID.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -555,7 +573,7 @@ func TestTransactions_ReturnsPaginated(t *testing.T) {
 		r.TransactionRepo = &mockTransactionRepo{transactions: txs}
 	})
 
-	result, err := resolver.Transactions(context.Background(), appID.String(), nil, nil, nil, nil, nil, nil)
+	result, err := resolver.Transactions(testCtx(), appID.String(), nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -583,7 +601,7 @@ func TestTransactions_FilterByChargeType(t *testing.T) {
 	})
 
 	ct := ChargeTypeRecurring
-	result, err := resolver.Transactions(context.Background(), appID.String(), &ct, nil, nil, nil, nil, nil)
+	result, err := resolver.Transactions(testCtx(), appID.String(), &ct, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -599,7 +617,7 @@ func TestTransactions_FilterByChargeType(t *testing.T) {
 func TestSubscriptions_InvalidAppID(t *testing.T) {
 	resolver := newTestResolver()
 
-	_, err := resolver.Subscriptions(context.Background(), "not-a-uuid", nil, nil, nil, nil, nil)
+	_, err := resolver.Subscriptions(testCtx(), "not-a-uuid", nil, nil, nil, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid app ID")
 	}
@@ -609,11 +627,11 @@ func TestApp_SingleByID(t *testing.T) {
 	appID := uuid.New()
 	resolver := newTestResolver(func(r *Resolver) {
 		r.AppRepo = &mockAppRepo{
-			app: &entity.App{ID: appID, Name: "My App", PartnerAppID: "gid://partners/App/456", TrackingEnabled: true, InstallCount: 10},
+			app: &entity.App{ID: appID, PartnerAccountID: testAccountID, Name: "My App", PartnerAppID: "gid://partners/App/456", TrackingEnabled: true, InstallCount: 10},
 		}
 	})
 
-	result, err := resolver.App(context.Background(), appID.String())
+	result, err := resolver.App(testCtx(), appID.String())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

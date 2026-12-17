@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -70,6 +71,12 @@ type OpenAIConfig struct {
 type ServerConfig struct {
 	Port        string `yaml:"port"`
 	InternalKey string `yaml:"internal_key"` // Key for internal service authentication
+	// PlatformAdmins are the email addresses allowed on /api/v1/admin — the
+	// cross-tenant operator surface. This is NOT an org role: every signup is
+	// RoleOwner, so the role table cannot express "runs LedgerGuard". Empty
+	// means nobody, which is the correct default. Set via PLATFORM_ADMIN_EMAILS
+	// as a comma-separated list.
+	PlatformAdmins []string `yaml:"platform_admins"`
 }
 
 type DatabaseConfig struct {
@@ -174,6 +181,18 @@ func loadFromFile(path string, cfg *Config) error {
 	return nil
 }
 
+// splitList parses a comma-separated env value, dropping empty entries.
+func splitList(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func applyEnvOverrides(cfg *Config) {
 	// Server
 	if v := os.Getenv("SERVER_PORT"); v != "" {
@@ -181,6 +200,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("INTERNAL_KEY"); v != "" {
 		cfg.Server.InternalKey = v
+	}
+	if v := os.Getenv("PLATFORM_ADMIN_EMAILS"); v != "" {
+		cfg.Server.PlatformAdmins = splitList(v)
 	}
 
 	// Database

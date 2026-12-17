@@ -90,7 +90,7 @@ Immutable ledger of all Partner API transactions.
 |--------|------|-------------|-------------|
 | id | UUID | PK | Transaction ID |
 | app_id | UUID | FK → apps.id, NOT NULL | Parent app |
-| shopify_gid | VARCHAR(255) | UNIQUE, NOT NULL | Shopify transaction GID |
+| shopify_gid | VARCHAR(255) | NOT NULL, UNIQUE (app_id, shopify_gid) | Shopify transaction GID |
 | myshopify_domain | VARCHAR(255) | NOT NULL | Store domain |
 | shop_name | VARCHAR(255) | | Store display name |
 | charge_type | VARCHAR(20) | NOT NULL, CHECK (RECURRING, USAGE, ONE_TIME, REFUND) | Revenue type |
@@ -107,7 +107,7 @@ Current state of each subscription.
 |--------|------|-------------|-------------|
 | id | UUID | PK | Subscription ID |
 | app_id | UUID | FK → apps.id, NOT NULL | Parent app |
-| shopify_gid | VARCHAR(255) | UNIQUE, NOT NULL | Shopify subscription GID |
+| shopify_gid | VARCHAR(255) | NOT NULL, UNIQUE (app_id, shopify_gid) | Shopify subscription GID |
 | shopify_shop_gid | VARCHAR(255) | NULL | Shopify shop GID for events lookup |
 | myshopify_domain | VARCHAR(255) | NOT NULL | Store domain |
 | shop_name | VARCHAR(255) | | Store display name |
@@ -359,20 +359,21 @@ CREATE TABLE apps (
 CREATE TABLE transactions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-    shopify_gid VARCHAR(255) UNIQUE NOT NULL,
+    shopify_gid VARCHAR(255) NOT NULL,
     myshopify_domain VARCHAR(255) NOT NULL,
     charge_type VARCHAR(20) NOT NULL CHECK (charge_type IN ('RECURRING', 'USAGE', 'ONE_TIME', 'REFUND')),
     amount_cents BIGINT NOT NULL,
     currency VARCHAR(3) DEFAULT 'USD',
     transaction_date TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (app_id, shopify_gid)  -- per-app, not global (ADR-048, migrations 45/48)
 );
 
 -- subscriptions
 CREATE TABLE subscriptions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
-    shopify_gid VARCHAR(255) UNIQUE NOT NULL,
+    shopify_gid VARCHAR(255) NOT NULL,
     myshopify_domain VARCHAR(255) NOT NULL,
     plan_name VARCHAR(255),
     base_price_cents BIGINT NOT NULL,
@@ -384,7 +385,8 @@ CREATE TABLE subscriptions (
     risk_state VARCHAR(30) NOT NULL CHECK (risk_state IN ('SAFE', 'ONE_CYCLE_MISSED', 'TWO_CYCLE_MISSED', 'CHURNED')),
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),
-    stable_domain_key VARCHAR(255)
+    stable_domain_key VARCHAR(255),
+    UNIQUE (app_id, shopify_gid)  -- per-app, not global (ADR-048, migrations 45/48)
 );
 
 -- daily_metrics_snapshot

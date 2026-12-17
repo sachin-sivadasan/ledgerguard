@@ -37,8 +37,7 @@ func (r *PostgresTransactionRepository) Upsert(ctx context.Context, tx *entity.T
 			subscription_period_end, billing_interval
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
-		ON CONFLICT (shopify_gid) DO UPDATE SET
-			app_id = EXCLUDED.app_id,
+		ON CONFLICT (app_id, shopify_gid) DO UPDATE SET
 			shop_name = EXCLUDED.shop_name,
 			charge_type = EXCLUDED.charge_type,
 			gross_amount_cents = EXCLUDED.gross_amount_cents,
@@ -105,8 +104,7 @@ func (r *PostgresTransactionRepository) UpsertBatch(ctx context.Context, txs []*
 			subscription_period_end, billing_interval
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
-		ON CONFLICT (shopify_gid) DO UPDATE SET
-			app_id = EXCLUDED.app_id,
+		ON CONFLICT (app_id, shopify_gid) DO UPDATE SET
 			shop_name = EXCLUDED.shop_name,
 			charge_type = EXCLUDED.charge_type,
 			gross_amount_cents = EXCLUDED.gross_amount_cents,
@@ -396,6 +394,12 @@ func (r *PostgresTransactionRepository) scanTransaction(rows pgx.Rows) (*entity.
 	return &tx, nil
 }
 
+// FindByShopifyGID looks up a transaction by GID alone. Since migration 48 a GID
+// is unique only per app, so this can match ANY app's row. It has no production
+// callers — the webhook service uses the subscription repository's version, not
+// this one — and dropping the global constraint also dropped the only index on
+// shopify_gid alone, so it is now a sequential scan. Do not use it on a
+// tenant-scoped read; prefer deleting it or adding an app_id argument.
 func (r *PostgresTransactionRepository) FindByShopifyGID(ctx context.Context, shopifyGID string) (*entity.Transaction, error) {
 	query := `
 		SELECT id, app_id, shopify_gid, myshopify_domain, shop_name, charge_type,

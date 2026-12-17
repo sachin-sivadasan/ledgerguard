@@ -72,7 +72,8 @@ type Config struct {
 	UsageStatusHandler        *apikeyhandler.UsageStatusHandler
 	RevenueAPIGraphQLHandler  http.Handler
 	AuthMW                    func(next http.Handler) http.Handler
-	AdminMW                   func(next http.Handler) http.Handler // RequireRoles(ADMIN)
+	AdminMW                   func(next http.Handler) http.Handler // RequirePlatformAdmin(allowlist) — cross-tenant /admin only
+	OrgAdminMW                func(next http.Handler) http.Handler // RequireRoles(ADMIN, OWNER) — in-org privileged routes
 	InternalMW                func(next http.Handler) http.Handler // Internal key authentication
 	APIKeyAuthMW              func(next http.Handler) http.Handler // API key validation
 	APIKeyRateLimiterMW       func(next http.Handler) http.Handler // Per-key rate limiting
@@ -184,9 +185,11 @@ func New(cfg Config) *chi.Mux {
 				r.With(mws...).Get("/status", cfg.IntegrationStatusHandler.GetStatus)
 			}
 
-			// Manual token routes (ADMIN only, org-scoped when available)
-			if cfg.ManualTokenHandler != nil && cfg.AuthMW != nil && cfg.AdminMW != nil {
-				mws := []func(http.Handler) http.Handler{cfg.AuthMW, cfg.AdminMW}
+			// Manual token routes (org ADMIN/OWNER, org-scoped when available).
+			// These are customer-facing — the caller stores their OWN Partner API
+			// token — so they take OrgAdminMW, not the platform-operator gate.
+			if cfg.ManualTokenHandler != nil && cfg.AuthMW != nil && cfg.OrgAdminMW != nil {
+				mws := []func(http.Handler) http.Handler{cfg.AuthMW, cfg.OrgAdminMW}
 				if cfg.OrgContextMW != nil {
 					mws = append(mws, cfg.OrgContextMW)
 				}

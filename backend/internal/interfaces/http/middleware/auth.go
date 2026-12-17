@@ -22,6 +22,8 @@ type contextKey string
 
 const userContextKey contextKey = "user"
 
+const emailVerifiedContextKey contextKey = "email_verified"
+
 // OrgProvisioner creates a default organization (with the creator as OWNER) for a
 // newly-created user, so every user has an org and org-scoped routes work. Satisfied
 // by application/service.OrgService.
@@ -123,6 +125,11 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 		}
 
 		ctx := context.WithValue(r.Context(), userContextKey, user)
+		// Carried separately from the user record: users.email is whatever Firebase
+		// reported at signup, with no verification requirement when
+		// requireEmailVerified is off. RequirePlatformAdmin needs the per-request
+		// truth, because the /admin allowlist matches on an address.
+		ctx = context.WithValue(ctx, emailVerifiedContextKey, claims.EmailVerified)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -136,6 +143,19 @@ func defaultOrgName(email string) string {
 		return email[:i] + "'s Organization"
 	}
 	return "My Organization"
+}
+
+// EmailVerifiedFromContext reports whether the Firebase token for this request
+// said the email is verified. False when absent, so a request that did not pass
+// through Authenticate is treated as unverified.
+func EmailVerifiedFromContext(ctx context.Context) bool {
+	v, _ := ctx.Value(emailVerifiedContextKey).(bool)
+	return v
+}
+
+// SetEmailVerifiedContext sets the flag in context (exported for testing).
+func SetEmailVerifiedContext(ctx context.Context, verified bool) context.Context {
+	return context.WithValue(ctx, emailVerifiedContextKey, verified)
 }
 
 func UserFromContext(ctx context.Context) *entity.User {

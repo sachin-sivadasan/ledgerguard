@@ -2919,3 +2919,40 @@ Settings page had 11 settings across 3 cards (Notification, Sync, Workspace) â�
 | `IMPLEMENTATION_LOG.md` | This entry |
 | `verification.md` | Verification checklist |
 | `prompts.md` | Prompt log |
+
+---
+
+## 2026-12-17 — S1 batch: cent truncation, transaction tenancy key, admin gate
+
+Three S1 findings from the derivation run (`docs/DERIVATION_FINDINGS.md`), fixed before the
+Hetzner rebuild because the cent fix changes what a resync produces.
+
+| Commit | Finding | What changed |
+|--------|---------|--------------|
+| `633f675` | F13 | `parseAmountCents` replaces `int64(dollars*100)` at three Partner-client sites |
+| `1508606` | F4 | migration 48 + `ON CONFLICT (app_id, shopify_gid)` on transactions |
+| `5a0fd89` | F1, F2 | `RequirePlatformAdmin` allowlist on `/admin`; `shops` delete scoped; actor logged |
+
+| File | Change |
+|------|--------|
+| `backend/internal/infrastructure/external/money_amount.go` | NEW — decimal-string → cents, no float |
+| `backend/internal/infrastructure/external/money_amount_test.go` | NEW |
+| `backend/internal/infrastructure/external/shopify_partner_client.go` | 3 truncating parses replaced |
+| `backend/migrations/000048_transaction_gid_unique_per_app.{up,down}.sql` | NEW |
+| `backend/internal/infrastructure/persistence/transaction_repository.go` | Composite conflict target ×2; `FindByShopifyGID` documented as deliberately unscoped |
+| `backend/internal/infrastructure/persistence/upsert_scoping_test.go` | NEW — source guard against unscoped `ON CONFLICT (shopify_gid)` |
+| `backend/internal/interfaces/http/middleware/platform_admin.go` | NEW — `RequirePlatformAdmin` |
+| `backend/internal/interfaces/http/middleware/platform_admin_test.go` | NEW |
+| `backend/internal/infrastructure/config/config.go` | `Server.PlatformAdmins` + `PLATFORM_ADMIN_EMAILS` |
+| `backend/cmd/server/main.go` | `adminMW` switched; boot warning when the allowlist is empty |
+| `backend/internal/interfaces/http/handler/admin.go` | Actor logged before/after `ResetAppData` |
+| `backend/internal/infrastructure/persistence/admin_repository.go` | `DELETE FROM shops` scoped to this app's unreferenced domains |
+| `deploy/.env.example`, `deploy/cohost/docker-compose.cohost.yml` | `PLATFORM_ADMIN_EMAILS` |
+| `DECISIONS.md` | ADR-053 |
+| `DATABASE_SCHEMA.md` | transactions AND subscriptions gid uniqueness corrected (the latter was stale since ADR-048) |
+
+**Deploy prerequisite:** set `PLATFORM_ADMIN_EMAILS` or `/api/v1/admin` returns 403 to everyone.
+
+**Not covered, logged as F70/F71:** `api_usage_status` has the same unscoped upsert and no
+`app_id` column (schema + entity change — needs confirmation per CLAUDE.md §6);
+`TestGetCohorts_JSON` fails on `main` and has since before this batch (hardcoded `2026-05`).

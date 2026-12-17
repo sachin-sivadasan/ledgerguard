@@ -903,8 +903,20 @@ func run() error {
 		zap.L().Info("auth middleware initialized", zap.Bool("require_email_verified", cfg.Firebase.RequireEmailVerified))
 	}
 
-	// Initialize admin middleware (requires ADMIN or OWNER role)
-	adminMW := middleware.RequireRoles(valueobject.RoleAdmin, valueobject.RoleOwner)
+	// Initialize admin middleware. /admin is the cross-tenant operator surface,
+	// so it is gated on an explicit email allowlist, not on an org role: every
+	// signup is RoleOwner, which RequireRoles admits unconditionally.
+	adminMW := middleware.RequirePlatformAdmin(cfg.Server.PlatformAdmins)
+	// In-org privileged routes (a customer acting on their own org) keep the role
+	// check. Every signup is OWNER, so today this admits every authenticated user —
+	// which is what those routes require; it is only the cross-tenant surface that
+	// needed a different axis.
+	orgAdminMW := middleware.RequireRoles(valueobject.RoleAdmin, valueobject.RoleOwner)
+	if len(cfg.Server.PlatformAdmins) == 0 {
+		zap.L().Warn("no platform admins configured; /api/v1/admin is closed to everyone (set PLATFORM_ADMIN_EMAILS)")
+	} else {
+		zap.L().Info("platform admin allowlist loaded", zap.Int("count", len(cfg.Server.PlatformAdmins)))
+	}
 
 	// Initialize internal key middleware for service-to-service calls
 	var internalMW func(http.Handler) http.Handler
@@ -985,6 +997,7 @@ func run() error {
 		RevenueAPIGraphQLHandler:       revenueAPIGraphQLHandler,
 		AuthMW:                         authMW,
 		AdminMW:                        adminMW,
+		OrgAdminMW:                     orgAdminMW,
 		InternalMW:                     internalMW,
 	}
 

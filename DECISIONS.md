@@ -1283,3 +1283,71 @@ quality. Different constraints flip that.
   cheap always-on queryability with PII redaction, ES for search quality and history.
 - If the box turns out not to have room for Elasticsearch, `LOG_SINK=postgres` alone is a
   complete, useful configuration — which is the point of making the sink independent.
+
+### ADR-053: /admin is gated on a platform-operator allowlist, not on an org role
+
+**Date:** 2026-12-17
+**Status:** Accepted
+
+**Context:**
+
+`/api/v1/admin` is a cross-tenant operator surface: it lists every user, every sync job and
+every billing record, and it can destroy an app's data. It was gated with
+`middleware.RequireRoles(RoleAdmin, RoleOwner)` (`cmd/server/main.go`), which **cannot
+deny anyone**:
+
+- `entity.NewUser` assigns `RoleOwner` to every signup (`internal/domain/entity/user.go:36`).
+- `hasRequiredRole` returns `true` for `RoleOwner` unconditionally
+  (`internal/interfaces/http/middleware/role.go:35-37`).
+- The `users.role` CHECK admits only `OWNER` and `ADMIN`
+  (`migrations/000001_create_users_table.up.sql:18`), so there is no non-privileged value
+  to assign.
+
+So every authenticated customer could read the whole platform's data and reset any app.
+Found as finding F1 (S1) in `docs/DERIVATION_FINDINGS.md`.
+
+**Decision:**
+
+Gate `/admin` on `middleware.RequirePlatformAdmin(cfg.Server.PlatformAdmins)` — an explicit
+email allowlist from `PLATFORM_ADMIN_EMAILS`. An empty allowlist denies everyone, and the
+server logs a warning at boot saying so.
+
+**Why not a third role (`MEMBER`) instead?**
+
+Because "platform operator" is not an org role. `OWNER` means *owns this org*; it is the
+correct role for a customer. Adding `MEMBER` and demoting signups would still leave every
+org's owner holding the role that opens the cross-tenant surface — the two concepts would
+stay conflated, and the next person to add an `/admin` route would reintroduce the bug.
+A separate axis cannot be confused with a tenancy role. The roles table remains free to
+grow for in-org permissions, which is what it is actually for.
+
+**Consequences:**
+
+- `RequireRoles` is now unused in production wiring; it stays (with its tests) for in-org
+  permission checks when those arrive.
+- **Deployments must set `PLATFORM_ADMIN_EMAILS` or `/admin` returns 403 to everyone,**
+  including the operator. Added to `deploy/.env.example` and the cohost compose file.
+- Identity is the Firebase email, matched case-insensitively after trimming. If a Firebase
+  account is ever re-pointed to a different person, the allowlist follows the address, not
+  the human — acceptable for a single-operator product, worth revisiting if the team grows.
+- `ResetAppData` now logs the actor's email before and after the delete. It is the only
+  audit trail for that operation; there is no audit table yet.
+
+**Amended 2026-12-17, after review (PR #117):**
+
+- **`AdminMW` gated two route groups, not one.** Besides `/admin` it gated the manual
+  Partner-token routes (`router.go:188`) — which are *customer-facing*: the caller stores
+  their own Partner API token, and the live Flutter app calls them from Connect Shopify
+  (`connect_shopify_screen.dart:93,220`). Swapping `AdminMW` wholesale would have returned
+  403 to every real customer's onboarding. Fixed by splitting the two axes: `OrgAdminMW`
+  (`RequireRoles(ADMIN, OWNER)`, unchanged behaviour) for in-org privileged routes,
+  `AdminMW` (`RequirePlatformAdmin`) for `/admin` alone. Guarded by
+  `TestManualTokenRoutesUseOrgGateNotPlatformGate`, verified to fail when reverted.
+- **The allowlist matches an email address, so the address has to be verified.**
+  `users.email` is whatever Firebase reported at signup and
+  `FIREBASE_REQUIRE_EMAIL_VERIFIED` defaults to false and is not set in `deploy/` — so an
+  allowlisted role address that nobody has claimed in Firebase yet could be self-registered
+  by anyone, handing them the whole operator surface. `RequirePlatformAdmin` now requires
+  the request's Firebase `email_verified` claim independently of that global flag.
+  **Consequence:** an operator whose Firebase email is unverified gets 403 — verify it
+  before relying on the allowlist.

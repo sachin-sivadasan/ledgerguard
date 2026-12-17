@@ -287,3 +287,36 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [x] GCP `ledgerspear` decommissioned (Cloud SQL, VPC connector, Cloud Run, Artifact Registry deleted)
 - [ ] End-to-end app data flow (login + Shopify connect + sync) — pending Shopify Partner redirect URI update
 - [ ] Rotate OpenAI key
+
+## S1 batch — cent truncation, transaction key, admin gate (2026-12-17)
+
+- [x] `parseAmountCents` covers "19.99"→1999, "0.29"→29, negatives, 3-decimal rounding, junk→0
+- [x] Three Partner-client truncation sites replaced; `grep Sscanf` in `internal/` returns nothing
+- [x] Migration 48 adds `UNIQUE (app_id, shopify_gid)` on transactions; down migration documented as dedupe-first
+- [x] Both transaction upserts use the composite conflict target
+- [x] `TestUpsertsAreScopedByAppID` passes, **and fails when a site is reverted** (checked both ways)
+- [x] `RequirePlatformAdmin`: 401 unauthenticated, 403 for a non-listed OWNER, 403 on an empty allowlist
+- [x] `adminMW` in `main.go` uses it; boot warns when the allowlist is empty
+- [x] `ResetAppData` logs the actor; `shops` delete no longer unqualified
+- [x] `go build ./...` clean, `gofmt` clean, per-package tests pass
+- [ ] `DELETE FROM shops` scoping exercised against a real database — **no DB harness in this repo**, SQL reviewed only
+- [ ] Two-apps-share-a-GID upsert exercised against a real database — same gap
+- [ ] `PLATFORM_ADMIN_EMAILS` set on the Hetzner box before the next deploy (user action)
+- [ ] `TestGetCohorts_JSON` red on `main` before and after this batch (F71, unrelated, not fixed)
+
+### Review round (PR #117, 2026-12-17)
+
+- [x] **Critical caught by review:** `AdminMW` also gated the customer-facing manual
+      Partner-token routes, so the swap would have 403'd every customer's Connect Shopify
+      flow. Split into `OrgAdminMW` / `AdminMW`; guard test verified red when reverted
+- [x] `RequirePlatformAdmin` now requires the request's Firebase `email_verified` claim —
+      the allowlist matches an address and `FIREBASE_REQUIRE_EMAIL_VERIFIED` is off in `deploy/`
+- [x] `parseAmountCents` returns `ok`; the three call sites log a warning instead of
+      silently persisting 0 for an unparseable amount
+- [x] Corrected two comments the review found inaccurate (`FindByShopifyGID`'s "webhook
+      path" claim; the guard test's "every table" framing — it is package-local, F70 is outside it)
+- [x] `platform_admins` documented in `backend/config.example.yaml`
+- [ ] **Operator's Firebase email must be verified** before the allowlist works (user action)
+- [ ] `\d transactions` after deploy to confirm migration 48 dropped the old constraint —
+      `DROP CONSTRAINT IF EXISTS` fails silently on a name mismatch
+

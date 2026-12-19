@@ -1328,3 +1328,20 @@ Both stub `docker`/`rclone`/`curl`, so they need no database, no network and no 
 | LED-011 | Rebuild on the ordinary path | Exactly one `ReplaceForApp`; whole set stored | ✓ |
 | LED-012 | Replace exercised against a real database | — | Pending (no host) |
 
+### 21. Subscription identity (2026-12-20)
+
+The five Review Focus cases from the plan. The first four are shape guards, not database
+tests — this package has no DB harness, which is why the guards exist.
+
+| ID | Scenario | Expected Result | Status |
+|----|----------|-----------------|--------|
+| SID-001 | Upsert conflict target | `(app_id, myshopify_domain)`, and `shopify_gid` present in the SET list | ✓ |
+| SID-002 | `id` / `created_at` in the SET list | Absent — a surviving row keeps its primary key and its ingestion date | ✓ |
+| SID-003 | `ReplaceForApp` body | No unconditional `DELETE … WHERE app_id = $1`; prune is `myshopify_domain <> ALL($2::text[])` | ✓ |
+| SID-004 | Guard scoping | The prune guard reads only `ReplaceForApp`'s body, so `DeleteByAppID` is not flagged | ✓ |
+| SID-005 | Same transaction set, permuted order, tied dates | Identical `shopify_gid` and `base_price_cents` across 25 runs | ✓ |
+| SID-006 | Store whose GID changes but domain does not | Row and `id` survive; `shopify_gid` updated | Pending (needs a DB) |
+| SID-007 | Store that disappears from the transaction set | Row removed | Pending (needs a DB) |
+| SID-008 | Empty incoming set | Every row for the app deleted, as before | Pending (needs a DB) |
+| SID-009 | One surviving store + one new store in the same rebuild | Prune does not take the new one | Pending (needs a DB) |
+

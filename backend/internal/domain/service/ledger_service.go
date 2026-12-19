@@ -107,6 +107,10 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	if err := s.subRepo.ReplaceForApp(ctx, appID, subscriptions); err != nil {
 		return nil, err
 	}
+	// NOTE: for a store that already existed, the persisted row keeps its own id and
+	// discards the fresh UUID entity.NewSubscription minted (ADR-054) — so the ids on
+	// these in-memory structs are phantoms. Nothing reads them today; anything that
+	// needs the real id must load the row back.
 
 	var totalMRR int64
 	var totalUsage int64
@@ -175,8 +179,9 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 		}
 	}
 
-	// Sort for deterministic output
-	sort.Slice(subscriptions, func(i, j int) bool {
+	// Sort for deterministic output. Total already: the subscriptions were built
+	// from a map keyed by domain, so no two share one.
+	sort.SliceStable(subscriptions, func(i, j int) bool {
 		return subscriptions[i].MyshopifyDomain < subscriptions[j].MyshopifyDomain
 	})
 
@@ -185,9 +190,23 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 
 // buildSubscriptionFromTransactions builds a subscription from a store's transactions
 func (s *LedgerService) buildSubscriptionFromTransactions(appID uuid.UUID, domain string, txs []*entity.Transaction, now time.Time) *entity.Subscription {
-	// Sort transactions by date (oldest first for processing order)
-	sort.Slice(txs, func(i, j int) bool {
-		return txs[i].TransactionDate.Before(txs[j].TransactionDate)
+	// Sort transactions by date (oldest first for processing order).
+	//
+	// The comparator must be TOTAL, not just stable. Two recurring transactions
+	// can share a TransactionDate, and the last one wins — it supplies the
+	// subscription's shopify_gid, base price and charge dates. With date as the
+	// only key, which one wins depends on the order the rows arrived in, so the
+	// same set of transactions produced different subscriptions on different
+	// runs: a determinism violation (CLAUDE.md §8) and a wrong price. ShopifyGID
+	// breaks the tie; ID is the backstop for transactions with no GID.
+	sort.SliceStable(txs, func(i, j int) bool {
+		if !txs[i].TransactionDate.Equal(txs[j].TransactionDate) {
+			return txs[i].TransactionDate.Before(txs[j].TransactionDate)
+		}
+		if txs[i].ShopifyGID != txs[j].ShopifyGID {
+			return txs[i].ShopifyGID < txs[j].ShopifyGID
+		}
+		return txs[i].ID.String() < txs[j].ID.String()
 	})
 
 	// Find recurring transactions

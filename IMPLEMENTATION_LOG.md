@@ -3072,3 +3072,49 @@ to the shop domain, which the handlers do supply, and the webhook tenancy tests 
 **mitigated, not fixed**, and F74 records why: these endpoints verify no HMAC and carry no
 app identity at all.
 
+
+---
+
+## 2026-12-20 — Subscription identity (F3, F77)
+
+Plan: `docs/superpowers/plans/2026-12-20-subscription-identity.md` · Design:
+`docs/superpowers/specs/2026-12-20-subscription-identity-design.md` · ADR-054
+
+| Commit | Finding | What changed |
+|--------|---------|--------------|
+| `b87fdc4` | F3 | Identity re-keyed to `(app_id, myshopify_domain)`; `ReplaceForApp` upserts then prunes |
+| `929122d` | F77 | Transaction sort made total, so the rebuild is actually deterministic |
+
+| File | Change |
+|------|--------|
+| `backend/migrations/000049_subscription_identity_per_domain.{up,down}.sql` | NEW |
+| `backend/internal/infrastructure/persistence/subscription_repository.go` | Conflict target → domain; `shopify_gid` into the SET list; `ReplaceForApp` upsert-then-prune |
+| `backend/internal/infrastructure/persistence/upsert_scoping_test.go` | Two shape guards + `readSource` helper |
+| `backend/internal/domain/repository/subscription_repository.go` | `ReplaceForApp` contract rewritten |
+| `backend/internal/domain/service/ledger_service.go` | Both sorts → `SliceStable` with a total comparator |
+| `backend/internal/domain/service/ledger_atomicity_test.go` | Determinism test over a permuted input |
+| `docs/ER_current.puml` | 3 stale facts: `shopify_gid` UNIQUE on both tables, missing `activated_at` |
+| `DATABASE_SCHEMA.md` | Identity columns + DDL + the migration table, which had been stale since 000038 |
+| `DECISIONS.md` | ADR-054 |
+
+**The decision worth remembering:** the obvious key — `(app_id, shopify_gid)` — needed no
+migration, which made it very tempting, and it does not work. `Transaction.SubscriptionGID`
+is `node.ChargeID`, the Shopify `AppSubscription` GID, and Shopify mints a new one on every
+plan change, so keying on it deletes a live store's row on every upgrade. **Caught by review
+before any code was written.**
+
+**The test worth remembering:** the determinism test passed on its first version and proved
+nothing. It reused one input slice, and `sort.Slice` mutates in place, so every run after the
+first saw an already-sorted order and agreed with itself. Permuting the input each run made it
+fail immediately — the same set of transactions was producing a different base price depending
+on row order.
+
+**Revised after review (2026-12-20):** keeping migration 45's `UNIQUE (app_id, shopify_gid)`
+alongside the new domain key would have converted an unhandled conflict into a **permanent
+whole-rebuild abort** — deterministic, so it fails again every sync, freezing the app's
+subscriptions until someone edits the database. Reachable via a renamed shop, because the
+transactions upsert did not update `myshopify_domain`. Migration 49 now drops the constraint
+and the transactions upsert updates the domain. Also: one of the eleven backfilled
+migration-table rows was **fabricated** (`000039_create_app_reviews` — migration 39 is
+`extend_notification_preferences`; `app_reviews` is 32 and was already listed). Corrected.
+

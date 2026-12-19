@@ -42,3 +42,86 @@ func TestUpsertsAreScopedByAppID(t *testing.T) {
 		}
 	}
 }
+
+// readSource returns a file from this package, for the shape guards below.
+func readSource(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Clean(name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return string(src)
+}
+
+// A subscription's identity is its shop domain, not its Shopify subscription
+// GID. Transaction.SubscriptionGID comes from node.ChargeID — the AppSubscription
+// GID — and Shopify mints a new one on every plan change, while the rebuild
+// groups transactions by domain. Keying on the GID would delete a live store's
+// row on every upgrade and cascade its subscription_events away (F3, ADR-054).
+func TestSubscriptionUpsertIsKeyedOnDomain(t *testing.T) {
+	if !strings.Contains(subscriptionUpsertSQL, "ON CONFLICT (app_id, myshopify_domain)") {
+		t.Error("conflict target is not (app_id, myshopify_domain)")
+	}
+	// The GID is now a mutable attribute, not the key.
+	if !strings.Contains(subscriptionUpsertSQL, "shopify_gid = EXCLUDED.shopify_gid") {
+		t.Error("shopify_gid is not updated on conflict; a plan change would leave it stale")
+	}
+	// A surviving row must keep its primary key and its ingestion date, or its
+	// subscription_events detach and StartDate() moves.
+	for _, forbidden := range []string{"id = EXCLUDED.id", "created_at = EXCLUDED.created_at"} {
+		if strings.Contains(subscriptionUpsertSQL, forbidden) {
+			t.Errorf("%q in the SET list destroys row identity", forbidden)
+		}
+	}
+}
+
+// ReplaceForApp must prune the stores that are gone, not delete every row and
+// re-insert — the unconditional delete is what cascaded subscription_events away.
+func TestReplaceForAppPrunesRatherThanDeletesAll(t *testing.T) {
+	// Scoped to ReplaceForApp's own body: DeleteByAppID legitimately deletes
+	// every row for the app, and reading the whole file would flag it.
+	src := readSource(t, "subscription_repository.go")
+	const marker = "func (r *PostgresSubscriptionRepository) ReplaceForApp("
+	start := strings.Index(src, marker)
+	if start < 0 {
+		t.Fatal("ReplaceForApp not found")
+	}
+	body := src[start:]
+	if end := strings.Index(body[len(marker):], "\nfunc "); end >= 0 {
+		body = body[:len(marker)+end]
+	}
+
+	if strings.Contains(body, "DELETE FROM subscriptions WHERE app_id = $1`") {
+		t.Error("ReplaceForApp still deletes every row for the app")
+	}
+	if !strings.Contains(body, "myshopify_domain <> ALL($2::text[])") {
+		t.Error("leftover prune is not scoped to domains outside the incoming set")
+	}
+}
+
+// Migration 49 drops UNIQUE (app_id, shopify_gid) from subscriptions. It must stay
+// dropped while the upsert's conflict target is the domain: a GID conflict is then
+// unhandled, so it raises unique_violation and aborts the whole ReplaceForApp
+// transaction — and because the rebuild is deterministic, it aborts again on every
+// later sync, freezing the app's subscriptions until someone edits the database.
+// Reachable via a renamed shop, which groups one store under two domains.
+func TestMigration49DropsTheSubscriptionGIDConstraint(t *testing.T) {
+	src := readSource(t, "../../../migrations/000049_subscription_identity_per_domain.up.sql")
+
+	if !strings.Contains(src, "DROP CONSTRAINT IF EXISTS subscriptions_app_id_shopify_gid_key") {
+		t.Error("migration 49 does not drop subscriptions_app_id_shopify_gid_key; a GID collision would abort every rebuild")
+	}
+	if !strings.Contains(src, "ADD CONSTRAINT subscriptions_app_id_domain_key UNIQUE (app_id, myshopify_domain)") {
+		t.Error("migration 49 does not add the domain identity constraint")
+	}
+}
+
+// A renamed shop reports a new myshopify_domain, but the transactions upsert used to
+// leave the stored domain frozen at first ingest — so the rebuild grouped one store
+// under two domains and produced two subscriptions carrying the same Shopify GID.
+func TestTransactionUpsertUpdatesTheDomain(t *testing.T) {
+	src := readSource(t, "transaction_repository.go")
+	if strings.Count(src, "myshopify_domain = EXCLUDED.myshopify_domain") != 2 {
+		t.Error("a renamed shop would keep its old domain on existing transactions, splitting it into two subscription groups")
+	}
+}

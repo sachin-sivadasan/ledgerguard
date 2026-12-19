@@ -107,9 +107,9 @@ Current state of each subscription.
 |--------|------|-------------|-------------|
 | id | UUID | PK | Subscription ID |
 | app_id | UUID | FK → apps.id, NOT NULL | Parent app |
-| shopify_gid | VARCHAR(255) | NOT NULL, UNIQUE (app_id, shopify_gid) | Shopify subscription GID |
+| shopify_gid | VARCHAR(255) | NOT NULL | Shopify subscription GID. **Not the identity** and no longer unique — Shopify mints a new one per plan change, and migration 49 dropped the constraint because a collision would abort the rebuild (ADR-054) |
 | shopify_shop_gid | VARCHAR(255) | NULL | Shopify shop GID for events lookup |
-| myshopify_domain | VARCHAR(255) | NOT NULL | Store domain |
+| myshopify_domain | VARCHAR(255) | NOT NULL, **UNIQUE (app_id, myshopify_domain)** | Store domain — **the subscription identity** (ADR-054) |
 | shop_name | VARCHAR(255) | | Store display name |
 | plan_name | VARCHAR(255) | | Plan name |
 | base_price_cents | BIGINT | NOT NULL | Price in cents |
@@ -386,7 +386,10 @@ CREATE TABLE subscriptions (
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     stable_domain_key VARCHAR(255),
-    UNIQUE (app_id, shopify_gid)  -- per-app, not global (ADR-048, migrations 45/48)
+    UNIQUE (app_id, myshopify_domain)  -- the identity: survives plan changes (ADR-054, migration 49).
+                                       -- UNIQUE (app_id, shopify_gid) was DROPPED by migration 49:
+                                       -- with the domain as the conflict target, a GID collision is
+                                       -- unhandled and aborts the whole rebuild (see ADR-054).
 );
 
 -- daily_metrics_snapshot
@@ -533,6 +536,17 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000036_create_organizations_tables | Create organizations, org_members, org_invitations, org_audit_log + add org_id to partner_accounts, billing_subscriptions, api_keys | ✓ Implemented |
 | 000037_backfill_organizations | Backfill: create personal org per user, set org_id on partner_accounts/billing_subscriptions/api_keys, make org_id NOT NULL, add indexes | ✓ Implemented |
 | 000038_add_selected_org_to_preferences | Add selected_org_id to user_preferences for cross-device org persistence | ✓ Implemented |
+| 000039_extend_notification_preferences | Add email/slack/churn/revenue/review alert toggles + risk_threshold_days to notification_preferences | ✓ Implemented |
+| 000040_add_sync_workspace_to_preferences | Add auto_sync, sync_frequency and three more sync workspace columns to user_preferences | ✓ Implemented |
+| 000041_add_name_to_partner_accounts | Add name to partner_accounts | ✓ Implemented |
+| 000042_backfill_default_orgs | Backfill a default org for users without a membership row | ✓ Implemented |
+| 000043_add_subscription_activated_at | Add activated_at; created_at is reset on every rebuild so it cannot serve as the start date (no longer true for surviving rows — ADR-054) | ✓ Implemented |
+| 000044_allow_uninstalled_subscription_status | Allow UNINSTALLED in the subscriptions status CHECK | ✓ Implemented |
+| 000045_subscription_gid_unique_per_app | UNIQUE (app_id, shopify_gid) on subscriptions + api_subscription_status; the global constraint let one app's rebuild clobber another's row (ADR-048) | ✓ Implemented |
+| 000046_create_app_plan_labels | Create app_plan_labels for operator-supplied plan names | ✓ Implemented |
+| 000047_create_app_mobile_links | Create app_mobile_links for iOS/Android store ids | ✓ Implemented |
+| 000048_transaction_gid_unique_per_app | UNIQUE (app_id, shopify_gid) on transactions — the follow-up ADR-048 recorded and never did | ✓ Implemented |
+| 000049_subscription_identity_per_domain | UNIQUE (app_id, myshopify_domain) and DROP UNIQUE (app_id, shopify_gid) — a store keeps one row and one id across rebuilds, so subscription_events survive (ADR-054, F3) | ✓ Implemented |
 
 ---
 

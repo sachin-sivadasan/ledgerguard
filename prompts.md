@@ -2186,3 +2186,22 @@
 - **Ten of twelve S1 findings now fixed.** The two left both need something I cannot supply: F3 a schema decision, F9 a host.
 
 **Reusable pattern:** when fixing "these two writes should be one transaction", put the transaction in the repository as a single named operation (`ReplaceForApp`, `CreateWithOwner`) rather than threading a transaction handle up through the service. The service keeps one call and no knowledge of transactions, the domain layer keeps zero database dependencies, and the all-or-nothing contract becomes testable with a mock.
+
+---
+
+## Subscription identity (2026-12-20)
+
+**Original:**
+> use super powers and fix it and then review
+
+**Improved:**
+> Using the superpowers planning workflow, implement the agreed fix for F3 — re-key subscription identity from the Shopify subscription GID to the shop domain so the ledger rebuild stops destroying `subscription_events`. Write the design doc and the plan first, implement task by task with a failing test before each change, then put a fresh reviewer on the whole branch. Docs per the pre-commit checklist, including `docs/ER_current.puml`, which is already stale on the columns being changed.
+
+**Result:**
+- `b87fdc4` **F3** — migration 49 + re-keyed upsert + `ReplaceForApp` upsert-then-prune. ADR-054.
+- `929122d` **F77** (new) — the rebuild's transaction sort was not total, so the same set of transactions produced a different base price depending on row order.
+- Docs: ER diagram (3 stale facts, two predating this work), `DATABASE_SCHEMA.md` (its migration table had been stale since 000038 — 11 missing rows, now filled), ADR-054.
+- **Two new findings raised, not fixed:** F75 (a rebuild resurrects a soft-deleted store) and F76 (`inferChargeType` defaults any unknown Shopify charge type to recurring revenue, which feeds MRR).
+
+**Reusable pattern:** review the *plan*, not just the diff. The first proposal needed no migration, which made it attractive, and it was wrong in a way no amount of careful implementation would have fixed — it would have shipped green tests and a finding marked closed. Reviewing before any code existed cost one agent and saved the whole change. Corollary from the same session: a test that passes on its first run deserves suspicion. The determinism test reused one input slice that the sort mutates in place, so it could not have failed; permuting the input made it fail immediately.
+

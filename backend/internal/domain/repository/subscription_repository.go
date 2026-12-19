@@ -64,11 +64,16 @@ type SubscriptionRepository interface {
 	FindByRiskState(ctx context.Context, appID uuid.UUID, riskState valueobject.RiskState) ([]*entity.Subscription, error)
 	DeleteByAppID(ctx context.Context, appID uuid.UUID) error
 
-	// ReplaceForApp atomically swaps an app's entire subscription set for the one
-	// provided: delete all, then insert each, in ONE transaction. The ledger
-	// rebuild must use this rather than DeleteByAppID followed by a loop of
-	// Upserts — a failure partway through that loop leaves the app holding a
-	// truncated set, which the dashboard then presents as fact.
+	// ReplaceForApp makes an app's stored subscriptions match the provided set, in
+	// ONE transaction: upsert each by (app_id, myshopify_domain), then delete the
+	// rows whose domain is no longer present.
+	//
+	// The ledger rebuild must use this rather than DeleteByAppID followed by a loop
+	// of Upserts, for two reasons. A failure partway through that loop leaves the
+	// app holding a truncated set, which the dashboard presents as fact. And
+	// deleting the rows destroys their subscription_events, which cascade off
+	// subscriptions.id — so a store has to keep one row, with one id, across
+	// rebuilds (F3, ADR-054).
 	ReplaceForApp(ctx context.Context, appID uuid.UUID, subscriptions []*entity.Subscription) error
 
 	// Soft delete operations (preserves historical data)

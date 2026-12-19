@@ -28,6 +28,13 @@ func NewPostgresSubscriptionRepository(pool *pgxpool.Pool) *PostgresSubscription
 // subscriptionUpsertSQL is shared by Upsert and ReplaceForApp so the two cannot
 // drift — notably on the ON CONFLICT target, which ADR-048 had to correct once
 // already.
+//
+// The conflict target is (app_id, myshopify_domain), not the GID: Shopify mints a
+// new AppSubscription GID on every plan change, so keying on it would make a
+// rebuild replace a live store's row and cascade its subscription_events away
+// (ADR-054). shopify_gid is therefore in the SET list, as a mutable attribute.
+// id and created_at are deliberately absent, so a surviving row keeps its primary
+// key — which is what its subscription_events hang off — and its ingestion date.
 const subscriptionUpsertSQL = `
 		INSERT INTO subscriptions (
 			id, app_id, shopify_gid, shopify_shop_gid, myshopify_domain, shop_name, plan_name,
@@ -35,7 +42,8 @@ const subscriptionUpsertSQL = `
 			last_recurring_charge_date, expected_next_charge_date, risk_state,
 			activated_at, created_at, updated_at, deleted_at, stable_domain_key
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-		ON CONFLICT (app_id, shopify_gid) DO UPDATE SET
+		ON CONFLICT (app_id, myshopify_domain) DO UPDATE SET
+			shopify_gid = EXCLUDED.shopify_gid,
 			shopify_shop_gid = EXCLUDED.shopify_shop_gid,
 			shop_name = EXCLUDED.shop_name,
 			plan_name = EXCLUDED.plan_name,
@@ -82,10 +90,18 @@ func (r *PostgresSubscriptionRepository) Upsert(ctx context.Context, subscriptio
 	return err
 }
 
-// ReplaceForApp deletes the app's subscriptions and inserts the provided set in
-// one transaction, so a partial failure leaves the previous set intact. The
-// ledger rebuild used to do this as a delete plus a loop of Upserts with no
-// transaction, which could leave an app holding a truncated set.
+// ReplaceForApp makes the app's stored subscriptions match the provided set, in
+// one transaction: upsert each by (app_id, myshopify_domain), then delete the rows
+// whose domain is no longer present.
+//
+// It does NOT delete everything first. That is the whole point: a store keeps one
+// row with one id across rebuilds, so the subscription_events hanging off that id
+// survive (F3). A partial failure still leaves the previous set intact, because
+// the whole thing is one transaction.
+//
+// An empty set deletes every row for the app, matching the unconditional delete
+// this replaced. A rebuild legitimately produces zero subscriptions for an app
+// whose transactions are all non-recurring.
 func (r *PostgresSubscriptionRepository) ReplaceForApp(ctx context.Context, appID uuid.UUID, subscriptions []*entity.Subscription) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -93,14 +109,20 @@ func (r *PostgresSubscriptionRepository) ReplaceForApp(ctx context.Context, appI
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after a successful Commit
 
-	if _, err := tx.Exec(ctx, `DELETE FROM subscriptions WHERE app_id = $1`, appID); err != nil {
-		return fmt.Errorf("clear subscriptions: %w", err)
-	}
-
+	domains := make([]string, 0, len(subscriptions))
 	for _, subscription := range subscriptions {
 		if _, err := tx.Exec(ctx, subscriptionUpsertSQL, subscriptionUpsertArgs(subscription)...); err != nil {
-			return fmt.Errorf("insert subscription %s: %w", subscription.ShopifyGID, err)
+			return fmt.Errorf("upsert subscription %s: %w", subscription.MyshopifyDomain, err)
 		}
+		domains = append(domains, subscription.MyshopifyDomain)
+	}
+
+	// One array parameter, not N placeholders: NOT IN ($2,$3,…) bloats plan time
+	// and hits the 65535-parameter wire limit on a large app.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM subscriptions WHERE app_id = $1 AND myshopify_domain <> ALL($2::text[])`,
+		appID, domains); err != nil {
+		return fmt.Errorf("prune departed subscriptions: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

@@ -45,7 +45,7 @@ entity "transactions" as transactions {
   *id : UUID <<PK>>
   --
   *app_id : UUID <<FK>>
-  *shopify_gid : VARCHAR(255) <<UNIQUE>>
+  *shopify_gid : VARCHAR(255) <<UNIQUE: app_id + shopify_gid>>
   *myshopify_domain : VARCHAR(255)
   shop_name : VARCHAR(255)
   *charge_type : VARCHAR(20) <<CHECK: RECURRING, USAGE, ONE_TIME, REFUND>>
@@ -78,10 +78,10 @@ entity "subscriptions" as subscriptions {
   *id : UUID <<PK>>
   --
   *app_id : UUID <<FK>>
-  *shopify_gid : VARCHAR(255) <<UNIQUE>>
+  *shopify_gid : VARCHAR(255) <<UNIQUE: app_id + shopify_gid>>
   shopify_shop_gid : VARCHAR(255)
   stable_domain_key : VARCHAR(50)
-  *myshopify_domain : VARCHAR(255)
+  *myshopify_domain : VARCHAR(255) <<IDENTITY: app_id + myshopify_domain>>
   shop_name : VARCHAR(255)
   plan_name : VARCHAR(255)
   *base_price_cents : BIGINT
@@ -91,6 +91,7 @@ entity "subscriptions" as subscriptions {
   last_recurring_charge_date : TIMESTAMPTZ
   expected_next_charge_date : TIMESTAMPTZ
   *risk_state : VARCHAR(30) <<CHECK: SAFE, ONE_CYCLE_MISSED, TWO_CYCLES_MISSED, CHURNED>>
+  activated_at : TIMESTAMPTZ
   created_at : TIMESTAMPTZ
   updated_at : TIMESTAMPTZ
   deleted_at : TIMESTAMPTZ <<SOFT DELETE>>

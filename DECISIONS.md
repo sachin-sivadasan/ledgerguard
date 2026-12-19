@@ -1351,3 +1351,67 @@ grow for in-org permissions, which is what it is actually for.
   the request's Firebase `email_verified` claim independently of that global flag.
   **Consequence:** an operator whose Firebase email is unverified gets 403 — verify it
   before relying on the allowlist.
+
+### ADR-054: A subscription is identified by its shop domain, not its Shopify subscription GID
+
+**Date:** 2026-12-20
+**Status:** Accepted
+
+**Context:**
+
+Every sync destroyed `subscription_events` (finding F3). `RebuildFromTransactions` deleted an
+app's subscriptions and re-created them with fresh UUIDs, and
+`subscription_events.subscription_id` is `REFERENCES subscriptions(id) ON DELETE CASCADE`
+(`migrations/000023:5`), so the lifecycle history went with them on every sync. The table is
+the only record of *when* a subscription changed; everything else in the system is a snapshot
+of now, and churn analysis needs the former.
+
+**Decision:**
+
+`UNIQUE (app_id, myshopify_domain)` on `subscriptions` (migration 000049). The upsert's
+conflict target becomes that pair, `shopify_gid` moves into the `DO UPDATE SET` list as a
+mutable attribute, and `ReplaceForApp` upserts the incoming set then deletes only the rows
+whose domain is no longer present. `UNIQUE (app_id, shopify_gid)` from migration 000045 is
+kept — it still prevents one app holding the same GID on two rows.
+
+**Why not the obvious key, `(app_id, shopify_gid)`?**
+
+Because it is not stable, and it needed no migration, which made it very tempting.
+`Transaction.SubscriptionGID` comes from `node.ChargeID`
+(`shopify_partner_client.go:761-763`) — the Shopify `AppSubscription` GID — and **Shopify
+mints a new one on every plan change**. Keying the row on it means an upgrade inserts a
+second row, the old GID becomes a leftover, the leftover is deleted, and the cascade takes
+the events. The same destruction under a different name, firing on exactly the stores whose
+history matters most. This was caught by an adversarial review of the proposal **before any
+code was written**; the first version of this ADR would have claimed F3 fixed and left it
+open.
+
+The rebuild already groups transactions by `myshopify_domain`
+(`ledger_service.go:153-159`), so the domain *is* the identity the rebuild computes. This
+decision only makes the database stop disagreeing with it.
+
+**Consequences:**
+
+- A store keeps one row with one `id` across rebuilds, so its `subscription_events` survive.
+- **`created_at` now survives a rebuild** for a surviving row. Migration 000043's comment
+  records that it "is reset on every ledger rebuild… so it cannot be used as the
+  subscription's actual start date" — that caveat no longer holds for surviving rows, and
+  `Subscription.StartDate()` falls back to it (`entity/subscription.go:37-42`).
+- Fixes two latent bugs that depended on IDs being stable: push notifications deep-link to
+  `/subscriptions/$id` (`frontend-flutter/lib/services/push_deep_link.dart:11`) and were
+  pointing at dead UUIDs after any sync; and `api_usage_status.subscription_id`
+  (`read_model_builder.go:196`) is a soft reference with no FK that was dangling permanently.
+- It also makes `FindByAppIDAndDomain`'s single-row assumption (`QueryRow`, no `LIMIT`) and
+  migration 000043's `GROUP BY app_id, myshopify_domain` actually true. Both already relied
+  on it with nothing enforcing it.
+- **The migration has no dedupe pass, and that is safe only because the database is empty**
+  (the host was lost in 2026-09). Against populated data it must be preceded by a merge of
+  duplicate `(app_id, myshopify_domain)` rows, re-pointing their events before deleting the
+  losers. The migration comment says so.
+- A store that genuinely disappears from the transaction history still loses its row and its
+  events. Preserving those would mean soft-deleting the prune, which `SoftDeleteByAppID`
+  already supports and nothing calls — deliberately out of scope.
+- Not addressed, recorded as findings: `deleted_at = EXCLUDED.deleted_at` means a rebuild
+  resurrects a store that `ProcessAppUninstalled` soft-deleted (F75), and
+  `inferChargeType`'s `default: return RECURRING` silently classifies any unrecognised
+  Partner API `__typename` as recurring revenue, which feeds MRR (F76).

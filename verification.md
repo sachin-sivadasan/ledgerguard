@@ -426,3 +426,26 @@ Tracks verification points from each implementation plan. Run these after deploy
       shop domain is the only scope available. A GID collision between two apps on the SAME
       shop remains unscoped
 
+## Subscription identity — F3, F77 (2026-12-20)
+
+- [x] **Review before code.** The first proposal — key on `(app_id, shopify_gid)`, no
+      migration needed — was rejected by an adversarial review of the plan: Shopify mints a
+      new `AppSubscription` GID per plan change, so it would have deleted a live store's row
+      on every upgrade and claimed F3 fixed. No code was written against it
+- [x] Migration 49 adds `UNIQUE (app_id, myshopify_domain)`; migration 45's
+      `UNIQUE (app_id, shopify_gid)` kept
+- [x] Upsert re-keyed; `shopify_gid` moved into the SET list; `id` and `created_at` verified
+      absent from it
+- [x] `ReplaceForApp` upserts then prunes by domain via one `text[]` parameter
+- [x] Both shape guards verified red before the change
+- [x] Determinism test **rewritten after it passed and proved nothing** — it reused one input
+      slice, which `sort.Slice` mutates in place. Permuting the input made it fail at once,
+      showing the same transaction set yielding a different base price. Verified red again
+      with the tiebreak removed
+- [x] `go build ./...`, `gofmt -l .`, `go test ./...` all clean
+- [ ] **Nothing ran against a database.** The migration has never been applied, the new SQL
+      has never executed, and SID-006..009 cannot be checked without a host
+- [ ] The migration's missing dedupe pass is safe **only** because the database is empty.
+      If data ever exists before this is applied, it must be preceded by a merge of duplicate
+      `(app_id, myshopify_domain)` rows
+

@@ -98,3 +98,30 @@ func TestReplaceForAppPrunesRatherThanDeletesAll(t *testing.T) {
 		t.Error("leftover prune is not scoped to domains outside the incoming set")
 	}
 }
+
+// Migration 49 drops UNIQUE (app_id, shopify_gid) from subscriptions. It must stay
+// dropped while the upsert's conflict target is the domain: a GID conflict is then
+// unhandled, so it raises unique_violation and aborts the whole ReplaceForApp
+// transaction — and because the rebuild is deterministic, it aborts again on every
+// later sync, freezing the app's subscriptions until someone edits the database.
+// Reachable via a renamed shop, which groups one store under two domains.
+func TestMigration49DropsTheSubscriptionGIDConstraint(t *testing.T) {
+	src := readSource(t, "../../../migrations/000049_subscription_identity_per_domain.up.sql")
+
+	if !strings.Contains(src, "DROP CONSTRAINT IF EXISTS subscriptions_app_id_shopify_gid_key") {
+		t.Error("migration 49 does not drop subscriptions_app_id_shopify_gid_key; a GID collision would abort every rebuild")
+	}
+	if !strings.Contains(src, "ADD CONSTRAINT subscriptions_app_id_domain_key UNIQUE (app_id, myshopify_domain)") {
+		t.Error("migration 49 does not add the domain identity constraint")
+	}
+}
+
+// A renamed shop reports a new myshopify_domain, but the transactions upsert used to
+// leave the stored domain frozen at first ingest — so the rebuild grouped one store
+// under two domains and produced two subscriptions carrying the same Shopify GID.
+func TestTransactionUpsertUpdatesTheDomain(t *testing.T) {
+	src := readSource(t, "transaction_repository.go")
+	if strings.Count(src, "myshopify_domain = EXCLUDED.myshopify_domain") != 2 {
+		t.Error("a renamed shop would keep its old domain on existing transactions, splitting it into two subscription groups")
+	}
+}

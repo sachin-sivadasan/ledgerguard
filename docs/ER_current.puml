@@ -78,9 +78,9 @@ entity "subscriptions" as subscriptions {
   *id : UUID <<PK>>
   --
   *app_id : UUID <<FK>>
-  *shopify_gid : VARCHAR(255) <<UNIQUE: app_id + shopify_gid>>
+  *shopify_gid : VARCHAR(255)
   shopify_shop_gid : VARCHAR(255)
-  stable_domain_key : VARCHAR(50)
+  stable_domain_key : VARCHAR(255)
   *myshopify_domain : VARCHAR(255) <<IDENTITY: app_id + myshopify_domain>>
   shop_name : VARCHAR(255)
   plan_name : VARCHAR(255)

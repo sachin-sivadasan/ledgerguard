@@ -107,6 +107,10 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	if err := s.subRepo.ReplaceForApp(ctx, appID, subscriptions); err != nil {
 		return nil, err
 	}
+	// NOTE: for a store that already existed, the persisted row keeps its own id and
+	// discards the fresh UUID entity.NewSubscription minted (ADR-054) — so the ids on
+	// these in-memory structs are phantoms. Nothing reads them today; anything that
+	// needs the real id must load the row back.
 
 	var totalMRR int64
 	var totalUsage int64
@@ -175,8 +179,8 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 		}
 	}
 
-	// Sort for deterministic output. Domain is unique per app since migration 49,
-	// so this comparator is already total.
+	// Sort for deterministic output. Total already: the subscriptions were built
+	// from a map keyed by domain, so no two share one.
 	sort.SliceStable(subscriptions, func(i, j int) bool {
 		return subscriptions[i].MyshopifyDomain < subscriptions[j].MyshopifyDomain
 	})

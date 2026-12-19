@@ -3108,3 +3108,13 @@ nothing. It reused one input slice, and `sort.Slice` mutates in place, so every 
 first saw an already-sorted order and agreed with itself. Permuting the input each run made it
 fail immediately — the same set of transactions was producing a different base price depending
 on row order.
+
+**Revised after review (2026-12-20):** keeping migration 45's `UNIQUE (app_id, shopify_gid)`
+alongside the new domain key would have converted an unhandled conflict into a **permanent
+whole-rebuild abort** — deterministic, so it fails again every sync, freezing the app's
+subscriptions until someone edits the database. Reachable via a renamed shop, because the
+transactions upsert did not update `myshopify_domain`. Migration 49 now drops the constraint
+and the transactions upsert updates the domain. Also: one of the eleven backfilled
+migration-table rows was **fabricated** (`000039_create_app_reviews` — migration 39 is
+`extend_notification_preferences`; `app_reviews` is 32 and was already listed). Corrected.
+

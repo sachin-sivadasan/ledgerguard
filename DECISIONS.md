@@ -1415,3 +1415,27 @@ decision only makes the database stop disagreeing with it.
   resurrects a store that `ProcessAppUninstalled` soft-deleted (F75), and
   `inferChargeType`'s `default: return RECURRING` silently classifies any unrecognised
   Partner API `__typename` as recurring revenue, which feeds MRR (F76).
+
+**Amended 2026-12-20, after review of the implementation:**
+
+- **`UNIQUE (app_id, shopify_gid)` is DROPPED, not kept.** The first version of this ADR kept
+  it, reasoning that it still prevents one app holding a GID twice. It does — and that is the
+  problem. With the domain as the conflict target, a GID conflict is **unhandled**: it raises
+  `unique_violation` and aborts the whole `ReplaceForApp` transaction. Because the rebuild is
+  deterministic it then aborts on every later sync, freezing that app's subscriptions at the
+  last good state until someone edits the database by hand — strictly worse than the F3 bug.
+  It is reachable: the transactions upsert did not update `myshopify_domain`, so a renamed
+  shop kept its old domain on stored rows while new rows carried the new one, the rebuild
+  grouped one store under two domains, and with no plan change both groups carried the same
+  `chargeId`. Migration 45 created that constraint *to be* the conflict target (ADR-048); once
+  it is not, one app holding a GID on two rows is harmless and the abort is not.
+  `api_subscription_status` keeps its own `(app_id, shopify_gid)` index — it is a read model
+  keyed by GID and is unaffected.
+- **`myshopify_domain` added to the transactions upsert's SET list**, so a renamed shop
+  converges to one group instead of splitting permanently. The constraint drop is the
+  safety net; this removes the cause.
+- Both guarded by tests that read the migration and the repository SQL, since this package
+  has no database harness.
+- The in-memory `[]*entity.Subscription` the rebuild returns now carries **phantom ids** for
+  surviving stores: `entity.NewSubscription` mints a UUID that the upsert discards. Nothing
+  reads them today; noted at the call site.

@@ -449,3 +449,35 @@ Tracks verification points from each implementation plan. Run these after deploy
       If data ever exists before this is applied, it must be preceded by a merge of duplicate
       `(app_id, myshopify_domain)` rows
 
+### Review round (PR #122, 2026-12-20)
+
+- [x] **Critical caught by review, verified myself:** keeping `UNIQUE (app_id, shopify_gid)`
+      turned an unhandled conflict into a permanent whole-rebuild abort. Confirmed the
+      reachable path — `transaction_repository.go:40,107` had no `myshopify_domain` in the
+      SET list, so a renamed shop splits into two groups carrying one GID. Migration 49 now
+      drops the constraint, and the transactions upsert updates the domain so a rename
+      converges
+- [x] **A backfilled migration-table row was fabricated.** I wrote
+      `000039_create_app_reviews` from a guess; migration 39 is
+      `extend_notification_preferences`, and `app_reviews` is migration 32, already listed.
+      Corrected, and 000040's description tightened. The other nine rows were spot-checked
+      against the files by the reviewer and are accurate
+- [x] Migration 49 now `DROP CONSTRAINT IF EXISTS` before `ADD` — `ALTER TABLE … ADD
+      CONSTRAINT` has no `IF NOT EXISTS`, so an interrupted run left version 49 dirty and
+      unretryable. Matches migrations 45 and 48
+- [x] Down migration documents that restoring the GID constraint fails if duplicates now
+      exist — which is exactly what 49 made survivable
+- [x] `docs/ER_current.puml`: `shopify_gid` UNIQUE marker removed from `subscriptions`;
+      `stable_domain_key` corrected to VARCHAR(255) (migration 35)
+- [x] Determinism test seeds its shuffle per run, so a red run is replayable
+- [x] Comment corrected: the subscription sort's totality comes from the domain map, not
+      from migration 49
+- [x] Phantom-id hazard noted at the `ReplaceForApp` call site
+- [x] Reviewer independently verified clean: `ON CONFLICT (app_id, myshopify_domain)` is a
+      valid inference target and the constraint name is free; case/whitespace does not become
+      a hard violation; the prune is correct on empty, duplicate and special-character
+      domains; pgx binds `[]string` as a real array; the SET-list diff is exactly two lines;
+      the comparator is total for real data; no `Upsert` caller or read-model builder broke
+- [ ] **Still nothing ran against a database.** Both constraint changes and the new SQL are
+      unexecuted
+

@@ -1,6 +1,9 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 77 findings; one (F32) corrected as stale. **Eleven fixed 2026-12-17** (F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71), F5 mitigated. Open in S1: **F9** (built, needs a host) and **F74** — F3 needs a schema decision, F9 is built but cannot be installed until the host exists — see the Status column. Each is
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 77 findings; one (F32) corrected as stale.
+**Fixed 2026-12-17:** F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71; F5 mitigated.
+**Fixed 2026-12-20:** F3, F77.
+**Still open in S1:** F9 (built, cannot be installed until the host exists) and F74. See the Status column. Each is
 recorded in the derivation that found it; this file is the flat list to work from afterwards.
 
 **Verified** = the controller opened the code and confirmed it personally, independent of the

@@ -150,9 +150,12 @@ func TestRebuild_IsDeterministicWhenTransactionDatesTie(t *testing.T) {
 	// order — and that is what CLAUDE.md §8 has to hold for.
 	var first *entity.Subscription
 	for run := 0; run < 25; run++ {
+		// Seeded per run, so a failure is replayable from the run number in the
+		// error message.
+		rng := rand.New(rand.NewSource(int64(run)))
 		shuffled := make([]*entity.Transaction, len(tied))
 		copy(shuffled, tied)
-		rand.Shuffle(len(shuffled), func(i, j int) {
+		rng.Shuffle(len(shuffled), func(i, j int) {
 			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
 		})
 

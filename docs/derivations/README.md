@@ -26,6 +26,7 @@ from the code, never from memory, and reviewed before publishing.
 | [reports-layer.md](reports-layer.md) | How a report request becomes rows on a screen: seven different answers to "how many reports are there", the conventions all 21 handlers share that nothing documents, and the reconciliation report that silently drops a month it could not read | `45182e1`, 2026-12-17 |
 | [earnings-and-fees.md](earnings-and-fees.md) | What "Shopify underpaid you" rests on: the Fee Guard derives its expected figure from the fee it is auditing, so it flags an off-tier month and cannot see a consistent overcharge at a legal rate | `7c719e3`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
+| [identity-and-keys.md](identity-and-keys.md) | What identifies a shop, a subscription and a transaction at each level — the keys, the grains, and what happens on the five events that move a key (plan change, rename, reinstall, cancel-then-resubscribe, app-row re-creation) | `7e4d225`, 2026-12-20 |
 
 ### The observability decision trail
 

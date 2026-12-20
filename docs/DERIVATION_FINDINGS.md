@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 77 findings; one (F32) corrected as stale.
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 85 findings; one (F32) corrected as stale; F74 corrected by F81.
 **Fixed 2026-12-17:** F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71; F5 mitigated.
 **Fixed 2026-12-20:** F3, F77.
 **Still open in S1:** F9 (built, cannot be installed until the host exists) and F74. See the Status column. Each is
@@ -124,6 +124,26 @@ because they send the next reader — or the next agent — to redo closed work 
 | `RequireOrgRole` unwired | Fixed — ten routes in `router.go` |
 | Dev 10-subscription caps, 12-month sync window | Removed by ADR-046 |
 | Revenue API has no tests | Isolation suite and Redis limiter shipped |
+
+## Added after the run (2026-12-20) — from `identity-and-keys.md`
+
+Eight findings from the identity derivation. Every one was independently verified by a
+separate agent against the code, including that none duplicates an existing finding.
+
+| # | Finding | Where | Status |
+|---|---|---|---|
+| F78 | **The Events store filter returns nothing for exactly the shops that pay you.** `app_events.shopify_shop_gid` holds three kinds of value — the writer prefers the *domain* when the shop has a subscription, else the shop *name*, else the GID. The reader resolves a domain to shop GIDs and filters on those, with the ILIKE-on-domain branch as an `else if` rather than an `OR`, so a charged shop always resolves a GID and its events never match. The column is also part of the table's UNIQUE index, so the dedupe key depends on which fallback fired. **Recorded-but-wrong reason, which makes it stronger:** `IMPLEMENTATION_LOG.md:21` and the comment at `event_handler.go:55` both assert the column "stores GIDs, not domains" — the ILIKE branch that was removed was the one that worked | `processors/event_processor.go:101-108` (reason `:64-66`), `handler/event_handler.go:52-64`, `persistence/app_event_repository.go:96-109` (the `else if` at `:104`), `migrations/000034:15` | **Verified**, S2, open |
+| F79 | **`api_subscription_status` only grows — one permanent stale row per plan change.** `rebuildSubscriptionStatuses` upserts and never prunes; `DeleteByAppID`, commented "for rebuild", has zero callers, as does the usage model's `DeleteBySubscriptionID`. Because ADR-054 made `shopify_gid` mutable on the write model, every plan change leaves a row under the retired GID with its last-known risk state, served by the public Revenue API with HTTP 200 and no staleness signal. Distinct from F4/F70: those are two apps colliding, this is one app accumulating | `revenue_api/.../read_model_builder.go:68-88`, `subscription_status_repository.go:248-252`, `usage_status_repository.go:211-216` | **Verified**, S2, open |
+| F80 | **The install and uninstall webhook handlers can never match an app, so both are inert.** Both call `FindAllByPartnerAppID(ctx, event.AppID)` → `WHERE partner_app_id = $1` against a column holding `gid://partners/App/N`, with `event.AppID` being the `X-Shopify-Webhook-Id` delivery UUID. Install warns and returns nil; uninstall iterates an empty slice, so its soft delete, lifecycle event and churn notification are all unreachable — as is F75's resurrection behaviour, which depends on them. **This is the trap documented 70 lines above in the same file**, where `subscriptionForEvent` records that an earlier version matched exactly this way and therefore matched nothing. F74 records the header problem but not that two handlers are consequently dead | `webhook_service.go:139, :341`, `app_repository.go:222-231`, `entity/app.go:13`, `handler/webhook.go:89,113,137,161` | **Verified**, S1-latent, open |
+| F81 | **Correction to F74's citation.** F74 says "`VerifyWebhookSignature` exists and is called by nothing". That function is **Razorpay's** and **is** called (`razorpay_client.go:157` from `billing_service.go:181`). The Shopify HMAC validator with no callers is `WebhookService.ValidateHMAC`; `RegisterWebhookSecret`, the only thing that would populate the secret map it reads, has no callers either. F74's own cite is also off by a line or two | `webhook_service.go:107-125`, `:108-110` vs `razorpay_client.go:157` | **Verified**, doc correction |
+| F82 | **No defence-in-depth on transaction tenancy.** The stored `app_id` comes solely from the sync context; the payload's own app GID is parsed into `Transaction.PartnerAppGID` and then dropped — **no `partner_app_gid` column exists in any migration**. `entity.FilterTransactionsByApp`, whose doc comment says callers must filter because the Partner API returns transactions for all apps in the org, has zero callers including tests. The only thing keeping another app's rows out of an app's ledger is Shopify honouring one GraphQL variable, unverified on arrival | `shopify_partner_client.go:695, :724-734, :758, :587-590`, `entity/transaction.go:161-175` | **Verified**, S3 (latent S1), open |
+| F83 | **`api_subscription_status.GetByShopifyGID` is app-unscoped and assumes a unique GID.** Single-row `QueryRow`, no `ORDER BY`, no `LIMIT`, over a column unique only per app since migration 000045, widening to a suffix `LIKE '%/' \|\| $1` for a bare numeric id. The access check then runs against whichever row came back, so a caller owning app A but not B, where both hold the GID, is served or denied by row order. The batch sibling filters correctly, so this is the single-GID path only — a correctness defect, not a leak | `revenue_api/.../subscription_status_repository.go:123-135`, `subscription_status_service.go:42-49` | **Verified**, S3, open |
+| F84 | **`partner_accounts.partner_id` is not unique and not constrained** — a plain index only, no UNIQUE, in any migration — while `FindByPartnerID` is a single-row `QueryRow` over it with no `ORDER BY` or `LIMIT`. Same shape as F73 | `migrations/000002:15`, `persistence/partner_account_repository.go:74-82` | **Verified**, S3, open |
+| F85 | **ADR-033 is obsolete and still reads "Accepted".** It added `app_id = EXCLUDED.app_id` to the transactions upsert so a re-created app could re-parent its rows; migration 000048 removed the conflict that made it fire and the SET list no longer carries `app_id`. Nothing marks it superseded — and the case it existed for is now unhandled: a deleted-and-re-created app row strands its transactions under the dead `app_id` with nothing to re-parent them | `DECISIONS.md:698`, `transaction_repository.go` SET lists, `migrations/000048` | **Verified**, doc drift + open gap |
+
+**Also superseded, not yet re-marked:** F24 ("snapshots count one subscription per domain while
+storage keys per GID") is the previously-recorded form of the grain split that migration 000049
+closes, and still reads `Reviewed`.
 
 ## Added after the run (2026-12-17)
 

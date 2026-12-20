@@ -7,11 +7,11 @@ Origin list: `docs/MUST_FIX_FINDINGS.md` (the first, rejected must-have list, re
 |---|---|---|---|
 | 1 | `identity-and-keys.md` | What identifies a shop, a subscription, a transaction | ✅ **done** — 20 steps, reviewed, 8 corrections applied, F78–F85 filed |
 | 2 | `durability-and-recovery.md` | How the product survives losing its host | ✅ **done** — 18 steps, reviewed, 10 of 11 corrections applied + 1 declined with evidence, F86–F93 filed |
-| 3 | `sync-truthfulness.md` | How you know a sync worked | pending |
+| 3 | `sync-truthfulness.md` | How you know a sync worked | ✅ **done** — 16 steps, reviewed, 8 corrections applied (1 with corrected line numbers), F94–F100 filed |
 | 4 | `free-to-paid.md` | How a shop becomes a paying customer | pending |
 | 5 | index + cross-references + close the origin list | — | pending |
 
-**In flight:** nothing. Task 3 (`sync-truthfulness.md`) is next.
+**In flight:** nothing. Task 4 (`free-to-paid.md`) is next.
 
 ## Notes
 
@@ -182,4 +182,76 @@ sit *below* the replayed series' final point).
 expected answer.* I passed on a conclusion with its number attached instead of asking what the
 grain difference is today. A writer deferring to it would have published a false claim with a
 real citation, which is the worst output this process can produce.
+
+## Task 3 — writer's report (unverified until the review lands)
+
+Seven new defects claimed, F94–F100. Centrepiece: *"completed" is a statement about a Go return
+value* — it asserts nothing about rows fetched, shops refreshed or upstream agreement. Its
+corroboration is historical rather than inferred: ADR-048 records a `completed` full sync that
+silently dropped **88 active paying stores** with no error, found by hand with SQL. The identity
+defect behind it is fixed; nothing in the verdict path changed.
+
+**It corrected my brief.** I named four states to distinguish; the writer found seven endings and
+says a job stuck in `processing` has three causes, of which the recovery sweeps fix one — a dead
+worker IS reclaimed, but a panicked processor (F96) keeps its heartbeat goroutine alive so both
+sweeps skip it forever, and a cancelled child (F95) is never written a terminal status at all.
+Two of the seven were not in my list.
+
+**F94 confirmed by the controller before the review, because it is the sharpest:**
+`fetchTransactionPage` sets `variables["appId"]` under the comment *"Pass app GID so the API
+returns only this app's transactions"* — and the query declares only
+`($first, $after, $createdAtMin, $createdAtMax)` with no app filter anywhere in it
+(`shopify_partner_client.go:501-503` vs `:587-590`). The app filter is a comment, not a filter.
+Taken with F82 — `entity.FilterTransactionsByApp`, whose doc comment says the Partner API returns
+transactions for all apps in the org so callers must filter, has zero callers — an app's ledger is
+populated from the organization's entire stream and every node is stamped with the caller's appID.
+
+## Task 3 — review verdict: publishable with named corrections
+
+Cite precision called "the highest I have seen in this corpus". Centrepiece confirmed exactly;
+ADR-048's 88 dropped stores verbatim; all three stuck-`processing` causes confirmed including the
+escalation; F94 confirmed after reading the whole query string, and judged to *sharpen* F82 rather
+than contradict it — F82's "latent S1" becomes actual, because there is no variable for Shopify to
+honour. F99's mechanism dispute resolved **in the writer's favour**: the in-code comment names the
+right outcome and the wrong mechanism. All counts re-derived and correct.
+
+**The correction that matters, verified by the controller:** the document said "nothing in the
+verdict path changed" since ADR-048. False, and the truth is worse. `defer logging.Recover(ctx,
+"queue-process-job")` — the sole cause of the never-reclaimed `processing` row — was added on
+**2026-12-16 by `3c81394`, "fix(reliability): recover the 12 goroutines the first pass missed"**.
+Five days before the draft. Before it, a panic in `Process` crashed the process — and a restart is
+exactly what unsticks the row (goroutine dies, heartbeat expires, `RecoverOnStartup` re-enqueues).
+
+**So the reliability hardening traded a loud crash that self-healed for a quiet survival that
+wedges the job until the next deploy.** It is a five-day-old regression introduced by a fix, not a
+legacy condition. `a7117ca`'s own commit body reasons about this exact trade-off for the heartbeat
+loop — "A panic that previously crashed the process loudly would instead become a silent duplicate
+sync" — and never applies it to `processJob`. The derivation found a defect in this project's own
+most recent reliability work, which is the strongest case yet for writing these.
+
+Seven other corrections: ten of twelve call sites discard the error (not twelve); `/sync/jobs` does
+serve terminal verdicts to the owning partner, so ⑭'s "only surface" is wrong; one test does
+reference `cancelled`; a scheduler grep that returns two hits, not none; a third *and fourth*
+silent exit in `status_processor`; two cite fixes in F94; and ending 7 is a live API behaviour, not
+only a compiled default.
+
+**Fourth document in a row with an enumeration stated as exhaustive.** This one carried an explicit
+completeness disclaimer on its endings table — and the defect landed in a *hazard* written as an
+enumeration ("A THIRD OUTCOME"), which the disclaimer did not cover. The hedge does not generalise;
+the construction has to.
+
+## Ruling — Task 3, and a second controller error
+
+The writer **corrected my line numbers and was right.** I relayed the verifier's
+`:501` = declaration / `:502` = field call for F94. Actual: `:501` is the Go string assignment,
+`:502` is the GraphQL declaration, `:503` the field call — verified by the controller with
+`sed -n '501,503p'`. The writer's original `:502-503` was a correct range whose only defect was
+not distinguishing the two roles; it applied the substance with the true numbers. Shipping `:501`
+on the claim a reader checks first would have been self-defeating.
+
+That is the second correction of mine a writer has declined on this branch, both times correctly.
+Both were relayed numbers I had not re-derived — the first a stale `future.md` conclusion, the
+second a reviewer's line numbers. **The pattern is mine: I am passing through other agents'
+specifics without re-running them.** The method's own rule covers it (re-derive every count before
+publishing it) and I have been applying it to writers and not to myself.
 

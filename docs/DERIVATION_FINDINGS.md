@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 85 findings; one (F32) corrected as stale; F74 corrected by F81.
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 93 findings; one (F32) corrected as stale; F74 corrected by F81.
 **Fixed 2026-12-17:** F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71; F5 mitigated.
 **Fixed 2026-12-20:** F3, F77.
 **Still open in S1:** F9 (built, cannot be installed until the host exists) and F74. See the Status column. Each is
@@ -124,6 +124,33 @@ because they send the next reader — or the next agent — to redo closed work 
 | `RequireOrgRole` unwired | Fixed — ten routes in `router.go` |
 | Dev 10-subscription caps, 12-month sync window | Removed by ADR-046 |
 | Revenue API has no tests | Isolation suite and Redis limiter shipped |
+
+## Added after the run (2026-12-21) — from `durability-and-recovery.md`
+
+Eight findings, each independently verified against the code by a separate agent.
+**Read F87 and F88 before rebuilding the host** — both fire while following the runbook.
+
+| # | Finding | Where | Status |
+|---|---|---|---|
+| F86 | **A recorded-but-wrong API-version status, in the only place it is tracked as work to do.** `future.md:9` says `partnerAPIVersion` "is currently `2025-07`" and bumping it is "not urgent — 2025-07 works today"; the constant is `2026-04`, and its own comment records 2025-07 returning `{"errors":[{"message":"Invalid API version"}]}` with a 404. Everything classed "rebuildable" depends on this one string being current. Risk is latent — the constant was already bumped — but the tracker says the opposite | `future.md:9` vs `shopify_partner_client.go:106-111` | **Verified**, S3, open |
+| F87 | **The DR runbook destroys restored tokens.** `DISASTER_RECOVERY.md:34-35` says generate a **fresh** `ENCRYPTION_MASTER_KEY`. Correct after a total loss; after a restore from §5's own dump it makes every `partner_accounts.encrypted_access_token` permanently undecryptable with the rows still in place — `gcm.Open` authenticates, so a wrong key is indistinguishable from corruption, and there is no rotation or re-encryption path. The only recovery is the user re-pasting the token. The contradiction is **one-sided**: `deploy/.env.example:42` names both branches correctly ("Only generate a new one for a fresh DB with no encrypted data"); the runbook was written for total loss and never updated when §5 was added. A wrong-but-valid key fails **every sync**, not just `GetToken` — four decrypt sites | `docs/DISASTER_RECOVERY.md:34-35`, `aes.go:58-61`, `manual_token.go:132`, `sync_service.go:167`, `processor_context.go:47`, `handler/app.go:91` | **Verified**, S1, open |
+| F88 | **Follow the runbook literally and the host boots with no Firebase-authenticated route at all, `/health` green.** `firebase-credentials.json` is bind-mounted, is in no dump, is gitignored, and §2's clone block and `.env` list never mention it. Missing → `NewFirebaseAuthService` fails → `main.go:111-113` warns and continues → `authMW` stays nil → all 20 guarded route groups are never registered. It fails **closed**, not open. Two things make it silent: an unregistered route answers plain **`404 page not found`, not 401** (`router.go:84`, no `NotFound` handler), which F53 records the client rendering as "Connect Your First App"; and the **Revenue API keeps serving**, because `APIKeyAuthMW` has no Firebase dependency — so the integrator surface is up while every human-facing route is gone | `docs/DISASTER_RECOVERY.md:25-33` vs `docker-compose.cohost.yml:87`, `main.go:110-113, :898-899`, `router.go:84, :543-562` | **Verified**, S1, open |
+| F89 | **The off-box backup gate is skipped when unconfigured, which is the shipped default.** `BACKUP_REMOTE` is empty in `.env.example`; unset, the copy block is skipped entirely — including its `die` — and the run reaches the **success** heartbeat with no copy attempted, which is the exact state the gate exists to refuse. None of the five tests covers it: `run_case` hardcodes a remote. Separately, gate 2 (`gzip -t`) has **no test** — the claim that every gate is covered is false | `scripts/backup/pg-backup.sh:91-96, :165-181`, `deploy/.env.example:17`, `test-pg-backup.sh:55` | **Verified**, S2, open |
+| F90 | **The runbook puts `.env` where the deploy README warns against, and the backup installer then exits "env file not found".** Four other sources agree on the repo root, and §5's own install block assumes it, so the runbook disagrees with itself. Second half: §2 says to "grep the compose for the full list" of env values — sound for the 22 container vars, but the five `BACKUP_*` are read by the scripts and appear in no compose file, so that instruction surfaces none of them. Third: `ELASTIC_PASSWORD` is in §2's list and in neither the compose nor `.env.example` (ADR-051's never-deployed ES stack) | `docs/DISASTER_RECOVERY.md:27, :33` vs `deploy/cohost/README.md:33, :40-42`, `install-backup.sh:18` | **Verified**, S3, open |
+| F91 | **Two creation paths, two fee baselines — and the migration's default is dead code.** `entity.NewApp` defaults `RevenueShareTier` to `SMALL_DEV_0` (0%); migration 000017 defaults the column to `DEFAULT_20`. `NewApp` has exactly one caller and the single `INSERT INTO apps` binds the column, so the column default **can never fire**. After a rebuild every app's Fee Audit compares real Shopify deductions against a 0% expectation. The gap is loud in the report; what is silent is that the baseline was reset | `entity/app.go:31`, `migrations/000017:3`, `app_repository.go:26, :37`, `fee_handler.go:43, :206` | **Verified**, S2, open |
+| F92 | **§0's loss classification is incomplete in both directions and wrong about its one named loss.** It needs a fourth class (*re-derived differently*) for `daily_metrics_snapshot`, and all nine genuinely unrecoverable tables — `audit_log`, `org_audit_log`, `api_audit_log`, `daily_insight`, `org_invitations`, `subscription_events`, `sync_jobs`, the invited-member rows of `org_members`, and the `api_keys` value — appear in neither §0 nor §6. Sub-point: `migrations/000006:1-2, :37` and CLAUDE.md §9 both call the snapshot table an immutable, never-deleted audit trail; `ResetAppData` deletes it by `app_id` like any other sync artifact, and `ON DELETE CASCADE` on `app_id` is a second delete path | `docs/DISASTER_RECOVERY.md:10-17, :145-148`, `admin_repository.go:238-245`, `migrations/000006:5` | **Verified**, S2, open |
+| F93 | **The restore test verifies 5 of 27 tables**, and `partner_accounts` — whose contents F87 can render permanently unreadable — is not among them | `scripts/backup/restore-check.sh:60` | **Verified**, S3, open |
+
+**Reclassified, not a new finding:** `app_reviews` and `shops` were listed as re-derivable. Both
+are repopulated by asking a live third party what is true *today* — the App Store and the
+storefront — not what was true then, and `app_reviews` additionally waits on a human re-entering
+`app_store_slug`. The runbook's "rebuildable" column quietly assumes the upstream is an immutable
+ledger.
+
+**Closed by this branch, recorded so nobody re-files it:** `future.md:387-392`'s 1016-vs-926 grain
+step was caused by `ON CONFLICT (shopify_gid)` collapsing domains. Migration 000049 re-keyed the
+upsert to `(app_id, myshopify_domain)`, which is the grain the snapshot already counted, so the
+~10% discontinuity that entry predicts can no longer occur. The entry still predicts it.
 
 ## Added after the run (2026-12-20) — from `identity-and-keys.md`
 

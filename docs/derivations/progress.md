@@ -8,10 +8,10 @@ Origin list: `docs/MUST_FIX_FINDINGS.md` (the first, rejected must-have list, re
 | 1 | `identity-and-keys.md` | What identifies a shop, a subscription, a transaction | ✅ **done** — 20 steps, reviewed, 8 corrections applied, F78–F85 filed |
 | 2 | `durability-and-recovery.md` | How the product survives losing its host | ✅ **done** — 18 steps, reviewed, 10 of 11 corrections applied + 1 declined with evidence, F86–F93 filed |
 | 3 | `sync-truthfulness.md` | How you know a sync worked | ✅ **done** — 16 steps, reviewed, 8 corrections applied (1 with corrected line numbers), F94–F100 filed |
-| 4 | `free-to-paid.md` | How a shop becomes a paying customer | pending |
+| 4 | `free-to-paid.md` | How a shop becomes a paying customer | ✅ **done** — 21 steps, reviewed, 9 corrections applied (2 narrowed with evidence), F101–F110 filed |
 | 5 | index + cross-references + close the origin list | — | pending |
 
-**In flight:** nothing. Task 4 (`free-to-paid.md`) is next.
+**In flight:** nothing. Task 5 (index, cross-references, close the origin list) is next and last.
 
 ## Notes
 
@@ -254,4 +254,82 @@ Both were relayed numbers I had not re-derived — the first a stale `future.md`
 second a reviewer's line numbers. **The pattern is mine: I am passing through other agents'
 specifics without re-running them.** The method's own rule covers it (re-derive every count before
 publishing it) and I have been applying it to writers and not to myself.
+
+## Task 4 — writer's report (unverified until the review lands)
+
+Nine defects claimed, F101–F109. Centrepiece: **of the seven places a tier decides anything,
+paying can move exactly one — and that one cannot run.** Six gates read `organizations.plan_tier`,
+which no runtime path raises above FREE (F29); the seventh reads the field billing *does* write,
+and belongs to a service with zero non-test callers, so the gate never executes. `CanUseSSO` has
+no call sites and no feature behind it.
+
+Consequence the writer draws plainly: **team access — ADR-034's headline — is unreachable for every
+org created after migration 000042**, because a FREE org's sole member already satisfies `1 >= 1`.
+
+**F102 verified by the controller before the review, because it is a security claim.** The billing
+handler is constructed on `cfg.Razorpay.KeyID != ""` alone (`main.go:678`) — nothing requires
+`RAZORPAY_WEBHOOK_SECRET`, which `.env.example:61` ships empty — and
+`VerifyWebhookSignature` with an empty secret computes `HMAC-SHA256("", body)`
+(`razorpay_client.go:157-161`), which any caller can reproduce. The writer adds the exploit path:
+`CreateCheckout` returns the local `razorpay_subscription_id` and persists the row *before*
+payment, so an abandoned checkout supplies everything a forged `subscription.activated` needs.
+Whether anything else blocks it is for the reviewer.
+
+Also claimed: the lifecycle responds to two of five events and records three, with refunds neither
+responded to nor recorded; a recovered payment never leaves HALTED, and that payer's own billing
+screen reports them as never having subscribed while `/api/v1/me` reports their paid tier (F105);
+`COMPLETED` is a terminal status no event writes, which `TotalCount: 120` guarantees will arrive
+(F106); and three billing ADRs read "Accepted" while being substantially false as descriptions of
+the code (F109).
+
+Memory's Flutter claim **held, with a qualification the writer kept**: purchase and status UI exist
+only in the dead Bloc app, but the *entitlement display* was ported — four live screens read
+`plan_tier`, and there is a dead "Upgrade to PRO" button whose body is a TODO, shown precisely
+when the app-count limit bites.
+
+## Task 4 — review verdict: publishable with named corrections
+
+**No claim false on its substance.** All 117 cites resolve. F102 confirmed in every link, with the
+reviewer stating plainly that a forged activation **would succeed** — no middleware, no
+signature-presence check, no IP allowlist, no replay guard, and the handler 200s on every path.
+The centrepiece's **seven gates is complete**: the reviewer searched past the writer's method —
+every `PlanTierPro`/`PlanTierStarter`/`"PRO"` comparison, every `plan_tier` SQL site, `IsPro`,
+`requirePro`, `entitle|paywall|feature_flag` tree-wide — and found no eighth. F101, F105, F106,
+F109 and both halves of the Flutter claim all confirmed.
+
+**The addition that matters: the document's two strongest claims never meet.** A forged activation
+sets `user.plan_tier = PRO`, which moves only gate ⑧ — the one that never executes. So today it
+buys an ACTIVE row and three surfaces saying PRO, and **no enforceable capability**. The severity
+is *latent*: it becomes real privilege escalation the moment the user tier is wired to a gate that
+runs. Being asked to add it.
+
+Nine corrections. The one that matters for the method: **the Dart subtotals were wrong — 19+12,
+not 20+11 — and the total 31 was right, which is why it survived.** A hazard-line count again, in
+the fifth document running. Both halves off by one in opposite directions is exactly the shape a
+total-only check cannot catch.
+
+Three free strengthenings found by the reviewer: `InsightHandler` **is** constructed and serves the
+`daily_insight` table, so the AI-insights feature is a **live endpoint over a permanently empty
+table**, not merely a dead gate; **ENTERPRISE** is a fourth phantom tier promised by two Accepted
+ADRs and absent from the enum; and the live app defaults a missing tier to `"STARTER"` in the same
+way the document flags only for the dead Bloc app.
+
+## Ruling — Task 4's two narrowed corrections, both correct
+
+The writer narrowed two of my items rather than applying them as written, and both narrowings are
+right:
+
+1. **The Webhooks screen is demo-gated.** I passed on "renders mocked Razorpay rows, which a reader
+   could mistake for a real billing surface". `WebhookProvider` returns the fixtures only in demo
+   mode and an empty list otherwise, so in live mode the screen is **blank rather than wrong**. The
+   writer kept the observation in that form and deferred the boundary itself to `demo-mode.md`.
+2. **My ParseX denominator counted test files.** I relayed "8 of the 19 value-object files"; there
+   are 19 `.go` files in `valueobject/` but **15 non-test** — verified by the controller — and a
+   `_test.go` file cannot define the constructor. The document says 15.
+
+Both were numbers I relayed from the reviewer without re-deriving. **That is now three times on this
+branch**, and all three were the same error: passing another agent's specifics through unchecked.
+The method's rule — re-derive every count before publishing it — applies to the controller relaying
+a correction exactly as it applies to a writer publishing a claim, and the ledger should be read as
+evidence that I did not apply it to myself until it had happened three times.
 

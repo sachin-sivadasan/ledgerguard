@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 100 findings; one (F32) corrected as stale; F74 corrected by F81; F82 escalated to actual by F94.
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17). 110 findings; one (F32) corrected as stale; F74 corrected by F81; F82 escalated to actual by F94.
 **Fixed 2026-12-17:** F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71; F5 mitigated.
 **Fixed 2026-12-20:** F3, F77.
 **Still open in S1:** F9 (built, cannot be installed until the host exists) and F74. See the Status column. Each is
@@ -124,6 +124,31 @@ because they send the next reader — or the next agent — to redo closed work 
 | `RequireOrgRole` unwired | Fixed — ten routes in `router.go` |
 | Dev 10-subscription caps, 12-month sync window | Removed by ADR-046 |
 | Revenue API has no tests | Isolation suite and Redis limiter shipped |
+
+## Added after the run (2026-12-21) — from `free-to-paid.md`
+
+Ten findings. The reviewer searched past the writer's method for an eighth tier gate and found
+none, so the centrepiece's enumeration is complete.
+
+| # | Finding | Where | Status |
+|---|---|---|---|
+| F101 | **The PRO "All apps" gate is client-side only.** The Flutter chip is hidden for FREE orgs, and the endpoint behind it — `GET /api/v1/metrics/aggregate` — has no tier check of any kind. Any authenticated FREE caller gets the full portfolio view: per-app MRR, at-risk cents, subscription and at-risk counts for every app under the partner account. ADR-037 point 5 specifies it as a plan gate | `handler/metrics.go:375-394`, `router.go:203-208` vs `organization_provider.dart:62-64`, `dashboard_screen.dart:109-135` | **Verified**, S2, open |
+| F102 | **The Razorpay webhook's HMAC can be keyless, and the endpoint is mounted without it.** The handler is constructed on `RAZORPAY_KEY_ID` plus two repository nil-guards; the webhook secret is **not among the conditions**, and `.env.example` ships it empty while the cohost compose passes it through unvalidated. An empty secret makes the MAC `HMAC-SHA256("", body)`, which any caller reproduces. Nothing else intervenes: no middleware, no signature-presence check, no IP allowlist, no replay guard, and the handler returns 200 on every path. `CreateCheckout` persists the row *before* payment and returns the subscription id to the caller, so an abandoned checkout supplies everything a forged `subscription.activated` needs — **the forgery succeeds.** What it grants today is latent rather than live: it writes PRO to the user tier, which only F103's dead gate reads. It becomes real privilege escalation the moment that tier is wired to a gate that runs, which is the natural fix for F103 | `main.go:678, :684`, `deploy/.env.example:61`, `docker-compose.cohost.yml:80`, `razorpay_client.go:157-161`, `billing_service.go:126, :137-140, :181-183`, `router.go:122-124` | **Verified**, S1, open |
+| F103 | **The one gate a payment can move belongs to a service nothing constructs — and its read surface is live.** `NewAIInsightService` has five call sites, all in its own test file. But `InsightHandler` **is** constructed and `GET /apps/{appID}/insights/daily` **is** routed, reading `daily_insight` — whose only writer tree-wide is that never-constructed service. Not a dormant feature: a shipped endpoint permanently serving an empty table | `ai_insight_service.go:30, :57-59, :73`, `main.go:669-672`, `router.go:401-403`, `daily_insight_repository.go:25-27` | **Verified**, S2, open |
+| F104 | **`CanUseSSO` has zero call sites and no feature behind it.** `organizations.sso_provider`/`sso_config` are carried through the repository and assigned by nothing — no handler, no service, no request body. ADR-034 point 9 is unshipped | `organization.go:54-56`, `org_repository.go:115, :139, :185-186`, `DECISIONS.md:760` | **Verified**, S3, open |
+| F105 | **A recovered payment never leaves HALTED, and three surfaces then disagree.** `handleCharged` updates the period only; `ACTIVE` is assigned in exactly one place tree-wide, reached only from `subscription.activated`. Meanwhile `GetBillingStatus` filters `status = 'ACTIVE'` and answers `{"plan":"FREE","status":"NONE"}` on a miss — so a HALTED payer's own billing screen reports them as never having subscribed, with no retry link, while `/api/v1/me` still reports their paid tier and `/admin/billing` reports HALTED. No notification path references billing at all, so the customer is told nothing | `billing_service.go:144-152, :243-250`, `billing_subscription.go:57, :81-86`, `billing_subscription_repository.go:122-132`, `me.go:30` | **Verified**, S2, open |
+| F106 | **`COMPLETED` is a terminal status no event writes.** `subscription.completed` is not among the five routed events and nothing assigns the status anywhere, so a subscription that runs its course hits the "unhandled" branch and the row stays ACTIVE and entitled. The hardcoded `TotalCount: 120` means it will eventually arrive for any subscription that runs its course | `billing_service.go:110, :206-219`, `billing_subscription_status.go:12, :39-41` | **Verified**, S2, open |
+| F107 | **A plan refusal is reported as a team-size refusal.** `ConfigureWebhook` returns `ErrMemberLimitReached` when the plan has no webhooks — one error value and one HTTP mapping for two unrelated conditions, with a comment beside it saying so | `org_service.go:378-380` | **Verified**, S3, open |
+| F108 | **Refunds and chargebacks are neither responded to nor recorded.** No refund reference in the billing service, client, handler or entity; no column, no table. The structural reason: the subscription entity is unmarshalled *before* the event switch, so a payload with no `subscription` key yields an empty id, misses the lookup and exits at "Billing subscription not found" — every payment- and refund-level event stops there, indistinguishably from an unknown subscription | `billing_service.go:191-204`, `migrations/000030` | **Verified**, S2, open |
+| F109 | **Three billing ADRs read "Accepted" while being substantially false as descriptions of the code.** ADR-017 chose Stripe plus `plans`/`plan_features` tables that exist in no migration, and was never superseded by ADR-020. ADR-018 specifies a 14-day trial, an `EXPIRED` tier, a read-only mode and PRO-gating for chat, API keys, Slack and export — none exist; `/chat` and `/api-keys` take `AuthMW` alone. ADR-019 specifies a daily past-due downgrade cron; there is no cron and no past-due query. Both ADR-017 and ADR-018 also name an **ENTERPRISE** tier absent from the enum and from both CHECK constraints | `DECISIONS.md:359-389, :390-414, :416-437`, `router.go:507-524` | **Verified**, doc drift, open |
+| F110 | **Both clients default a missing `plan_tier` to `"STARTER"`, not `FREE`** — so a user on no plan is told they are on the paid one | `connect_shopify_screen.dart:484`, `frontend/app/.../api_user_profile_repository.dart:59` | **Verified**, S3, open |
+
+**Also recorded:** the seven tier gates are complete (checked past the writer's method for an eighth
+and found none), and **team access — ADR-034's headline — is unreachable for every org created at
+runtime**, because `NewOrganization` hardcodes FREE, `MaxMembers()` returns 1 for FREE, and the
+creator is added as OWNER in the same transaction, so `1 >= 1` refuses the first invitation. No
+admin route writes a tier. The empty-secret case behind F102 has **no test**, while the
+invalid-signature test runs against a populated secret — the cheapest regression test in this batch.
 
 ## Added after the run (2026-12-21) — from `sync-truthfulness.md`
 

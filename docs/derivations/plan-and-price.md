@@ -2,6 +2,15 @@
 
 Verified against ledgerguard@039e96b, 2026-12-17.
 
+> **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
+> *"What MRR means — the system disagrees with itself"* — resolves across this chain and
+> `ledger-rebuild.md`, not in a document of its own. The disagreement is recorded as F16 (base
+> price is the last charge amount, so a prorated upgrade becomes the plan price MRR sums),
+> F14/F15 (fabricated KPIs for real apps), and F24 (snapshots count per domain while storage
+> keyed per GID — closed by migration 000049). `free-to-paid.md` answers the adjacent question
+> this one is often mistaken for: what a *LedgerSpear* plan tier means, as opposed to a
+> merchant's Shopify plan.
+
 **This chain explains what the words "plan" and "price" denote in LedgerGuard, given that
 the Shopify Partner API carries no plan name at all: every plan the product shows is
 synthesised from a billing interval and a last-charged amount, and every price it shows is

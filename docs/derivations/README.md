@@ -67,3 +67,30 @@ When you touch a subsystem that has a derivation, re-read the chain and ask whet
 step's ADD is still the real one. **Add a dated line rather than silently rewriting** —
 the history of why a part changed is often the most useful thing in the file. If a
 correction changes what the document concludes, say so in the header.
+
+## Where to start
+
+Read these four in order if you are new to the system. They are the path one unit of work takes,
+and each hands off to the next:
+
+1. **[auth-and-tenancy.md](auth-and-tenancy.md)** — who is asking, and which app's money they may
+   see. Everything else assumes this resolved.
+2. **[sync-pipeline.md](sync-pipeline.md)** — one click to a finished sync: the machinery.
+   **[sync-truthfulness.md](sync-truthfulness.md)** is its companion: whether the "completed" it
+   reports afterwards is earned.
+3. **[ledger-rebuild.md](ledger-rebuild.md)** — raw charges become subscriptions and snapshots.
+   Read its supersession note first; **[identity-and-keys.md](identity-and-keys.md)** carries the
+   part that changed.
+4. **[freshness-and-refresh.md](freshness-and-refresh.md)** — how old the number on screen is.
+
+The rest answer specific questions and can be read on their own.
+
+## The second batch (2026-12-20/21)
+
+`identity-and-keys`, `durability-and-recovery`, `sync-truthfulness` and `free-to-paid` came from
+reframing [`../MUST_FIX_FINDINGS.md`](../MUST_FIX_FINDINGS.md) — the first, rejected must-have list
+— from "what is broken" into "what question does this answer". Each was written by one agent and
+verified line-by-line by a different one; the corrections are recorded as dated notes in the steps,
+and `progress.md` holds the ledger, including two controller errors and three corrections a writer
+declined with evidence. They added 33 findings, taking `../DERIVATION_FINDINGS.md` from 77 to 110.
+

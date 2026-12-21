@@ -3118,3 +3118,48 @@ and the transactions upsert updates the domain. Also: one of the eleven backfill
 migration-table rows was **fabricated** (`000039_create_app_reviews` — migration 39 is
 `extend_notification_preferences`; `app_reviews` is 32 and was already listed). Corrected.
 
+
+---
+
+## 2026-12-20/21 — Tier 2 derivations (4 documents, 33 findings)
+
+Plan: `docs/superpowers/plans/2026-12-20-tier2-derivations.md` · Ledger:
+`docs/derivations/progress.md`
+
+Reframed `docs/MUST_FIX_FINDINGS.md` — the first, rejected must-have list — from "what is
+broken" into "what question does this answer". Two of its six groups were already covered;
+the other four became documents.
+
+| Commit | Document | Steps | Findings |
+|--------|----------|-------|----------|
+| `055892d` | `identity-and-keys.md` | 20 | F78–F85 |
+| `54b5c85` | `durability-and-recovery.md` | 18 | F86–F93 |
+| `1a50d01` | `sync-truthfulness.md` | 16 | F94–F100 |
+| `53197c3` | `free-to-paid.md` | 21 | F101–F110 |
+
+Each was written by one agent and verified line-by-line by a different one. Every review found
+real defects; the corrections are dated notes in the steps, per the skill.
+
+**The findings that change what to do next:**
+- **F102** — the Razorpay webhook mounts without requiring `RAZORPAY_WEBHOOK_SECRET`, which
+  `.env.example` ships empty; an empty secret makes the MAC keyless and nothing else intervenes,
+  so a forged activation succeeds. Latent today because the tier it writes is read only by
+  F103's dead gate; real privilege escalation the moment that tier gates anything.
+- **F96** — a *regression* dated 2026-12-16. `3c81394` added a panic recover around the job
+  processor; before it a panic crashed the process, which is precisely what unsticks a stuck
+  job. Now the heartbeat survives, both recovery sweeps skip the row, and only a restart clears
+  it — with `FullSyncWorkers=1`, one panicking child wedges every tenant's full sync.
+- **F94** — the per-app transaction filter is a comment, not a filter, which makes F82's latent
+  S1 actual.
+- **F87/F88** — both fire while *following* the DR runbook. Read before rebuilding the host.
+
+**Process notes worth keeping:** three corrections the controller relayed were declined by
+writers with evidence and all three were right — each time a number passed through without being
+re-derived. And five documents in a row shipped a count stated as exhaustive that was not; in the
+last two the defect was in a hazard line rather than a table, and once the *total* was right while
+both subtotals were off by one in opposite directions. The form check catches structure, not
+arithmetic.
+
+**Also surfaced, not yet acted on:** `TEST_PLAN.md` marks 597 rows ✓. Two were examined this week
+(Q-034, Q-035) and both were false — one has no test, the other's test cannot reach the path it
+claims. The remaining 595 are unsampled.

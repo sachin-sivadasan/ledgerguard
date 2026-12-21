@@ -2,6 +2,29 @@
 
 Verified against ledgerguard@9ae472e, 2026-12-16.
 
+> **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
+> 000049. Steps **⑨, ⑪, ⑫, ⑬ and ⑭, and the whole centrepiece** ("How many subscriptions does
+> this app have?") describe a system that no longer exists:
+> - **⑨** — the storage key is now `(app_id, myshopify_domain)`, not the Shopify GID, which
+>   Shopify re-mints on every plan change. See `identity-and-keys.md` ⑨–⑩.
+> - **⑪** — `DeleteByAppID` then an upsert loop is now one transactional `ReplaceForApp`
+>   (upsert, then prune by domain). F10 closed.
+> - **⑫** — transactions were globally keyed on `shopify_gid`; migration 000048 fixed that, so
+>   this step's ⚠ is no longer live. F4 closed.
+> - **⑬** — its ⚠ says "every sync changes both" the row's uuid and `created_at`. False for a
+>   surviving row: both are held out of the upsert's SET list. ⑩'s need-line is weakened the
+>   same way, though its ADD stands.
+> - **⑭** — the cascade that destroyed `subscription_events` is closed. F3 fixed.
+> - **The centrepiece** — all four of its grain points now coincide, so the collapse mechanism
+>   it describes cannot occur. Its "90 rows" figure is history, not a current symptom.
+>
+> Also: ⑧'s need says "the domain is permanent". It is the identity *because* it survives the
+> four key-moving events, not because it never changes — an app-row re-creation moves `app_id`
+> itself. `identity-and-keys.md` enumerates all five events.
+>
+> Everything else in this chain — the ten inference rules, what "price" means, the snapshot
+> series — still holds, and `durability-and-recovery.md` extends the snapshot half.
+
 **This chain explains how a flat stream of Shopify Partner API transactions becomes the
 `subscriptions` table and the `daily_metrics_snapshot` series that every number in the
 product is read from — and why ten separate inference rules about Shopify's data sit

@@ -9,9 +9,9 @@ Origin list: `docs/MUST_FIX_FINDINGS.md` (the first, rejected must-have list, re
 | 2 | `durability-and-recovery.md` | How the product survives losing its host | ✅ **done** — 18 steps, reviewed, 10 of 11 corrections applied + 1 declined with evidence, F86–F93 filed |
 | 3 | `sync-truthfulness.md` | How you know a sync worked | ✅ **done** — 16 steps, reviewed, 8 corrections applied (1 with corrected line numbers), F94–F100 filed |
 | 4 | `free-to-paid.md` | How a shop becomes a paying customer | ✅ **done** — 21 steps, reviewed, 9 corrections applied (2 narrowed with evidence), F101–F110 filed |
-| 5 | index + cross-references + close the origin list | — | pending |
+| 5 | index + cross-references + close the origin list | — | ✅ **done** |
 
-**In flight:** nothing. Task 5 (index, cross-references, close the origin list) is next and last.
+**In flight:** nothing. All five tasks complete.
 
 ## Notes
 

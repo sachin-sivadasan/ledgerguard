@@ -12,6 +12,24 @@ An item is listed only if the product **fails that sentence** without it. ✅ ma
 claim verified directly in code during the sweep; everything else traces to the cited
 document and should be re-verified before work starts.
 
+> **Where this list ended up, 2026-12-21.** It was written as a defect register and rejected for
+> being one: the question asked was which parts of the app most need *explaining*, and a failure
+> test can only return failures. It was not wasted — several of this week's fixes came from it —
+> and all six groups have since been reframed as the questions they were pointing at:
+>
+> | # | This group | Became |
+> |---|---|---|
+> | 1 | Durability | [`derivations/durability-and-recovery.md`](derivations/durability-and-recovery.md) — and the backup it says is missing now exists in `scripts/backup/`, uninstalled (F9) |
+> | 2 | Transaction identity | [`derivations/identity-and-keys.md`](derivations/identity-and-keys.md) — the defect itself fixed by migrations 000048/000049 and ADR-054 (F4, F3) |
+> | 3 | What MRR means | A cross-reference on `plan-and-price.md` and `ledger-rebuild.md`, not its own document — the disagreement is F16, F14/F15 and F24 |
+> | 4 | Sync truthfulness | [`derivations/sync-truthfulness.md`](derivations/sync-truthfulness.md) |
+> | 5 | Invented numbers presented as fact | [`derivations/demo-mode.md`](derivations/demo-mode.md), written in the first batch |
+> | 6 | The path from free to paid | [`derivations/free-to-paid.md`](derivations/free-to-paid.md) |
+>
+> Status of the items themselves lives in [`DERIVATION_FINDINGS.md`](DERIVATION_FINDINGS.md), which
+> now carries 110 findings and is the register to work from. This file is kept for its reasoning
+> and for the ✅-verified column, not as a worklist.
+
 Parked for later — no work is scheduled from this file yet.
 
 ## 1. Durability — the product and its data survive

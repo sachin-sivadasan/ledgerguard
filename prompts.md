@@ -2205,3 +2205,20 @@
 
 **Reusable pattern:** review the *plan*, not just the diff. The first proposal needed no migration, which made it attractive, and it was wrong in a way no amount of careful implementation would have fixed — it would have shipped green tests and a finding marked closed. Reviewing before any code existed cost one agent and saved the whole change. Corollary from the same session: a test that passes on its first run deserves suspicion. The determinism test reused one input slice that the sort mutates in place, so it could not have failed; permuting the input made it fail immediately.
 
+---
+
+## Tier 2 derivations (2026-12-20/21)
+
+**Original:**
+> can we generate for '1. Durability ... 6. The path from free to paid' then?
+
+**Improved:**
+> Reframe the six groups in `docs/MUST_FIX_FINDINGS.md` — the first must-have list, rejected for being a defect register — from "what is broken" into "what question does this answer", and write a derivation for each that earns one. Skip the two already covered. Plan first, then one document per task: a fresh agent writes, a *different* fresh agent verifies every `file:line` against the code, corrections land as dated notes in the steps, then commit. Findings go to the register as they are found, not buried in prose.
+
+**Result:**
+- Four documents, 75 steps, 33 findings (F78–F110), register 77 → 110. Two of the six groups needed only a cross-reference.
+- **The most valuable single finding was a five-day-old regression in this project's own reliability work**: a panic recover added around the job processor replaced "loud crash that self-heals" with "quiet survival that wedges until the next deploy". The sibling commit reasons about exactly that trade-off one function away and never carries it across.
+- Reviews found a real defect every time, on four for four.
+
+**Reusable pattern:** a defect register and a comprehension map are different artefacts, and a defect register *converts* — ask of each entry "what mechanism does this live in?" and the groups become questions. But the conversion is not free: two of six were already answered elsewhere and would have been duplicated. Check coverage before writing. Second pattern, learned the hard way three times: **the controller must re-derive a number before relaying it to a writer.** All three corrections writers declined were specifics I passed through unchecked — a stale conclusion, a line number, a denominator that counted test files. The rule the method applies to writers applies to whoever is briefing them.
+

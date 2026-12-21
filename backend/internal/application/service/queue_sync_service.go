@@ -172,6 +172,10 @@ func (s *QueueSyncService) EnqueueCatchupSync(ctx context.Context, appID, userID
 
 	// Create job
 	job := entity.NewSyncJob(appID, userID, partnerAccountID, jobType, 0)
+	// Persisted as well as put on the payload: RecoveryService rebuilds the payload
+	// from this row, so a window that lives only in Redis is lost on every recovery
+	// (F138).
+	job.LookbackDays = lookbackDays
 	if err := s.syncJobRepo.Create(ctx, job); err != nil {
 		return nil, fmt.Errorf("failed to create sync job: %w", err)
 	}

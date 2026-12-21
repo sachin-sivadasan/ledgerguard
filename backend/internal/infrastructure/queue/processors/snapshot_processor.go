@@ -56,7 +56,18 @@ func (p *SnapshotProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 	p.progress.Update(ctx, payload.JobID, queue.Progress{Message: "Loading transactions for snapshots..."})
 
 	now := time.Now().UTC()
-	// Backfill snapshots across the app's ENTIRE stored history — see SyncHistoryStart.
+	// Backfill snapshots across the app's ENTIRE stored history — see
+	// SyncHistoryStart.
+	//
+	// payload.LookbackDays is deliberately IGNORED here, and must stay ignored.
+	// ADR-059 puts a lookback on this payload (the nightly catch-up now arrives as
+	// a full_sync carrying one), so the field is present and looks applicable.
+	// Wiring it into the call below would make BackfillHistoricalSnapshots see a
+	// two-day window and then ON CONFLICT DO UPDATE each correct historical
+	// snapshot with one computed from it — a silent, permanent corruption of the
+	// audit trail CLAUDE.md §9 says is never deleted, showing up weeks later as a
+	// cliff in a trend chart. TestSnapshotProcessor_IgnoresTheLookbackWindow
+	// guards this.
 	transactions, err := p.txRepo.FindByAppID(ctx, payload.AppID, domainservice.SyncHistoryStart, now)
 	if err != nil {
 		return fmt.Errorf("failed to load transactions: %w", err)

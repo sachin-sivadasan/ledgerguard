@@ -1743,7 +1743,34 @@ beginning".
 *before* it, so the dashboard's metrics disagreed with the Subscriptions and Risk pages — the
 RISK-1 convergence problem, which `full_sync` was already solving for manual syncs only.
 
-**Accepted cost.** A nightly `full_sync` also runs `review_sync` and `store_sync`, which the
-flat catch-up did not. Review scraping is capped at two pages per app during sync, and store
-sync fetches details for new domains only, so the added work is small — but it is real, and it
-scales with app count rather than with change volume.
+**Accepted cost — I named the wrong two jobs first, and the real ones are not small.** The
+original version of this paragraph said the additions were `review_sync` (capped at two pages)
+and `store_sync` (new domains only), both of which are genuinely cheap. Review found that the
+expensive two are the ones I did not mention:
+
+- **`status_sync` makes one Partner API call per subscription, uncapped**, and the client
+  limits to 4 req/s *per organisation*. So it takes roughly S/4 seconds: about 4 minutes at a
+  thousand subscriptions, 40 at ten thousand. Apps under one partner org share the bucket, so
+  they cannot speed each other up.
+- **`snapshot_sync` is a full-history job every night**, not a delta: it loads every
+  transaction from `SyncHistoryStart` and replays every historical snapshot.
+
+And `FullSyncWorkers` defaults to **1**, with the parent occupying that worker while merely
+*blocked* in `waitForChildren`, so nothing overlaps across apps. Per-app floor is three poll
+cycles (15s) plus real work, strictly serialised.
+
+**Why that is still acceptable here, and when it stops being.** At this product's current
+size — one developer, a handful of apps, subscription counts in the hundreds — the nightly is
+minutes. It stops being acceptable at roughly tens of apps with thousands of subscriptions
+each, where the serialised total approaches the 24-hour budget. The first mitigation is
+raising `FullSyncWorkers` (children are already serialised by their own per-app locks, so >1
+is safe across distinct apps); the structural one is a catch-up orchestrator that runs only
+transaction → status and skips the other four children. That is deliberately **not** done
+here: it is the design I rejected earlier for the wrong reason, and it should be revisited
+with these numbers rather than on instinct.
+
+**Pre-existing hazards this change makes total rather than partial**, all filed: a duplicate
+or stuck job silently suppresses an app's *entire* nightly rather than one of two narrow jobs
+(F139); `waitForChildren` has no deadline and a wedged parent holds the only full-sync worker
+indefinitely (F140); and `partial_failure` is written by one place and consumed by none
+(F141).

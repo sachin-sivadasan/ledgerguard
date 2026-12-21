@@ -42,12 +42,17 @@ type SyncJob struct {
 	TotalItems       int
 	CompletedItems   int
 	EntityType       string
-	ErrorMessage     string
-	WorkerID         string
-	StartedAt        *time.Time
-	CompletedAt      *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// LookbackDays is the fetch window this job was created with; 0 means the
+	// app's whole history. Persisted (migration 000051) because RecoveryService
+	// rebuilds the Redis payload from this row, and without the column a
+	// recovered catch-up silently became a full-history re-fetch (F138).
+	LookbackDays int
+	ErrorMessage string
+	WorkerID     string
+	StartedAt    *time.Time
+	CompletedAt  *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // NewSyncJob creates a new sync job in pending status

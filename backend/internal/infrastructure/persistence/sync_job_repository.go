@@ -30,8 +30,9 @@ func (r *PostgresSyncJobRepository) Create(ctx context.Context, job *entity.Sync
 		INSERT INTO sync_jobs (
 			id, app_id, user_id, partner_account_id, job_type, parent_job_id,
 			status, priority, total_items, completed_items, entity_type,
-			error_message, worker_id, started_at, completed_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			error_message, worker_id, started_at, completed_at, created_at, updated_at,
+			lookback_days
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 	`
 	_, err := r.pool.Exec(ctx, query,
 		job.ID, job.AppID, job.UserID, job.PartnerAccountID,
@@ -41,6 +42,7 @@ func (r *PostgresSyncJobRepository) Create(ctx context.Context, job *entity.Sync
 		job.ErrorMessage, job.WorkerID,
 		job.StartedAt, job.CompletedAt,
 		job.CreatedAt, job.UpdatedAt,
+		job.LookbackDays,
 	)
 	return err
 }
@@ -48,7 +50,7 @@ func (r *PostgresSyncJobRepository) Create(ctx context.Context, job *entity.Sync
 func (r *PostgresSyncJobRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.SyncJob, error) {
 	query := `
 		SELECT id, app_id, user_id, partner_account_id, job_type, parent_job_id,
-		       status, priority, total_items, completed_items, entity_type,
+		       status, priority, total_items, completed_items, entity_type, COALESCE(lookback_days, 0),
 		       error_message, worker_id, started_at, completed_at, created_at, updated_at
 		FROM sync_jobs WHERE id = $1
 	`
@@ -65,7 +67,7 @@ func (r *PostgresSyncJobRepository) FindByID(ctx context.Context, id uuid.UUID) 
 func (r *PostgresSyncJobRepository) FindByStatus(ctx context.Context, status entity.SyncJobStatus) ([]*entity.SyncJob, error) {
 	query := `
 		SELECT id, app_id, user_id, partner_account_id, job_type, parent_job_id,
-		       status, priority, total_items, completed_items, entity_type,
+		       status, priority, total_items, completed_items, entity_type, COALESCE(lookback_days, 0),
 		       error_message, worker_id, started_at, completed_at, created_at, updated_at
 		FROM sync_jobs WHERE status = $1
 		ORDER BY created_at ASC
@@ -81,7 +83,7 @@ func (r *PostgresSyncJobRepository) FindByStatus(ctx context.Context, status ent
 func (r *PostgresSyncJobRepository) FindActiveByAppIDAndType(ctx context.Context, appID uuid.UUID, jobType string) (*entity.SyncJob, error) {
 	query := `
 		SELECT id, app_id, user_id, partner_account_id, job_type, parent_job_id,
-		       status, priority, total_items, completed_items, entity_type,
+		       status, priority, total_items, completed_items, entity_type, COALESCE(lookback_days, 0),
 		       error_message, worker_id, started_at, completed_at, created_at, updated_at
 		FROM sync_jobs
 		WHERE app_id = $1 AND job_type = $2 AND status IN ('pending', 'processing')
@@ -101,7 +103,7 @@ func (r *PostgresSyncJobRepository) FindActiveByAppIDAndType(ctx context.Context
 func (r *PostgresSyncJobRepository) FindByParentJobID(ctx context.Context, parentJobID uuid.UUID) ([]*entity.SyncJob, error) {
 	query := `
 		SELECT id, app_id, user_id, partner_account_id, job_type, parent_job_id,
-		       status, priority, total_items, completed_items, entity_type,
+		       status, priority, total_items, completed_items, entity_type, COALESCE(lookback_days, 0),
 		       error_message, worker_id, started_at, completed_at, created_at, updated_at
 		FROM sync_jobs WHERE parent_job_id = $1
 		ORDER BY created_at ASC
@@ -141,7 +143,7 @@ func (r *PostgresSyncJobRepository) ListByAppID(ctx context.Context, appID uuid.
 	// Fetch page
 	query := `
 		SELECT id, app_id, user_id, partner_account_id, job_type, parent_job_id,
-		       status, priority, total_items, completed_items, entity_type,
+		       status, priority, total_items, completed_items, entity_type, COALESCE(lookback_days, 0),
 		       error_message, worker_id, started_at, completed_at, created_at, updated_at
 		FROM sync_jobs ` + where + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
 	args = append(args, limit, offset)
@@ -230,7 +232,7 @@ func (r *PostgresSyncJobRepository) scanJob(row pgx.Row) (*entity.SyncJob, error
 		&job.ID, &job.AppID, &job.UserID, &job.PartnerAccountID,
 		&job.JobType, &job.ParentJobID,
 		&status, &job.Priority,
-		&job.TotalItems, &job.CompletedItems, &job.EntityType,
+		&job.TotalItems, &job.CompletedItems, &job.EntityType, &job.LookbackDays,
 		&job.ErrorMessage, &job.WorkerID,
 		&job.StartedAt, &job.CompletedAt,
 		&job.CreatedAt, &job.UpdatedAt,
@@ -251,7 +253,7 @@ func (r *PostgresSyncJobRepository) scanJobs(rows pgx.Rows) ([]*entity.SyncJob, 
 			&job.ID, &job.AppID, &job.UserID, &job.PartnerAccountID,
 			&job.JobType, &job.ParentJobID,
 			&status, &job.Priority,
-			&job.TotalItems, &job.CompletedItems, &job.EntityType,
+			&job.TotalItems, &job.CompletedItems, &job.EntityType, &job.LookbackDays,
 			&job.ErrorMessage, &job.WorkerID,
 			&job.StartedAt, &job.CompletedAt,
 			&job.CreatedAt, &job.UpdatedAt,

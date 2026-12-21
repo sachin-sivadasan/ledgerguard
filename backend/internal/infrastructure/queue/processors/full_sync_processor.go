@@ -11,6 +11,12 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue"
 )
 
+// childPollInterval is how often a parent re-checks its children.
+//
+// A field rather than a constant so a test can drive the whole wave sequence.
+// With it hard-coded at 5s, every full_sync test timed out inside Wave 1 — which
+// is how TestFullSyncProcessor_PropagatesLookbackToChildren came to pass with the
+// Wave 2 and Wave 3 propagation deleted (it only ever saw Wave 1's two children).
 const childPollInterval = 5 * time.Second
 
 // FullSyncProcessor orchestrates a full sync by creating and monitoring child jobs
@@ -19,6 +25,8 @@ type FullSyncProcessor struct {
 	redisClient *redis.Client
 	lockManager *queue.LockManager
 	progress    *queue.ProgressTracker
+	// childPoll overrides childPollInterval; tests only.
+	childPoll time.Duration
 }
 
 func NewFullSyncProcessor(
@@ -36,6 +44,17 @@ func NewFullSyncProcessor(
 }
 
 func (p *FullSyncProcessor) Type() string { return entity.SyncJobTypeFullSync }
+
+// SetPollInterval overrides the child poll cadence. Tests only — production uses
+// childPollInterval.
+func (p *FullSyncProcessor) SetPollInterval(d time.Duration) { p.childPoll = d }
+
+func (p *FullSyncProcessor) pollInterval() time.Duration {
+	if p.childPoll > 0 {
+		return p.childPoll
+	}
+	return childPollInterval
+}
 
 func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobPayload) error {
 	ctx, lg := jobLogger(ctx, "FullSyncProcessor", payload)
@@ -78,10 +97,15 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			EntityType:       childJob.EntityType,
 			EnqueuedAt:       time.Now().UTC(),
 			RequestID:        payload.RequestID, // inherit parent sync's request id
-			// Inherit the window too. Without this a catch-up full_sync makes every
-			// child re-fetch the app's entire history: transaction_processor reads
-			// LookbackDays off the payload and treats 0 as "from the beginning"
-			// (F134).
+			// Inherit the window. TRANSACTION_SYNC is the only processor that reads
+			// it today — without this a catch-up full_sync re-fetches the app's
+			// entire Partner API history, because transaction_processor treats 0 as
+			// "from the beginning" (F134).
+			//
+			// The other children are given it for consistency, not because they use
+			// it, and snapshot_sync must keep IGNORING it — see the note at
+			// snapshot_processor.go, where honouring it would silently overwrite
+			// correct historical snapshots.
 			LookbackDays: payload.LookbackDays,
 		}
 
@@ -140,10 +164,15 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			EntityType:       childJob.EntityType,
 			EnqueuedAt:       time.Now().UTC(),
 			RequestID:        payload.RequestID, // inherit parent sync's request id
-			// Inherit the window too. Without this a catch-up full_sync makes every
-			// child re-fetch the app's entire history: transaction_processor reads
-			// LookbackDays off the payload and treats 0 as "from the beginning"
-			// (F134).
+			// Inherit the window. TRANSACTION_SYNC is the only processor that reads
+			// it today — without this a catch-up full_sync re-fetches the app's
+			// entire Partner API history, because transaction_processor treats 0 as
+			// "from the beginning" (F134).
+			//
+			// The other children are given it for consistency, not because they use
+			// it, and snapshot_sync must keep IGNORING it — see the note at
+			// snapshot_processor.go, where honouring it would silently overwrite
+			// correct historical snapshots.
 			LookbackDays: payload.LookbackDays,
 		}
 
@@ -232,7 +261,7 @@ func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(childPollInterval):
+		case <-time.After(p.pollInterval()):
 		}
 
 		if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {

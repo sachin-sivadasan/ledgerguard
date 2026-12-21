@@ -1607,10 +1607,22 @@ sides move together.
 | ID | Scenario | Test | ✓ |
 |---|---|---|---|
 | C-001 | The nightly catch-up enqueues exactly one `full_sync`, carrying the lookback window | `scheduler.TestDailyCatchupScheduler_EnqueuesOneOrchestratedFullSync` | ✓ mutation-verified (reverting to a flat job fails it) |
-| C-002 | Every `full_sync` child payload inherits `LookbackDays`, so a catch-up does not become a full-history re-fetch | `processors.TestFullSyncProcessor_PropagatesLookbackToChildren` | ✓ mutation-verified (red on `transaction_sync` and `review_sync` at 0) |
+| C-002 | **All six** `full_sync` child payloads inherit `LookbackDays`, so a catch-up does not become a full-history re-fetch | `processors.TestFullSyncProcessor_PropagatesLookbackToChildren` | ✓ mutation-verified per wave — the first version of this test timed out inside Wave 1 and silently asserted 2 of 6 |
+| C-003 | `full_sync` creates a `status_sync` child, creates `transaction_sync` first, and creates exactly the six expected types | `processors.TestFullSyncProcessor_CreatesTheChildTypesTheNightlyDependsOn` | ✓ mutation-verified — deleting `status_sync` from `wave2Types` reinstates F134 and previously left the whole suite green |
+| C-004 | `snapshot_sync` fetches from `SyncHistoryStart` regardless of `payload.LookbackDays` | `processors.TestSnapshotProcessor_IgnoresTheLookbackWindow` | ✓ mutation-verified (wiring the lookback in reports `from 2026-12-19, want 2010-01-01`) |
+| C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
-**Not covered.** Neither test runs a real worker pool, so the *ordering itself* is still
-asserted only by `full_sync_processor`'s own wave structure and its pre-existing tests — there
-is no test that a `status_sync` correction survives a subsequent `transaction_sync` under
-concurrency, which is the failure the reverted flat fix would have produced. That needs a
-harness with real workers.
+**Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still
+unasserted — C-003 pins that `transaction_sync` is created first and `full_sync_processor`'s
+waves do the rest, but nothing proves a `status_sync` correction survives a concurrent
+`transaction_sync`. Also untested: the duplicate-skip path (`EnqueueCatchupSync` returns
+`(nil, nil)` and both scheduler stubs always return a non-nil job, so the `job != nil` branch
+is dead in every test), a `pending` job suppressing an app indefinitely, and the throughput
+change — `FullSyncWorkers` defaults to 1 and the nightly is now strictly serialised across
+apps. F139–F141.
+
+**Correction.** C-002's row previously claimed "every child" while its own evidence line said
+"red on `transaction_sync` and `review_sync`" — two of six. The test timed out inside Wave 1
+on every run (`childPollInterval` 5s against a 2s context), so Wave 2 and Wave 3 propagation
+were unasserted and could be deleted with the suite green. The poll interval is now injectable
+and the test asserts all six.

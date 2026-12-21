@@ -3264,3 +3264,32 @@ so a real app with tracking disabled is **still** synced nightly and still email
 **Not done, and deliberately.** Stage B — the 33 client-side demo branches, the 14 mock
 files, the in-app banner, and F17/F18, which are what actually reach paying customers.
 **Stage A must not be released without it.** Nothing in this change ran against a database.
+
+
+## 2026-12-21 — Risk classification and sync orchestration (ADR-056 … ADR-059)
+
+Four ADRs in sequence, two of them correcting the one before. Recorded together because the
+sequence is the lesson.
+
+| ADR | What | Outcome |
+|---|---|---|
+| 056 | `TrackingEnabled` honoured on every sync entry point; migrations 45/48 retry-safe | Shipped (#126) |
+| 056 (withdrawn) | Make the ledger rebuild status-aware | **Reverted** — `AppSubscriptionSale` has no status field, so the rebuild can never know one |
+| 057 | Take `billingInterval` from Shopify instead of inferring it | Shipped (#127) — a single annual charge was reported at 12× its MRR |
+| 058 | One risk classifier; FROZEN is at least one cycle missed | Shipped (#128) |
+| 059 | The nightly catch-up runs one orchestrated `full_sync` | This change |
+
+**The through-line.** Three times a fix was aimed at a code path the real caller does not
+take. ADR-056's rebuild change was dead for every real app. ADR-059's first attempt
+(`status_sync` enqueued flat) raced, because the lock is per `(app_id, sync_type)` — the
+reason is in a comment one file from where I was editing, and I read it afterwards. And the
+test written for ADR-059 timed out inside Wave 1 on every run, silently asserting two of six
+children.
+
+Every one of those was found by review, not by tests, because a test written alongside a
+guard tends to construct the same impossible input the guard assumes.
+
+**What shipped as a result of looking rather than assuming:** F132 (the 12× MRR bug) came out
+of reading the Partner API schema to verify an unrelated claim. F138 (recovery dropping the
+lookback) came out of a reviewer asking what recovery rebuilds a payload from. F134's real fix
+came out of reading the wave comment that explains why the flat version cannot work.

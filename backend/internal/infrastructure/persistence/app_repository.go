@@ -23,8 +23,8 @@ func NewPostgresAppRepository(pool *pgxpool.Pool) *PostgresAppRepository {
 
 func (r *PostgresAppRepository) Create(ctx context.Context, app *entity.App) error {
 	query := `
-		INSERT INTO apps (id, partner_account_id, partner_app_id, name, tracking_enabled, revenue_share_tier, install_count, app_store_slug, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		INSERT INTO apps (id, partner_account_id, partner_app_id, name, tracking_enabled, revenue_share_tier, install_count, app_store_slug, is_demo, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`
 
 	_, err := r.pool.Exec(ctx, query,
@@ -36,6 +36,7 @@ func (r *PostgresAppRepository) Create(ctx context.Context, app *entity.App) err
 		string(app.RevenueShareTier),
 		app.InstallCount,
 		app.AppStoreSlug,
+		app.IsDemo,
 		app.CreatedAt,
 		app.UpdatedAt,
 	)
@@ -47,7 +48,7 @@ func (r *PostgresAppRepository) FindByID(ctx context.Context, id uuid.UUID) (*en
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
 		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
-		       COALESCE(app_store_slug, ''),
+		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
 		WHERE id = $1
@@ -64,6 +65,7 @@ func (r *PostgresAppRepository) FindByID(ctx context.Context, id uuid.UUID) (*en
 		&tierStr,
 		&app.InstallCount,
 		&app.AppStoreSlug,
+		&app.IsDemo,
 		&app.CreatedAt,
 		&app.UpdatedAt,
 	)
@@ -83,7 +85,7 @@ func (r *PostgresAppRepository) FindByPartnerAccountID(ctx context.Context, part
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
 		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
-		       COALESCE(app_store_slug, ''),
+		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
 		WHERE partner_account_id = $1
@@ -109,6 +111,7 @@ func (r *PostgresAppRepository) FindByPartnerAccountID(ctx context.Context, part
 			&tierStr,
 			&app.InstallCount,
 			&app.AppStoreSlug,
+			&app.IsDemo,
 			&app.CreatedAt,
 			&app.UpdatedAt,
 		)
@@ -126,7 +129,7 @@ func (r *PostgresAppRepository) FindByPartnerAppID(ctx context.Context, partnerA
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
 		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
-		       COALESCE(app_store_slug, ''),
+		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
 		WHERE partner_account_id = $1 AND partner_app_id = $2
@@ -143,6 +146,7 @@ func (r *PostgresAppRepository) FindByPartnerAppID(ctx context.Context, partnerA
 		&tierStr,
 		&app.InstallCount,
 		&app.AppStoreSlug,
+		&app.IsDemo,
 		&app.CreatedAt,
 		&app.UpdatedAt,
 	)
@@ -223,7 +227,7 @@ func (r *PostgresAppRepository) FindAllByPartnerAppID(ctx context.Context, partn
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
 		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
-		       COALESCE(app_store_slug, ''),
+		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
 		WHERE partner_app_id = $1
@@ -249,6 +253,7 @@ func (r *PostgresAppRepository) FindAllByPartnerAppID(ctx context.Context, partn
 			&tierStr,
 			&app.InstallCount,
 			&app.AppStoreSlug,
+			&app.IsDemo,
 			&app.CreatedAt,
 			&app.UpdatedAt,
 		)

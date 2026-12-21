@@ -536,3 +536,50 @@ func TestAppHandler_UpdateStoreSlug(t *testing.T) {
 func (m *mockAppRepo) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
 	return nil
 }
+
+// ListApps must tell the client which app is the demo app. The toggle is
+// client-side and unpersisted today, so after Stage A the demo app's EXISTENCE
+// is the only state there is — and the client cannot label, banner or
+// special-case an app it cannot identify. Stage B's banner reads this field, so
+// without it Stage B cannot begin, and in the meantime a demo app appears in the
+// switcher as an ordinary store with real-looking revenue.
+func TestAppHandler_ListApps_ExposesIsDemo(t *testing.T) {
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+
+	apps := []*entity.App{
+		{ID: uuid.New(), PartnerAccountID: partnerAccount.ID, PartnerAppID: "gid://partners/App/123", Name: "App One", TrackingEnabled: true, CreatedAt: time.Now()},
+		{ID: uuid.New(), PartnerAccountID: partnerAccount.ID, PartnerAppID: "gid://partners/App/lg-demo", Name: "[DEMO] Sample App", IsDemo: true, CreatedAt: time.Now()},
+	}
+
+	handler := NewAppHandler(nil, &mockPartnerRepoForApp{account: partnerAccount}, &mockAppRepo{apps: apps}, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps", nil)
+	user := &entity.User{ID: partnerAccount.UserID, Role: valueobject.RoleOwner}
+	req = req.WithContext(contextWithUser(req.Context(), user))
+
+	rec := httptest.NewRecorder()
+	handler.ListApps(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
+	}
+
+	var resp struct {
+		Apps []struct {
+			Name   string `json:"name"`
+			IsDemo bool   `json:"is_demo"`
+		} `json:"apps"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Apps) != 2 {
+		t.Fatalf("expected both apps listed (the demo app belongs in the switcher), got %d", len(resp.Apps))
+	}
+	if resp.Apps[0].IsDemo {
+		t.Errorf("real app %q reported is_demo=true", resp.Apps[0].Name)
+	}
+	if !resp.Apps[1].IsDemo {
+		t.Errorf("demo app %q reported is_demo=false; the client cannot label it", resp.Apps[1].Name)
+	}
+}

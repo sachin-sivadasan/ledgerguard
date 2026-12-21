@@ -125,3 +125,37 @@ func TestTransactionUpsertUpdatesTheDomain(t *testing.T) {
 		t.Error("a renamed shop would keep its old domain on existing transactions, splitting it into two subscription groups")
 	}
 }
+
+// Every SELECT in app_repository.go must read is_demo, and the INSERT must write
+// it. A demo app is an ordinary apps row distinguished only by this column, and
+// the decisions that depend on it (exclusion from aggregates, from the plan's app
+// limit, from onboarding's "has apps" test, from both schedulers) all read it off
+// an entity.App that some scan path produced. A scan path that forgets the column
+// yields IsDemo == false with no error, which is indistinguishable from a real
+// app — so the demo app is counted in a developer's MRR, mailed about, and synced.
+//
+// The scan paths are easy to miss because there are five of them, each with its
+// own hand-written column list and its own Scan argument order.
+func TestAppRepositoryReadsIsDemoOnEveryPath(t *testing.T) {
+	src := readSource(t, "app_repository.go")
+
+	selects := 0
+	for _, stmt := range strings.Split(src, "SELECT ")[1:] {
+		selects++
+		cols, _, _ := strings.Cut(stmt, "FROM apps")
+		if !strings.Contains(cols, "is_demo") {
+			t.Errorf("a SELECT in app_repository.go does not read is_demo: %q", strings.TrimSpace(cols))
+		}
+	}
+	if selects == 0 {
+		t.Fatal("found no SELECT statements in app_repository.go — the scan changed shape")
+	}
+
+	insert, _, found := strings.Cut(src, "VALUES")
+	if !found {
+		t.Fatal("found no INSERT in app_repository.go")
+	}
+	if _, after, _ := strings.Cut(insert, "INSERT INTO apps ("); !strings.Contains(after, "is_demo") {
+		t.Error("the apps INSERT does not write is_demo; a seeded app would be created as a real one")
+	}
+}

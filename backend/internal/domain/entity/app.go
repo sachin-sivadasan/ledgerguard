@@ -16,8 +16,15 @@ type App struct {
 	RevenueShareTier valueobject.RevenueShareTier // Shopify revenue share tier
 	InstallCount     int                          // Number of shops with app installed
 	AppStoreSlug     string                       // Shopify app store slug (e.g. "whatsapp-button-chat")
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// IsDemo marks a seeded sample app. Its subscriptions, transactions and
+	// snapshots are real rows produced by the production ledger rebuild from a
+	// fixture, so every read path treats it normally; the flag exists so the app
+	// can be EXCLUDED from a developer's real totals, plan limits, onboarding
+	// state, public API responses and scheduled work. NewApp never sets it —
+	// only DemoService does.
+	IsDemo    bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 func NewApp(partnerAccountID uuid.UUID, partnerAppID, name string) *App {

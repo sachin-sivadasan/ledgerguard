@@ -261,6 +261,7 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 			"revenue_share_tier": app.RevenueShareTier.String(),
 			"install_count":      app.InstallCount,
 			"app_store_slug":     app.AppStoreSlug,
+			"is_demo":            app.IsDemo,
 			"created_at":         app.CreatedAt,
 			"updated_at":         app.UpdatedAt,
 		}

@@ -42,10 +42,11 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE
 -- fails with "already exists". Migration 49 guards the same way, dropping and
 -- re-adding the SAME constraint name.
 --
--- Migrations 45 and 48 only appear to: each drops a DIFFERENTLY named legacy
--- constraint and adds a new one, so an interrupted retry of either still fails on
--- "already exists". 49's own comment cites them as precedent and is wrong about
--- it; this is the third copy of that claim and the first to check it.
+-- Migrations 45 and 48 did NOT guard this way when this file was written: each
+-- dropped a DIFFERENTLY named legacy constraint and added a new one, so an
+-- interrupted retry of either failed on "already exists". Both were corrected in
+-- ADR-056 and now drop the constraint they add. The earliest real precedent is
+-- migration 44, which has always dropped and re-added the same names.
 ALTER TABLE api_subscription_status DROP CONSTRAINT IF EXISTS api_subscription_status_app_id_fkey;
 ALTER TABLE api_subscription_status ADD CONSTRAINT api_subscription_status_app_id_fkey
     FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE;

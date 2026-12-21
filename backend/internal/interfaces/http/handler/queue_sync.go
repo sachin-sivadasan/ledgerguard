@@ -11,7 +11,9 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"go.uber.org/zap"
 )
 
 // QueueSyncHandler handles async queue-based sync endpoints
@@ -98,11 +100,27 @@ func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 
 	job, err := h.queueSyncService.EnqueueSync(r.Context(), appID, user.ID, partnerAccount.ID, jobType, priority)
 	if err != nil {
-		if errors.Is(err, service.ErrDuplicateJob) {
+		switch {
+		case errors.Is(err, service.ErrDuplicateJob):
 			writeJSONError(w, http.StatusConflict, err.Error())
-			return
+		case errors.Is(err, service.ErrDemoAppNotSyncable):
+			// A deliberate policy refusal, not a failure. Returned as 409 so the
+			// client can tell it apart from an outage, which is what the 500 below
+			// means. Both used to be 500 with the raw error string.
+			writeJSONError(w, http.StatusConflict, "this is a sample app and has nothing to sync; re-enable demo mode to refresh it")
+		case errors.Is(err, service.ErrTrackingDisabled):
+			writeJSONError(w, http.StatusConflict, "tracking is disabled for this app; re-enable tracking before syncing")
+		default:
+			// A real failure. writeJSONError does not log, so without this line a
+			// Redis or Postgres outage produced no server-side evidence at all —
+			// and the raw wrapped error (driver text, table names, uuids) went to
+			// the client instead.
+			logging.FromContext(r.Context()).Error("failed to enqueue sync job",
+				zap.String("app_id", appID.String()),
+				zap.String("job_type", jobType),
+				zap.Error(err))
+			writeJSONError(w, http.StatusInternalServerError, "failed to start sync")
 		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 

@@ -1533,3 +1533,27 @@ fail for its stated reason. No row here ran against a database.
 would not be caught here. The eleven-site enumeration is reconciled by hand in the commit, not
 by a test: a twelfth caller added later gets no guard. And Stage B is entirely untested
 because it is unwritten — F17 and F18 still reach paying customers.
+
+## §22 Tracking guards and migration retry-safety (ADR-056, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| R-004 | `SyncApp` refuses an app with tracking switched off | `service.TestSyncService_SyncAppHonoursTrackingEnabled` | ✓ mutation-verified |
+| R-005 | The queue route refuses one, with **409** — not the 500 the first version of this test accepted | `handler.TestQueueSyncHandler_EnqueueSync_HonoursTrackingEnabled` | ✓ mutation-verified |
+| R-006 | The nightly catch-up skips one | `scheduler.TestDailyCatchupScheduler_HonoursTrackingEnabled` | ✓ mutation-verified (enqueued it while red) |
+| R-007 | Every `ADD CONSTRAINT` in the migration set is preceded by a `DROP CONSTRAINT IF EXISTS` of the **same** name | `persistence.TestMigrationsThatAddConstraintsAreRetrySafe` | ✓ mutation-verified (deleting one DROP fails it) |
+
+**Withdrawn.** Three rows (R-001, R-002, R-003) covered a status-aware rebuild classifier that
+has been reverted. Two of them injected `Transaction.SubscriptionStatus`, which the Partner API
+cannot populate — `AppSubscriptionSale` has no status field — so they asserted a state
+production cannot reach. They are deleted rather than skipped, because a green test for an
+impossible input is worse than no test. See F130/F133 for where that coverage belongs: a test
+at `enrichSubscriptionStatus`/`status_processor` with a FROZEN event and a recent charge,
+which would currently be **red**.
+
+**Not covered, and known.** Nothing ran against a database, so R-007 checks SQL text rather
+than an interrupted migration — and it matches `ADD CONSTRAINT` only, so the ~50 unguarded
+`CREATE INDEX` statements across the set and every `.down.sql` file are outside it (F129).
+`PrepareProcessorContext` guards `IsDemo` but not `TrackingEnabled`, so a job already queued
+when tracking was switched off still runs. And nothing can set `TrackingEnabled` in either
+direction — there is no endpoint — so `false` is currently an unrecoverable state.

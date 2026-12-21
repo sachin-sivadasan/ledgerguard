@@ -201,3 +201,24 @@ func TestNotificationScheduler_SkipsDemoApps(t *testing.T) {
 		}
 	}
 }
+
+// And the nightly catch-up must skip it, which is the path that makes the flag
+// matter most: an app with tracking off was still being re-synced every night
+// at 3am, indefinitely (F121).
+func TestDailyCatchupScheduler_HonoursTrackingEnabled(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	tracked := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Tracked", TrackingEnabled: true}
+	paused := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Paused", TrackingEnabled: false}
+
+	enqueuer := &stubEnqueuer{}
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{tracked, paused}}, &stubPartnerRepo{account: account})
+
+	if got := s.RunOnce(context.Background(), 2); got == 0 {
+		t.Fatal("nothing was enqueued at all; the test would pass for the wrong reason")
+	}
+	for _, appID := range enqueuer.enqueued {
+		if appID == paused.ID {
+			t.Errorf("the nightly catch-up enqueued an app with tracking switched off (%v)", enqueuer.enqueued)
+		}
+	}
+}

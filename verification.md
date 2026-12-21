@@ -589,3 +589,40 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       honesty improvement reaches no user in Stage A. Must not be assumed fixed
 - [ ] **F121: `TrackingEnabled` is still unhonoured by `SyncApp`.** Only the `IsDemo` half was
       closed; a developer who switched tracking off can still force a sync
+
+## Tracking guards and migrations — ADR-056 (2026-12-21)
+
+- [x] All three `TrackingEnabled` guards red first; the catch-up one enqueued the paused app
+- [x] Sentinels return 409, not 500, and a real enqueue failure now leaves a log line —
+      `writeJSONError` does not log, so an outage previously produced no server-side evidence
+- [x] `refuseUnsyncableApp` fails **closed** on a nil app. An earlier draft returned nil, which
+      would have made the guard stop applying for any repository or cache answering `(nil, nil)`
+- [x] Migration guard mutation-verified; its first version **matched its own prose** and
+      reported a constraint named "has", so it strips SQL comments now
+- [x] Migration 45's `CREATE UNIQUE INDEX` given `IF NOT EXISTS` — the statement my own
+      "makes the whole file idempotent" comment was false about
+- [x] Migration 50's comment corrected: it said 45 and 48 "still fail", which this change made
+      untrue, and migration 44 is credited as the first real precedent
+- [x] `go test ./...` green, `gofmt` clean
+
+### Withdrawn, and why — the part worth reading
+
+- [x] **The rebuild-side risk change was reverted after four reviews and a schema check.** It
+      moved the rebuild to the authoritative engine on the strength of CLAUDE.md §13. The
+      rebuild reads `lastRecurring.SubscriptionStatus`, and `AppSubscriptionSale` carries **no
+      status field at all** in the Partner API — so that column is populated only by the demo
+      fixture and the change was dead code for every real app
+- [x] **The FROZEN gap it claimed to close is still open**, verified by running the entity:
+      `ApplyEventStatus("FROZEN")` → `status=FROZEN risk=SAFE`. The fix went into the writer
+      that never sees FROZEN and left the one that does
+- [x] **"MRR does not move" was wrong.** `CalculateActiveMRR` filters on `RiskState == SAFE`,
+      and that is what lands in `daily_metrics_snapshot`. I checked one code path (`IsActive()`
+      in the rebuild) and generalised from it
+- [x] **Two of its three tests injected an impossible input** — the same defect the commit's own
+      test plan boasted of finding in six fixtures, one file over
+- [ ] **F118 and F127 remain open**, with F130/F133 recording where the fix belongs:
+      `ApplyEventStatus`, as one classifier rather than two
+- [ ] **F131:** `ParseSubscriptionStatus` coerces `UNINSTALLED`/`PAUSED`/`DECLINED` to ACTIVE,
+      and CLAUDE.md §13's note that they "fall through to the days-past-due path" is wrong
+- [ ] **F132:** Shopify exposes `billingInterval` on `AppSubscriptionSale`; we do not request it
+      and guess instead, so a single-annual-charge store's MRR is reported 12× too high

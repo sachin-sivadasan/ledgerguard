@@ -230,6 +230,9 @@ func setupHandlerTest(t *testing.T) (
 		ID:               appID,
 		PartnerAccountID: partnerAccountID,
 		Name:             "Test App",
+		// entity.NewApp sets TrackingEnabled true; a struct literal defaults it to
+		// false, and every sync entry point now refuses an untracked app (F121).
+		TrackingEnabled: true,
 	}
 
 	appRepo.apps[appID] = app
@@ -338,6 +341,9 @@ func TestQueueSync_EnqueueSync_ForbiddenApp(t *testing.T) {
 		ID:               uuid.New(),
 		PartnerAccountID: uuid.New(), // Different partner
 		Name:             "Other App",
+		// entity.NewApp sets TrackingEnabled true; a struct literal defaults it to
+		// false, and every sync entry point now refuses an untracked app (F121).
+		TrackingEnabled: true,
 	}
 	appRepo.apps[otherApp.ID] = otherApp
 
@@ -562,7 +568,9 @@ func TestQueueSync_EnqueueSync_PersistsRequestID(t *testing.T) {
 	// the real caller, not a behaviour this test meant to pin.
 	appID := uuid.New()
 	appRepo := &mockAppRepoForQueueSync{apps: map[uuid.UUID]*entity.App{
-		appID: {ID: appID, Name: "Test App"},
+		// TrackingEnabled must be set: a struct literal defaults it to false and
+		// every sync entry point now refuses an untracked app (F121).
+		appID: {ID: appID, Name: "Test App", TrackingEnabled: true},
 	}}
 	svc := service.NewQueueSyncService(
 		syncJobRepo,
@@ -620,10 +628,34 @@ func TestQueueSyncHandler_EnqueueSync_RefusesADemoApp(t *testing.T) {
 		"/api/v1/sync/enqueue/"+app.ID.String(), user,
 		map[string]string{"appID": app.ID.String()})
 
-	if rr.Code < 400 {
-		t.Errorf("enqueueing a sync for a demo app returned %d; a queued job re-ages the demo and publishes its stores to the public Revenue API", rr.Code)
+	// 409, not just "any error". The first version of this asserted rr.Code < 400
+	// and so passed on the 500 the handler actually returned — a deliberate policy
+	// refusal reported identically to Postgres being down.
+	if rr.Code != http.StatusConflict {
+		t.Errorf("enqueueing a sync for a demo app returned %d, want 409; a queued job re-ages the demo and publishes its stores to the public Revenue API", rr.Code)
 	}
 	if n := len(syncJobRepo.jobs); n != 0 {
 		t.Errorf("%d sync jobs were created for a demo app", n)
+	}
+}
+
+// The queue path must honour TrackingEnabled too. Without it, switching tracking
+// off stops nothing: the nightly catch-up enqueues the app regardless, and so
+// does any "Sync now" that goes through the queue route (F121).
+func TestQueueSyncHandler_EnqueueSync_HonoursTrackingEnabled(t *testing.T) {
+	handler, syncJobRepo, appRepo, _, user, _, app := setupHandlerTest(t)
+
+	app.TrackingEnabled = false
+	appRepo.apps[app.ID] = app
+
+	rr := makeRequest(t, handler.EnqueueSync, http.MethodPost,
+		"/api/v1/sync/enqueue/"+app.ID.String(), user,
+		map[string]string{"appID": app.ID.String()})
+
+	if rr.Code != http.StatusConflict {
+		t.Errorf("enqueued a sync for an app with tracking switched off: %d, want 409", rr.Code)
+	}
+	if n := len(syncJobRepo.jobs); n != 0 {
+		t.Errorf("%d sync jobs were created for an untracked app", n)
 	}
 }

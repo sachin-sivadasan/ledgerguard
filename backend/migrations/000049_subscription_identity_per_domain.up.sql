@@ -38,7 +38,13 @@
 
 -- DROP IF EXISTS first: ALTER TABLE ... ADD CONSTRAINT has no IF NOT EXISTS form, so a
 -- migration interrupted after the index is built leaves version 49 dirty and the retry
--- fails with "already exists". Migrations 45 and 48 guard the same way.
+-- fails with "already exists".
+--
+-- An earlier version of this comment said "migrations 45 and 48 guard the same way".
+-- They did not: each dropped a differently NAMED legacy constraint and added a new one,
+-- so an interrupted retry of either still failed. Both have since been made idempotent
+-- by also dropping the constraint they add (F128). The claim had been copied into
+-- migration 50 before anyone checked it.
 ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_app_id_domain_key;
 ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_app_id_domain_key UNIQUE (app_id, myshopify_domain);
 

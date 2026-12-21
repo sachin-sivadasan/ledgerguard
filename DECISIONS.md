@@ -1505,3 +1505,69 @@ client-side demo branches and 14 mock files are Stage B, and F17/F18 are untouch
 reach paying customers. Between the stages a demo app appears in the switcher as an ordinary
 app, so Stage A ships the minimum server-sourced marker — `is_demo` in the apps response and
 a `[DEMO] ` name prefix — and nothing more.
+
+
+### ADR-056: `TrackingEnabled` is honoured everywhere; migrations 45 and 48 are retry-safe
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F121, F128 ·
+**Withdrew a third change — see below**
+
+Two guards with one root cause: a check written once, in the one place the author was
+looking.
+
+**`TrackingEnabled` stopped nothing outside `SyncAllApps`** (F121). The direct route, both
+queue entry points and the nightly catch-up all synced an app whose owner had switched
+tracking off, indefinitely. Now guarded at all four, each test red first. Two consequences
+worth recording: the sentinels return **409**, not 500, because a policy refusal must be
+distinguishable from Postgres being down, and `refuseUnsyncableApp` fails **closed** when the
+app lookup returns nothing — an earlier draft returned nil there, which would have made the
+guard stop applying for any future repository or cache that answers `(nil, nil)`. Also found
+while fixing it: `entity.NewApp` sets the flag true but an `&entity.App{}` literal defaults
+it false, so six fixtures the new guards reached had been constructing apps production never
+produces.
+
+**Migrations 45 and 48 were not retry-safe** (F128). Each dropped a *differently named*
+legacy constraint and added a new one, so a run interrupted after the `ADD` left the version
+dirty and the retry failed with "already exists". Migration 49's comment cited them as
+precedent for being safe. Both are now idempotent, a guard test requires every
+`ADD CONSTRAINT` to be preceded by a `DROP CONSTRAINT IF EXISTS` of the same name, and
+migration 44 is credited as the first real precedent. Editing numbered migrations is safe
+**only** because golang-migrate tracks version numbers rather than checksums and this
+database is empty; an environment already past 45 never receives the fix.
+
+#### Withdrawn: making the ledger rebuild status-aware
+
+This ADR originally also moved the rebuild from `entity.Subscription.ClassifyRisk` to
+`service.RiskEngine.ClassifyRisk`, on the grounds that CLAUDE.md §13 documents the engine's
+status short-circuits as authoritative. **That change was wrong and has been reverted.**
+Four reviews and a check against Shopify's own schema established why:
+
+- **The rebuild cannot know a subscription's status, by construction.** It reads
+  `lastRecurring.SubscriptionStatus`, and `AppSubscriptionSale` carries **no status field of
+  any kind** in the Partner API (verified against the 2026-04 schema). That column is
+  populated only by the demo fixture. So a status-aware classifier there is permanently dead
+  for real apps, not merely dead today (F133).
+- **The gap it claimed to close is elsewhere and still open.** Real status arrives via
+  `ApplyEventStatus`, which runs *after* the rebuild and is the last writer of `risk_state` in
+  a sync. It resolves only the terminal case and delegates FROZEN and PENDING to the
+  timing-only classifier. Verified by running the entity: `ApplyEventStatus("FROZEN")` →
+  `risk=SAFE`. The fix went into the writer that never sees FROZEN and left the one that
+  does (F130).
+- **Its stated blast radius was wrong in the other direction too.** "MRR does not move,
+  because `IsActive()` reads `Status`" is true of the rebuild's in-flight total and false of
+  the metric the product shows: `CalculateActiveMRR` sums subscriptions where
+  `RiskState == SAFE`, and that is what lands in `daily_metrics_snapshot`.
+- **For the one caller that does supply status — the demo fixture — it made things worse.**
+  `BackfillHistoricalSnapshots` replays the rebuild per historical day, so terminal churn was
+  applied retroactively across a series CLAUDE.md §9 says is never deleted.
+
+What survives is the rename: `entity.Subscription.ClassifyRisk` → **`ClassifyRiskFromTiming`**,
+so a call site says which of the two classifications it is getting, and the rebuild's comment
+now records *why* timing-only is correct there rather than leaving it to be "fixed" again.
+F118 and F127 stay **open**, with F130 and F133 recording where the fix actually belongs.
+
+The lesson is the one this project keeps relearning, and this time it was self-inflicted in a
+commit whose own test plan boasted of catching it: **a guard is worth nothing until you have
+checked that the real caller takes the path it sits on.** Four of the five instances this
+month were found by review, not by tests, because a test written alongside the guard tends to
+construct the same impossible input the guard assumes.

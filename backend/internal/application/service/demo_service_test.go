@@ -434,3 +434,35 @@ func TestSyncService_SyncAppRefusesADemoApp(t *testing.T) {
 		t.Fatal("SyncApp accepted a demo app; a Sync now would re-age the demo and publish its stores to the public Revenue API")
 	}
 }
+
+// TrackingEnabled must stop a sync on every entry point, not just one.
+//
+// A developer who switches tracking off for an app is asking LedgerGuard to stop
+// talking to Shopify about it. Only SyncAllApps honoured that: SyncApp did not,
+// so POST /api/v1/sync/{appID} synced it anyway; and neither did the queue path
+// or either scheduler, so it was re-synced nightly regardless. The flag was
+// effectively decorative outside one loop (F121).
+//
+// This is the same shape as the demo-app hole: a guard written once, in the one
+// place the author happened to be looking at.
+func TestSyncService_SyncAppHonoursTrackingEnabled(t *testing.T) {
+	untracked := &entity.App{
+		ID:               uuid.New(),
+		PartnerAccountID: uuid.New(),
+		Name:             "Paused App",
+		TrackingEnabled:  false,
+	}
+
+	svc := NewSyncService(
+		&mockTransactionFetcher{},
+		&mockTransactionRepo{},
+		&mockAppRepoForSync{app: untracked},
+		&mockPartnerRepoForSync{account: &entity.PartnerAccount{ID: untracked.PartnerAccountID}},
+		&mockDecryptorForSync{},
+		nil,
+	)
+
+	if _, err := svc.SyncApp(context.Background(), untracked.ID); err == nil {
+		t.Error("SyncApp synced an app whose owner switched tracking off")
+	}
+}

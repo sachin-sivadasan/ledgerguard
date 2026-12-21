@@ -154,6 +154,13 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 				continue
 			}
 
+			// Honour TrackingEnabled here too. This loop is what makes the flag
+			// matter: without this check an app whose owner switched tracking off
+			// was still re-synced every night, indefinitely (F121).
+			if !app.TrackingEnabled {
+				continue
+			}
+
 			// Enqueue transaction_sync with lookback
 			if job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeTransactionSync, lookbackDays); err != nil {
 				logging.FromContext(ctx).Warn("failed to enqueue transaction_sync for app", zap.String("app_id", app.ID.String()), zap.Error(err))

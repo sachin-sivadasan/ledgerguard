@@ -145,10 +145,17 @@ func (s *SyncService) TriggerSync(ctx context.Context, appID, userID, partnerAcc
 		// demo refusal below is a NEW error class on this path that would otherwise
 		// produce no log line, no metric and no caller feedback.
 		if _, err := s.SyncApp(bgCtx, appID); err != nil {
-			if errors.Is(err, ErrDemoAppNotSyncable) {
+			switch {
+			case errors.Is(err, ErrDemoAppNotSyncable):
 				logging.FromContext(bgCtx).Info("skipped background sync for a demo app",
 					zap.String("app_id", appID.String()))
-			} else {
+			case errors.Is(err, ErrTrackingDisabled):
+				// Also expected, also not a failure. Without this case a developer
+				// deliberately switching tracking off produced an Error line, in a
+				// project where Error is the level a human goes looking at.
+				logging.FromContext(bgCtx).Info("skipped background sync; tracking disabled",
+					zap.String("app_id", appID.String()))
+			default:
 				logging.FromContext(bgCtx).Error("background sync failed",
 					zap.String("app_id", appID.String()), zap.Error(err))
 			}
@@ -187,6 +194,13 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 	// table the PUBLIC Revenue API serves from.
 	if app.IsDemo {
 		return nil, fmt.Errorf("%w: app %s has no Shopify app behind it (enable demo mode again to re-seed it)", ErrDemoAppNotSyncable, appID)
+	}
+
+	// Tracking off means the developer asked LedgerGuard to stop talking to
+	// Shopify about this app. Only SyncAllApps honoured that, so this entry point
+	// synced it anyway (F121).
+	if !app.TrackingEnabled {
+		return nil, fmt.Errorf("%w: app %s has tracking disabled", ErrTrackingDisabled, appID)
 	}
 
 	// Get partner account for the app

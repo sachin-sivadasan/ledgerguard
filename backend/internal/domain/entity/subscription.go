@@ -82,17 +82,22 @@ func (s *Subscription) UpdateFromRecurringCharge(chargeDate time.Time, amountCen
 	s.UpdatedAt = time.Now().UTC()
 }
 
-// ClassifyRisk determines the risk state based on payment history.
+// ClassifyRiskFromTiming sets the risk state from charge TIMING ALONE — days
+// past due, and nothing else. It does not look at Status.
 //
-// This is the implementation the LEDGER REBUILD calls, and therefore the one
-// whose answer is persisted and read by every surface. It is NOT the one
-// CLAUDE.md §13 documents: that mirrors service/risk_engine.go, which
-// short-circuits on terminal, frozen and pending status before any timing math,
-// where this method has no status short-circuit at all. So a CANCELLED
-// subscription with a recent charge is CHURNED by the engine and stored SAFE by
-// this method. The divergence is finding F118 and is not yet resolved; an
-// earlier version of this comment claimed this method was the authoritative one.
-func (s *Subscription) ClassifyRisk(now time.Time) {
+// It is therefore only correct for a caller that has already resolved status
+// itself. ApplyEventStatus is such a caller: it maps a terminal event to CHURNED
+// before delegating here for everything else. The ledger rebuild was not, and
+// called this method with no preamble, so a CANCELLED or FROZEN subscription was
+// stored SAFE on the strength of a recent charge — the defect behind F118/F127.
+// The rebuild now calls service.RiskEngine.ClassifyRisk, which CLAUDE.md §13
+// documents and which short-circuits on terminal, frozen and pending status
+// first.
+//
+// Renamed from ClassifyRisk so that reading the call site tells you which of the
+// two classifications you are getting. An earlier comment here claimed this was
+// "the authoritative risk classification per CLAUDE.md", which was never true.
+func (s *Subscription) ClassifyRiskFromTiming(now time.Time) {
 	// Active status with recent charge is always safe
 	if s.Status == "ACTIVE" && s.ExpectedNextChargeDate != nil {
 		if now.Before(*s.ExpectedNextChargeDate) || now.Equal(*s.ExpectedNextChargeDate) {
@@ -163,7 +168,7 @@ func (s *Subscription) ApplyEventStatus(newStatus string, eventAt, now time.Time
 		s.RiskState = valueobject.RiskStateChurned
 	} else {
 		// Re-derive risk from status + charge recency (fixes stale ACTIVE/CHURNED).
-		s.ClassifyRisk(now)
+		s.ClassifyRiskFromTiming(now)
 	}
 	if s.RiskState != oldRisk {
 		changed = true

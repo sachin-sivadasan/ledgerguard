@@ -68,27 +68,45 @@ func NewQueueSyncService(
 // republish its stores into the read model the public Revenue API serves from.
 var ErrDemoAppNotSyncable = errors.New("demo apps cannot be synced")
 
-// refuseDemoApp reports whether this app is a seeded demo app.
+// ErrTrackingDisabled is returned when a sync is requested for an app whose
+// owner switched tracking off. That flag used to be honoured in exactly one
+// loop, so switching it off stopped nothing: the direct route, the queue and the
+// nightly catch-up all synced the app regardless (F121).
+var ErrTrackingDisabled = errors.New("app has tracking disabled")
+
+// refuseUnsyncableApp rejects an app that must not be synced: a seeded demo app,
+// or one whose owner switched tracking off.
 //
 // This lives at the ENQUEUE boundary because the queue is a separate pipeline
 // from SyncService: nothing in it calls SyncService.SyncApp, so the IsDemo guard
 // there does not reach it. A lookup failure is reported, not swallowed —
 // answering "not a demo app" because the database was unreachable is how the
 // guard silently stops applying.
-func (s *QueueSyncService) refuseDemoApp(ctx context.Context, appID uuid.UUID) error {
+func (s *QueueSyncService) refuseUnsyncableApp(ctx context.Context, appID uuid.UUID) error {
 	app, err := s.appRepo.FindByID(ctx, appID)
 	if err != nil {
-		return fmt.Errorf("failed to check whether app %s is a demo app: %w", appID, err)
+		return fmt.Errorf("failed to check whether app %s can be synced: %w", appID, err)
 	}
-	if app != nil && app.IsDemo {
+	if app == nil {
+		// Fail CLOSED. PostgresAppRepository returns (nil, ErrAppNotFound) for no
+		// rows, so this is unreachable with that implementation — which is exactly
+		// why it must not `return nil`: the guard would then stop applying for any
+		// future repository, cache or decorator that answers (nil, nil), silently
+		// and with no log line, three lines below a comment promising otherwise.
+		return fmt.Errorf("app %s not found while checking whether it can be synced", appID)
+	}
+	if app.IsDemo {
 		return ErrDemoAppNotSyncable
+	}
+	if !app.TrackingEnabled {
+		return ErrTrackingDisabled
 	}
 	return nil
 }
 
 // EnqueueSync creates a sync job and enqueues it. Returns 409 on duplicate.
 func (s *QueueSyncService) EnqueueSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, priority int) (*entity.SyncJob, error) {
-	if err := s.refuseDemoApp(ctx, appID); err != nil {
+	if err := s.refuseUnsyncableApp(ctx, appID); err != nil {
 		return nil, err
 	}
 
@@ -139,7 +157,7 @@ func (s *QueueSyncService) EnqueueSync(ctx context.Context, appID, userID, partn
 // EnqueueCatchupSync enqueues a sync job with a lookback window.
 // Silently skips if a duplicate job is already running.
 func (s *QueueSyncService) EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error) {
-	if err := s.refuseDemoApp(ctx, appID); err != nil {
+	if err := s.refuseUnsyncableApp(ctx, appID); err != nil {
 		return nil, err
 	}
 

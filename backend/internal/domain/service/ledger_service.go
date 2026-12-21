@@ -304,8 +304,24 @@ func (s *LedgerService) buildSubscriptionFromTransactions(appID uuid.UUID, domai
 		sub.ExpectedNextChargeDate = lastRecurring.SubscriptionPeriodEnd
 	}
 
-	// Classify risk based on current date and status
-	sub.ClassifyRisk(now)
+	// Timing only, deliberately: the rebuild has no status to classify on.
+	//
+	// sub.Status here comes from lastRecurring.SubscriptionStatus, and the Partner
+	// API's AppSubscriptionSale carries NO status field of any kind — verified
+	// against the 2026-04 schema — so that column is only ever populated by the
+	// demo fixture. For every real app this is "" and becomes "ACTIVE" above.
+	//
+	// A status-aware classifier here is therefore permanently dead code, not
+	// merely dead today (F133). ADR-056 briefly put RiskEngine.ClassifyRisk here
+	// on the strength of CLAUDE.md §13 and was withdrawn: it changed nothing for
+	// real apps, while for the demo fixture it applied terminal churn
+	// retroactively across the whole BackfillHistoricalSnapshots series and
+	// contradicted the cancel-trap defence on identical inputs.
+	//
+	// The status short-circuits belong in ApplyEventStatus, which is where the
+	// event-derived status actually arrives and which is the LAST writer of
+	// risk_state in a sync (F130).
+	sub.ClassifyRiskFromTiming(now)
 
 	return sub
 }

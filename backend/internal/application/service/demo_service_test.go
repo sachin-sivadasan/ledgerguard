@@ -257,22 +257,26 @@ func TestDemoService_NeverTouchesARealApp(t *testing.T) {
 		}
 	}
 
-	var survived bool
+	// One variable per claim. These were a single reused `survived` flag, which
+	// the subscription loop set to true — so the snapshot assertion below could
+	// never fire, and an unscoped snapshot write that wiped every app's rows
+	// passed. Exactly the dead-assertion shape this file has now hit three times.
+	var subSurvived, snapSurvived bool
 	for _, sub := range h.subRepo.replaced {
 		if sub.AppID == real.ID && sub.MyshopifyDomain == realSub.MyshopifyDomain {
-			survived = true
+			subSurvived = true
 		}
 	}
-	if !survived {
+	if !subSurvived {
 		t.Errorf("the real app's subscriptions were destroyed by the demo toggle (remaining: %d)", len(h.subRepo.replaced))
 	}
 	for _, snap := range h.snapshotRepo.snapshots {
 		if snap.AppID == real.ID {
-			survived = true
+			snapSurvived = true
 		}
 	}
-	if !survived {
-		t.Error("the real app's snapshots were destroyed by the demo toggle")
+	if !snapSurvived {
+		t.Errorf("the real app's snapshots were destroyed by the demo toggle (remaining: %d)", len(h.snapshotRepo.snapshots))
 	}
 }
 
@@ -369,6 +373,17 @@ func TestDemoService_DemoAppGIDIsPerAccount(t *testing.T) {
 	}
 	if len(found) != 1 {
 		t.Errorf("a cross-account GID lookup returned %d apps, want 1", len(found))
+	}
+
+	// And disabling for one account must leave the other's demo app standing. The
+	// scoping lives in FindByPartnerAccountID, so a Disable that iterated every
+	// app would be caught here and nowhere else.
+	if err := h.svc.Disable(ctx, h.accountID); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	stillThere, err := h.appRepo.FindByID(ctx, theirs.ID)
+	if err != nil || stillThere == nil {
+		t.Errorf("disabling one account's demo mode deleted another account's demo app: %v", err)
 	}
 }
 

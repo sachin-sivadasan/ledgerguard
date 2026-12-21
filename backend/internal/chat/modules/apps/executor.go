@@ -26,7 +26,7 @@ func (e *executor) execute(ctx context.Context, call chat.ToolCall) chat.ToolRes
 func (e *executor) listApps(ctx context.Context, call chat.ToolCall) chat.ToolResult {
 	query := `query {
 		apps {
-			id name partnerAppId trackingEnabled installCount
+			id name partnerAppId trackingEnabled installCount isDemo
 		}
 	}`
 
@@ -49,7 +49,7 @@ func (e *executor) getAppDetail(ctx context.Context, call chat.ToolCall) chat.To
 
 	query := `query($id: ID!) {
 		app(id: $id) {
-			id name partnerAppId trackingEnabled installCount
+			id name partnerAppId trackingEnabled installCount isDemo
 		}
 	}`
 

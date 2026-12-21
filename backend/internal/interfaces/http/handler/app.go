@@ -246,9 +246,9 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 
 	// Get apps — INCLUDING any demo app. This is the app switcher, so the demo app
 	// has to appear here or the developer cannot select it at all. It is marked by
-	// is_demo in the response below, which is what the client keys its labelling
-	// off; every other enumeration of a developer's apps excludes it
-	// (entity.ExcludeDemoApps).
+	// is_demo in the response below, which is what Stage B's banner will key its
+	// labelling off — no client reads it yet. Every other enumeration of a
+	// developer's apps excludes it (entity.ExcludeDemoApps).
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to fetch apps", zap.String("partner_account_id", partnerAccount.ID.String()), zap.Error(err))

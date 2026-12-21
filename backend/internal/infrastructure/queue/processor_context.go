@@ -37,6 +37,16 @@ func PrepareProcessorContext(
 		return nil, fmt.Errorf("failed to find app %s: %w", payload.AppID, err)
 	}
 
+	// A seeded demo app has no Shopify app behind it. Refused here as well as at
+	// the enqueue boundary, because a job already sitting in Redis when demo mode
+	// was enabled would otherwise still run: it would rebuild the demo's ledger
+	// against a stale seeding instant and republish its stores into the read model
+	// the public Revenue API serves from. This preamble is shared by the
+	// transaction, event and status processors, so one check covers all three.
+	if app.IsDemo {
+		return nil, fmt.Errorf("app %s is a demo app and cannot be synced", payload.AppID)
+	}
+
 	// Look up the partner account
 	partnerAccount, err := partnerRepo.FindByID(ctx, payload.PartnerAccountID)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 )
 
@@ -47,10 +48,13 @@ type demoStore struct {
 //
 //   - The one CANCELLED store's last charge is far enough back that the
 //     days-past-due path ALSO says CHURNED. The two ClassifyRisk implementations
-//     in this codebase disagree exactly when a terminal status carries a recent
-//     charge — risk_engine.go short-circuits to CHURNED, entity/subscription.go
-//     has no status short-circuit and stores SAFE — and the rebuild calls the
-//     entity one. Keeping the fixture out of that disagreement means the demo
+//     disagree on EVERY status short-circuit: risk_engine.go maps terminal to
+//     CHURNED, frozen to ONE_CYCLE_MISSED and pending to SAFE before doing any
+//     timing math, while entity/subscription.go has no status short-circuit at
+//     all — and the rebuild calls the entity one. This fixture uses only ACTIVE
+//     and CANCELLED, so keeping the cancelled store far past due is enough for
+//     the two to agree HERE; adding a FROZEN store to demonstrate a payment
+//     failure would reopen the question. Keeping the fixture out of that disagreement means the demo
 //     stays honest whichever implementation runs, and that fixing the divergence
 //     later does not silently change what the demo shows.
 //   - Usage and refund rows only ever attach to a store that also has a recurring
@@ -86,13 +90,18 @@ var demoStores = []demoStore{
 //
 // Pure and deterministic: no I/O, no clock, no uuid.New, no rand. Every date is
 // an offset from seededAt, so re-seeding on each enable always yields a demo
-// dated to the moment the developer switched it on. Ids are UUIDv5 over the
-// transaction's own GID, so the same seeding produces the same rows.
+// dated to the moment the developer switched it on. Ids are UUIDv5 over the app
+// id AND the transaction's GID — see the note on the ID field below for why the
+// app id is load-bearing rather than decorative.
 //
-// Fees are zero and net equals gross. That is not a shortcut: a demo app is
-// created with the default 0% revenue-share tier (entity.NewApp →
-// RevenueShareTierSmallDev0), so zero deductions is the arithmetic that tier
-// actually produces. A demo app on a 15%/20% tier would need these filled in.
+// Fees and earnings dates come from the PRODUCTION calculators, not from numbers
+// chosen to look plausible. A demo app is created on the default 0%
+// revenue-share tier (entity.NewApp → RevenueShareTierSmallDev0), so its revenue
+// share is zero — but CalculateProcessingFeeCents applies 2.9% at every tier, so
+// net is gross minus that, never gross. An earlier version of this comment
+// claimed zero fees were "the arithmetic that tier actually produces", which was
+// false and would have left the demo's Fee Guard reporting a 2.9% discrepancy on
+// every row against the engine that computes it.
 func DemoFixture(seededAt time.Time, appID uuid.UUID) []*entity.Transaction {
 	var txs []*entity.Transaction
 
@@ -142,13 +151,24 @@ func demoTransaction(
 ) *entity.Transaction {
 	gid := fmt.Sprintf("gid://partners/AppCharge/lg-demo-%s-%s", store.handle, suffix)
 
-	// Earnings become available 45 days after the charge in Shopify's payout
-	// cycle, so a recent charge is correctly PENDING in the demo's earnings view.
-	availableAt := at.AddDate(0, 0, 45)
+	// Delegated, not re-derived. EarningsCalculator holds the real rule — 7 days
+	// for everything except a refund, which is available immediately — and an
+	// earlier version of this function hardcoded 45 days for all four charge
+	// types, citing a Shopify payout cycle that does not match it. Any rebuild
+	// that re-runs ProcessTransactions over the demo rows would have silently
+	// rewritten every available_date and flipped PENDING rows to AVAILABLE.
+	earningsCalc := domainservice.NewEarningsCalculator()
+	availableAt := earningsCalc.CalculateAvailableDate(chargeType, at)
 	earnings := entity.EarningsStatusAvailable
 	if availableAt.After(seededAt) {
 		earnings = entity.EarningsStatusPending
 	}
+
+	// The 0% tier zeroes the revenue share; the 2.9% processing fee applies
+	// regardless. No tax on fees — the demo has no tax jurisdiction configured,
+	// which is the same state a newly connected real app is in.
+	shopifyFee := valueobject.RevenueShareTierSmallDev0.CalculateRevenueShareCents(amountCents)
+	processingFee := valueobject.CalculateProcessingFeeCents(amountCents)
 
 	return &entity.Transaction{
 		// Scoped to the app. transactions.id is a UUID PRIMARY KEY and the upsert's
@@ -158,28 +178,31 @@ func demoTransaction(
 		// ids and only the first account could ever enable demo mode. The GID itself
 		// is shared across accounts and that is fine: migration 000048 dropped the
 		// global unique on shopify_gid in favour of (app_id, shopify_gid).
-		ID:              uuid.NewSHA1(uuid.NameSpaceDNS, []byte("lg-demo-tx-"+appID.String()+"-"+gid)),
-		AppID:           appID,
-		ShopifyGID:      gid,
-		MyshopifyDomain: domain,
-		ShopName:        store.shopName,
-		ShopifyShopGID:  shopGID,
-		ShopPlan:        "Shopify",
-		ChargeType:      chargeType,
-		// 0% revenue share and no processing fee — see DemoFixture's note.
-		GrossAmountCents: amountCents,
-		NetAmountCents:   amountCents,
-		Currency:         "USD",
-		TransactionDate:  at,
-		CreatedAt:        seededAt,
+		ID:                 uuid.NewSHA1(uuid.NameSpaceDNS, []byte("lg-demo-tx-"+appID.String()+"-"+gid)),
+		AppID:              appID,
+		ShopifyGID:         gid,
+		MyshopifyDomain:    domain,
+		ShopName:           store.shopName,
+		ShopifyShopGID:     shopGID,
+		ShopPlan:           "Shopify",
+		ChargeType:         chargeType,
+		GrossAmountCents:   amountCents,
+		ShopifyFeeCents:    shopifyFee,
+		ProcessingFeeCents: processingFee,
+		TaxOnFeesCents:     0,
+		NetAmountCents:     amountCents - shopifyFee - processingFee,
+		Currency:           "USD",
+		TransactionDate:    at,
+		CreatedAt:          seededAt,
 		// SubscriptionGID is the AppSubscription GID; Shopify re-mints it on every
 		// plan change, so it is NOT the subscription's identity — the domain is
 		// (ADR-054). One per store here, since no seeded store changes plan.
 		SubscriptionGID:    "gid://shopify/AppSubscription/lg-demo-" + store.handle,
 		SubscriptionStatus: store.status,
-		// Set explicitly: detectBillingInterval needs two or more transactions and
-		// otherwise defaults to MONTHLY, so a one-charge annual store would be
-		// silently monthly. The row's own value takes precedence over detection.
+		// Set explicitly rather than left to detectBillingInterval. Today's annual
+		// store has two charges, so detection would get it right anyway (avgDays >
+		// 180); this is defence against a future one-charge store, which detection
+		// silently calls MONTHLY. The row's own value takes precedence.
 		BillingInterval: string(store.interval),
 		CreatedDate:     at,
 		AvailableDate:   availableAt,

@@ -548,7 +548,8 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       guards mutation-verified** by reverting them — 4 jobs instead of 2, and a summary sent for
       `[DEMO] Sample App`
 - [x] Task 5: the enumeration re-run against the tree and reconciled to the plan's table (11
-      sites; `metrics.go` moved 390→417 after Task 3). All four bug-class tests red first, each
+      sites; `metrics.go`'s site moved after Task 3's deletions, so the plan's line number was stale —
+      reconciled by re-running the grep rather than by trusting it). All four bug-class tests red first, each
       for its predicted reason
 - [x] `go test ./...` green and `gofmt -l` clean before every one of the six commits
 - [x] Three findings filed from the work: F118 (divergent `ClassifyRisk`), F119 (the missing

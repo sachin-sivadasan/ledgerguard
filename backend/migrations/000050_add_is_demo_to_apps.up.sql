@@ -1,8 +1,10 @@
 -- A demo app is an ordinary apps row.
 --
--- Demo mode previously meant four code paths that INVENTED numbers at read time:
--- two on the server (writeMockPeriodMetrics, and GetAggregateMetrics' zero-count
--- branch — F14, F15) and two in the Flutter client (F17, F18). Invented numbers
+-- Demo mode previously meant five code paths that INVENTED numbers at read time:
+-- three on the server (writeMockPeriodMetrics, GetAggregateMetrics' zero-count
+-- branch, and /metrics/latest's nine hardcoded constants — F14, F15, and a
+-- code-verified row no derivation covered) and two in the Flutter client
+-- (F17, F18). Invented numbers
 -- cannot be reconciled, cannot be drilled into, and — since none of the four was
 -- gated on anything — were served to paying customers as fact.
 --
@@ -37,7 +39,13 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE
 --
 -- DROP IF EXISTS first: ADD CONSTRAINT has no IF NOT EXISTS form, so a migration
 -- interrupted after the constraint is built leaves version 50 dirty and the retry
--- fails with "already exists". Migrations 45, 48 and 49 guard the same way.
+-- fails with "already exists". Migration 49 guards the same way, dropping and
+-- re-adding the SAME constraint name.
+--
+-- Migrations 45 and 48 only appear to: each drops a DIFFERENTLY named legacy
+-- constraint and adds a new one, so an interrupted retry of either still fails on
+-- "already exists". 49's own comment cites them as precedent and is wrong about
+-- it; this is the third copy of that claim and the first to check it.
 ALTER TABLE api_subscription_status DROP CONSTRAINT IF EXISTS api_subscription_status_app_id_fkey;
 ALTER TABLE api_subscription_status ADD CONSTRAINT api_subscription_status_app_id_fkey
     FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE;

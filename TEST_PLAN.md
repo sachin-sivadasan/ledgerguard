@@ -1514,6 +1514,20 @@ fail for its stated reason. No row here ran against a database.
 | D-026 | `POST onboarding-complete` is rejected when only a demo app is present | `handler.TestOnboardingComplete_DemoAppDoesNotSatisfyThePrecondition` | ✓ mutation-verified (200 while red) |
 | D-027 | Both demo-toggle endpoints require authentication; a missing partner account is not a 500 | `handler.TestDemoHandler_RequiresAuthentication`, `TestDemoHandler_NoPartnerAccountIsNotAServerError` | ✓ |
 
+### Added after the four-aspect PR review (2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| D-028 | A sync **enqueued** for a demo app is refused, asserted through the HTTP handler the real caller uses — the direct-route guard does not reach the queue pipeline at all | `handler.TestQueueSyncHandler_EnqueueSync_RefusesADemoApp` | ✓ mutation-verified (202 and a job created while red) |
+| D-029 | Aggregate metrics mark an app whose metrics could not be fetched, rather than folding it in as zero, and `app_count` agrees with the totals | `handler.TestGetAggregateMetrics_AFetchFailureIsNotReportedAsZero` | ✓ mutation-verified |
+| D-030 | Aggregate metrics 503 with no aggregator, like their two siblings | `handler.TestGetAggregateMetrics_NoAggregatorIsAnError` | ✓ |
+| D-031 | The fixture's fees and earnings dates match the production calculators | `service.TestDemoFixture_FeesAndEarningsMatchTheProductionCalculators` | ✓ mutation-verified (processing fee 0 vs 142, available_date 45d vs 7d while red) |
+| D-032 | The `Apps` **resolver** labels the demo app — not merely that the generated struct has the field | `graphql.TestApps_LabelsTheDemoApp` | ✓ mutation-verified (dropping `IsDemo: a.IsDemo` fails it; the previous test did not) |
+| D-033 | The chat modules' hardcoded GraphQL queries select `isDemo` | `graphql.TestChatModuleQueriesSelectIsDemo` | ✓ — the field existed for a day while no query asked for it |
+| D-034 | `app_repository.go`'s column lists and `Scan` argument order agree position by position | `persistence.TestAppRepositoryScanOrderMatchesTheColumnList` | ✓ mutation-verified (swapping two `bool` columns compiles, passes every other test, and is caught only here) |
+| D-035 | Disabling one account's demo mode leaves another account's demo app standing | `service.TestDemoService_DemoAppGIDIsPerAccount` | ✓ |
+| D-036 | A real app's snapshots survive the demo toggle — previously asserted by a dead flag | `service.TestDemoService_NeverTouchesARealApp` | ✓ mutation-verified (an unscoped snapshot write now fails it; it did not before) |
+
 **Not covered, and known.** Migration 000050 is unexecuted. Nothing exercises the real
 `ON DELETE CASCADE` — D-016 emulates it in the mock, so a missing cascade in the schema
 would not be caught here. The eleven-site enumeration is reconciled by hand in the commit, not

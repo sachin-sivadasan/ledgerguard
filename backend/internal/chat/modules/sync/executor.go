@@ -85,7 +85,7 @@ func (e *executor) getSyncStatus(ctx context.Context, call chat.ToolCall) chat.T
 	// Get app details which include tracking status
 	query := `query($id: ID!) {
 		app(id: $id) {
-			id name trackingEnabled installCount
+			id name trackingEnabled installCount isDemo
 		}
 	}`
 

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -184,5 +185,102 @@ func TestGetMetricsByPeriod_NoAggregatorIsAnError(t *testing.T) {
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("expected 503 when no aggregator is configured, got %d (body %s)", rec.Code, rec.Body.String())
+	}
+}
+
+// failingAggregator fails for one app and succeeds for the rest — the real shape
+// of a transient snapshot-query failure across a multi-app account.
+type failingAggregator struct {
+	failFor uuid.UUID
+	mrr     int64
+}
+
+func (a *failingAggregator) GetPeriodMetrics(ctx context.Context, appID uuid.UUID, dr valueobject.DateRange) (*entity.PeriodMetrics, error) {
+	if appID == a.failFor {
+		return nil, errors.New("snapshot query timed out")
+	}
+	return &entity.PeriodMetrics{Period: dr, Current: &entity.MetricsSummary{ActiveMRRCents: a.mrr, SafeCount: 1, RenewalSuccessRate: 0.9}}, nil
+}
+
+// A fetch failure must not be reported as zero revenue.
+//
+// This is F15 with the sign flipped: F15 invented revenue where there was none,
+// and swallowing the error here invents the ABSENCE of revenue where the number
+// simply could not be read. The handler's own comment calls this response "the
+// developer's 'all apps' number — the one they would quote to an investor or
+// check against their bank", so an app quietly dropping out of it is the same
+// class of defect this PR exists to delete.
+//
+// The old code was also internally inconsistent in a way no reader could
+// detect: AppCount counted the failed app while AverageRenewalRate divided by
+// only the apps that succeeded.
+func TestGetAggregateMetrics_AFetchFailureIsNotReportedAsZero(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	ok := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Healthy App"}
+	broken := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/2", Name: "Unreadable App"}
+
+	agg := &failingAggregator{failFor: broken.ID, mrr: 1000}
+	h := NewMetricsHandler(agg, &mockAppRepo{apps: []*entity.App{ok, broken}}, &mockPartnerRepoForApp{account: account})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
+	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}))
+
+	rec := httptest.NewRecorder()
+	h.GetAggregateMetrics(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	var resp AggregateMetricsResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	// The app whose metrics could not be read must be marked, not silently zeroed.
+	var brokenSummary *AppMetricsSummary
+	for i := range resp.Apps {
+		if resp.Apps[i].Name == broken.Name {
+			brokenSummary = &resp.Apps[i]
+		}
+	}
+	if brokenSummary == nil {
+		t.Fatal("the unreadable app vanished from the breakdown entirely")
+	}
+	if !brokenSummary.MetricsUnavailable {
+		t.Error("an app whose metrics could not be fetched is reported as plain zeros, indistinguishable from an app with no revenue")
+	}
+
+	// AppCount must agree with the number of apps actually counted, or the header
+	// says eight apps over five apps' worth of money.
+	if resp.AppCount != 1 {
+		t.Errorf("app_count is %d, want 1 — it counts an app whose metrics are not in the totals", resp.AppCount)
+	}
+	if resp.AppsUnavailable != 1 {
+		t.Errorf("apps_unavailable is %d, want 1", resp.AppsUnavailable)
+	}
+	if resp.TotalMRRCents != 1000 {
+		t.Errorf("total MRR is %d, want 1000", resp.TotalMRRCents)
+	}
+}
+
+// The third handler in this file. Its two siblings refuse to serve zeros when no
+// aggregator is configured, and three lines of comment in this file explain why
+// zeros would be "a different false statement". This one answered 200 with every
+// app at zero.
+func TestGetAggregateMetrics_NoAggregatorIsAnError(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	h := NewMetricsHandler(nil, &mockAppRepo{apps: []*entity.App{app}}, &mockPartnerRepoForApp{account: account})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
+	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}))
+
+	rec := httptest.NewRecorder()
+	h.GetAggregateMetrics(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503 with no aggregator configured, got %d (%s)", rec.Code, rec.Body.String())
 	}
 }

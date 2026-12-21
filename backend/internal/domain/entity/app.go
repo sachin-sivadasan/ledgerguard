@@ -57,8 +57,11 @@ func (a *App) CalculateFeeBreakdown(grossAmountCents int64, taxRate float64) val
 // ExcludeDemoApps returns the apps that are not seeded demo apps.
 //
 // A demo app is an ordinary row in the apps table, so every surface that
-// enumerates a developer's apps sees it — eleven call sites do. Most of them
-// must not: a demo app in a cross-app aggregate corrupts the number a developer
+// enumerates a developer's apps sees it, and each such surface has to decide.
+// The rule, rather than a census that the next caller invalidates: the app
+// SWITCHER includes demo apps (handler.ListApps and its GraphQL mirror, which
+// label them with is_demo); everything else excludes them. Most must not
+// include them because: a demo app in a cross-app aggregate corrupts the number a developer
 // checks against their bank; in the plan's app limit it locks a FREE developer
 // out of connecting their first real app; in onboarding's "has apps" test it
 // tells someone who has connected nothing that they are done; in the public

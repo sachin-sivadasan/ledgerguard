@@ -382,7 +382,15 @@ func (h *MetricsHandler) toMetricsResponse(pm *entity.PeriodMetrics) metricsResp
 
 // AggregateMetricsResponse represents combined metrics across all apps
 type AggregateMetricsResponse struct {
-	AppCount           int                 `json:"app_count"`
+	// AppCount counts the apps whose metrics are actually IN the totals below.
+	// It used to be len(apps), which counted apps whose metrics failed to load
+	// while AverageRenewalRate divided by only the ones that succeeded — so the
+	// response said eight apps over five apps' worth of money, with nothing a
+	// reader could use to tell.
+	AppCount int `json:"app_count"`
+	// AppsUnavailable counts apps whose metrics could not be read. Non-zero means
+	// the totals are incomplete, which is a different statement from "low".
+	AppsUnavailable    int                 `json:"apps_unavailable"`
 	TotalMRRCents      int64               `json:"total_mrr_cents"`
 	TotalAtRiskCents   int64               `json:"total_at_risk_cents"`
 	TotalSubscriptions int                 `json:"total_subscriptions"`
@@ -394,13 +402,18 @@ type AggregateMetricsResponse struct {
 
 // AppMetricsSummary represents quick metrics for a single app
 type AppMetricsSummary struct {
-	ID                string  `json:"id"`
-	Name              string  `json:"name"`
-	MRRCents          int64   `json:"mrr_cents"`
-	AtRiskCents       int64   `json:"at_risk_cents"`
-	SubscriptionCount int     `json:"subscription_count"`
-	AtRiskCount       int     `json:"at_risk_count"`
-	RenewalRate       float64 `json:"renewal_rate"`
+	// MetricsUnavailable marks an app whose metrics could not be fetched. Without
+	// it, a failed fetch is a row of zeros indistinguishable from an app with no
+	// revenue — F15 with the sign flipped: inventing the ABSENCE of revenue
+	// rather than its presence.
+	MetricsUnavailable bool    `json:"metrics_unavailable,omitempty"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	MRRCents           int64   `json:"mrr_cents"`
+	AtRiskCents        int64   `json:"at_risk_cents"`
+	SubscriptionCount  int     `json:"subscription_count"`
+	AtRiskCount        int     `json:"at_risk_count"`
+	RenewalRate        float64 `json:"renewal_rate"`
 }
 
 // GetAggregateMetrics returns combined metrics across all user's apps.
@@ -419,6 +432,16 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The third handler in this file, and until now the one that answered zeros
+	// here. Its two siblings refuse, for the reason spelled out at
+	// GetMetricsByPeriod: with no aggregator configured, zeros say "you have no
+	// revenue" where the truth is "we cannot tell you". main.go's else branch
+	// really does pass nil.
+	if h.aggregator == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		return
+	}
+
 	// Get all user's apps
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
@@ -429,8 +452,8 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	// This is the developer's "all apps" number — the one they would quote to an
 	// investor or check against their bank. A seeded demo app's revenue in it is
 	// the same defect as the fabrication this handler used to produce, arriving
-	// by a different route. AppCount below is len(apps), so filtering here keeps
-	// the count and the list agreeing.
+	// by a different route. AppCount is derived from this filtered slice, so the
+	// count and the list agree.
 	apps = entity.ExcludeDemoApps(apps)
 
 	if len(apps) == 0 {
@@ -456,6 +479,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	var totalSubs, totalAtRiskCount, totalChurned int
 	var renewalRateSum float64
 	var appsWithMetrics int
+	var appsUnavailable int
 	appSummaries := make([]AppMetricsSummary, 0, len(apps))
 
 	for _, app := range apps {
@@ -465,10 +489,20 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 			Name: app.Name,
 		}
 
-		// Try to get real metrics if aggregator is configured
-		if h.aggregator != nil {
+		{
 			metrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
-			if err == nil && metrics != nil && metrics.Current != nil {
+			if err != nil {
+				// Do NOT fold a fetch failure into the total as zero. An app silently
+				// dropping out of the developer's "all apps" number understates their
+				// revenue with nothing in the response to say so.
+				logging.FromContext(r.Context()).Error("failed to load metrics for an app in the aggregate",
+					zap.String("app_id", app.ID.String()), zap.Error(err))
+				summary.MetricsUnavailable = true
+				appsUnavailable++
+				appSummaries = append(appSummaries, summary)
+				continue
+			}
+			if metrics != nil && metrics.Current != nil {
 				summary.MRRCents = metrics.Current.ActiveMRRCents
 				summary.AtRiskCents = metrics.Current.RevenueAtRiskCents
 				summary.SubscriptionCount = metrics.Current.SafeCount + metrics.Current.OneCycleMissedCount +
@@ -505,7 +539,8 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	}
 
 	response := AggregateMetricsResponse{
-		AppCount:           len(apps),
+		AppCount:           len(apps) - appsUnavailable,
+		AppsUnavailable:    appsUnavailable,
 		TotalMRRCents:      totalMRR,
 		TotalAtRiskCents:   totalAtRisk,
 		TotalSubscriptions: totalSubs,

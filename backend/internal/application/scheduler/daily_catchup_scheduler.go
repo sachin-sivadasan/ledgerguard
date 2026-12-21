@@ -141,9 +141,10 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 		}
 
 		for _, app := range apps {
-			// A demo app has no Shopify app behind it, so a catch-up sync would
-			// fetch nothing, rebuild its ledger against a stale seededAt and re-age
-			// every store a day further past due -- so the demo decays nightly.
+			// A demo app has no Shopify app behind it, so a catch-up sync would fetch
+			// nothing and rebuild its ledger against TODAY while the seeded charges stay
+			// fixed at the instant of seeding — re-aging every store one day further
+			// past due, so the demo decays into a dead app.
 			//
 			// TrackingEnabled is false on a demo app and is NOT enough: only
 			// sync_service honours that flag, while this loop enumerates every app

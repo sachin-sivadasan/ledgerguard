@@ -237,7 +237,9 @@ func run() error {
 		metricsHandler.SetTrendProvider(metricsAggregator)
 		zap.L().Info("Metrics handler initialized with aggregation service")
 	} else {
-		// Fallback to handler without aggregator (will use mock data)
+		// Fallback to a handler with no aggregator. Every metrics route then answers
+		// 503 rather than inventing figures — the fabrication this used to fall back
+		// on was deleted in ADR-055.
 		metricsHandler = handler.NewMetricsHandler(nil, appRepo, partnerRepo)
 		zap.L().Info("Metrics handler initialized (without aggregator)")
 	}

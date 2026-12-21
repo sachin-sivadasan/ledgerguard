@@ -126,7 +126,11 @@ func (s *DemoService) Enable(ctx context.Context, partnerAccountID uuid.UUID) (*
 	return app, nil
 }
 
-// seed writes the fixture and derives everything else from it.
+// seed writes the fixture's transactions and then lets the production rebuild
+// derive the subscriptions, prices, statuses, charge dates, risk states and
+// snapshots from them. The order matters: the rebuild re-reads the transactions
+// from the repository rather than taking the slice, so the write has to land
+// first.
 func (s *DemoService) seed(ctx context.Context, appID uuid.UUID, seededAt time.Time) error {
 	txs := DemoFixture(seededAt, appID)
 

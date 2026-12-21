@@ -62,8 +62,36 @@ func NewQueueSyncService(
 	}
 }
 
+// ErrDemoAppNotSyncable is returned when a sync is requested for a seeded demo
+// app. There is no Shopify app behind one, so the job would fetch nothing, rebuild
+// its ledger against a stale seeding instant — re-aging every seeded store — and
+// republish its stores into the read model the public Revenue API serves from.
+var ErrDemoAppNotSyncable = errors.New("demo apps cannot be synced")
+
+// refuseDemoApp reports whether this app is a seeded demo app.
+//
+// This lives at the ENQUEUE boundary because the queue is a separate pipeline
+// from SyncService: nothing in it calls SyncService.SyncApp, so the IsDemo guard
+// there does not reach it. A lookup failure is reported, not swallowed —
+// answering "not a demo app" because the database was unreachable is how the
+// guard silently stops applying.
+func (s *QueueSyncService) refuseDemoApp(ctx context.Context, appID uuid.UUID) error {
+	app, err := s.appRepo.FindByID(ctx, appID)
+	if err != nil {
+		return fmt.Errorf("failed to check whether app %s is a demo app: %w", appID, err)
+	}
+	if app != nil && app.IsDemo {
+		return ErrDemoAppNotSyncable
+	}
+	return nil
+}
+
 // EnqueueSync creates a sync job and enqueues it. Returns 409 on duplicate.
 func (s *QueueSyncService) EnqueueSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, priority int) (*entity.SyncJob, error) {
+	if err := s.refuseDemoApp(ctx, appID); err != nil {
+		return nil, err
+	}
+
 	// Check for duplicate active job
 	existing, err := s.syncJobRepo.FindActiveByAppIDAndType(ctx, appID, jobType)
 	if err != nil {
@@ -111,6 +139,10 @@ func (s *QueueSyncService) EnqueueSync(ctx context.Context, appID, userID, partn
 // EnqueueCatchupSync enqueues a sync job with a lookback window.
 // Silently skips if a duplicate job is already running.
 func (s *QueueSyncService) EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error) {
+	if err := s.refuseDemoApp(ctx, appID); err != nil {
+		return nil, err
+	}
+
 	// Check for duplicate active job — silently skip
 	existing, err := s.syncJobRepo.FindActiveByAppIDAndType(ctx, appID, jobType)
 	if err != nil {

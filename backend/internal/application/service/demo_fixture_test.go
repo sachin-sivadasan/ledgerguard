@@ -39,9 +39,9 @@ func rebuildFixture(t *testing.T, seededAt time.Time, appID uuid.UUID) *mockSubs
 //
 // This asserts the STORED states, not service.NewRiskEngine().ClassifyRisk.
 // There are two divergent implementations: risk_engine.go ClassifyRisk, which
-// CLAUDE.md §13 calls authoritative and which short-circuits on terminal status
-// BEFORE the days-past-due math, and entity/subscription.go ClassifyRisk, which
-// has no status short-circuit at all. The rebuild calls the ENTITY one
+// CLAUDE.md §13 calls authoritative and which short-circuits on terminal, frozen
+// AND pending status before any days-past-due math, and entity/subscription.go
+// ClassifyRisk, which has no status short-circuit at all. The rebuild calls the ENTITY one
 // (ledger_service.go buildSubscriptionFromTransactions). Asserting the engine
 // would let this test pass while the demo data said something else.
 func TestDemoFixture_RebuildYieldsEveryRiskState(t *testing.T) {
@@ -71,7 +71,8 @@ func TestDemoFixture_RebuildYieldsEveryRiskState(t *testing.T) {
 // entity method stores SAFE. The fixture stays out of that disagreement — a
 // cancelled store's last charge is far enough back that both paths agree — so
 // the demo data remains honest whichever implementation the rebuild ends up
-// calling. Without this, fixing the divergence later silently changes what the
+// calling. Note this covers only the statuses the fixture uses, ACTIVE and
+// CANCELLED; a FROZEN or PENDING store would need checking again. Without this, fixing the divergence later silently changes what the
 // demo shows.
 func TestDemoFixture_BothRiskImplementationsAgree(t *testing.T) {
 	seededAt := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
@@ -244,6 +245,46 @@ func TestDemoFixture_TransactionIDsAreScopedToTheApp(t *testing.T) {
 	for i := range a {
 		if a[i].ID != b[i].ID {
 			t.Errorf("row %d: the same app seeded twice got different ids", i)
+		}
+	}
+}
+
+// The fixture's fees and earnings dates must come from the production
+// calculators, not from numbers chosen to look plausible.
+//
+// Two false claims stood here before: that zero fees are "the arithmetic the 0%
+// tier actually produces" — CalculateProcessingFeeCents applies 2.9% at EVERY
+// tier, so net equals gross nowhere — and that earnings become available 45 days
+// after a charge, where DefaultEarningsDelayDays is 7 and a refund is available
+// immediately. Both would have put the demo app's Fee Guard and earnings screens
+// at odds with the engines that compute them, which is the one thing a seeded
+// demo app is supposed to make impossible.
+func TestDemoFixture_FeesAndEarningsMatchTheProductionCalculators(t *testing.T) {
+	seededAt := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	calc := domainservice.NewEarningsCalculator()
+
+	for _, tx := range DemoFixture(seededAt, uuid.New()) {
+		// A demo app is created on the default 0% revenue-share tier, so the
+		// revenue share is zero — but the processing fee is not.
+		wantShare := valueobject.RevenueShareTierSmallDev0.CalculateRevenueShareCents(tx.GrossAmountCents)
+		wantProcessing := valueobject.CalculateProcessingFeeCents(tx.GrossAmountCents)
+		wantNet := tx.GrossAmountCents - wantShare - wantProcessing - tx.TaxOnFeesCents
+
+		if tx.ShopifyFeeCents != wantShare {
+			t.Errorf("%s: shopify fee %d, the 0%% tier computes %d", tx.ShopifyGID, tx.ShopifyFeeCents, wantShare)
+		}
+		if tx.ProcessingFeeCents != wantProcessing {
+			t.Errorf("%s: processing fee %d, CalculateProcessingFeeCents computes %d (2.9%% applies at every tier)",
+				tx.ShopifyGID, tx.ProcessingFeeCents, wantProcessing)
+		}
+		if tx.NetAmountCents != wantNet {
+			t.Errorf("%s: net %d, gross minus fees is %d", tx.ShopifyGID, tx.NetAmountCents, wantNet)
+		}
+
+		wantAvailable := calc.CalculateAvailableDate(tx.ChargeType, tx.CreatedDate)
+		if !tx.AvailableDate.Equal(wantAvailable) {
+			t.Errorf("%s (%s): available_date %s, the earnings calculator says %s",
+				tx.ShopifyGID, tx.ChargeType, tx.AvailableDate.Format("2006-01-02"), wantAvailable.Format("2006-01-02"))
 		}
 	}
 }

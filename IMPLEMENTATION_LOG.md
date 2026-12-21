@@ -3220,14 +3220,18 @@ by a better assertion.
 Demo mode stops being code that invents numbers and becomes data. A demo app is an ordinary
 `apps` row flagged `is_demo`, holding real `subscriptions`, `transactions` and
 `daily_metrics_snapshot` rows derived by the **production** ledger rebuild from
-`DemoFixture` — 42 transactions across 8 stores producing MRR 46483 cents, usage 2340, and
+`DemoFixture` — 42 transactions across 8 stores. The rebuild reports `TotalMRRCents` 46483,
+but the **snapshot the dashboard reads** stores `ActiveMRRCents` 34683 and
+`RevenueAtRiskCents` 11800 — MRR counts only SAFE stores while the rebuild total counts
+every ACTIVE one, so quoting the first as "what the demo shows" leaves an unexplained
+11800-cent gap. Usage 2273 (gross 2340 less the 2.9% processing fee), and
 5 SAFE / 1 ONE_CYCLE_MISSED / 1 TWO_CYCLES_MISSED / 1 CHURNED. Every read path queries it
 normally, so the demo app cannot disagree with itself and a developer can drill from a KPI
 into the stores behind it.
 
 | Task | Commit | What |
 |---|---|---|
-| 1 | `66e06b3` | `apps.is_demo` (migration 000050) through five scan paths and the apps response; **plus the FK `api_subscription_status.app_id` never had** |
+| 1 | `66e06b3` | `apps.is_demo` (migration 000050) through every scan path and the apps response; **plus the FK `api_subscription_status.app_id` never had** |
 | 2 | `0d742f6` | `DemoFixture` — transactions only, dates as offsets from `seededAt` |
 | 3 | `3e89b17` | Deleted `writeMockPeriodMetrics`, `hashString` and `/metrics/latest`'s nine constants (F14, F15, + the uncovered ✅ row) |
 | 4 | `5063023` | `DemoService`, `POST`/`DELETE /api/v1/demo`, and the `IsDemo` guards in both schedulers |

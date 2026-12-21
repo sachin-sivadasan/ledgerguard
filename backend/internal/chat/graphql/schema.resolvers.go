@@ -395,6 +395,10 @@ func (r *queryResolver) App(ctx context.Context, id string) (*App, error) {
 	}
 
 	return &App{
+		// Set here as well as in Apps: isDemo is non-nullable, so a resolver that
+		// omits it reports false — which for the demo app is the wrong answer, not
+		// a missing one.
+		IsDemo:          a.IsDemo,
 		ID:              a.ID.String(),
 		Name:            a.Name,
 		PartnerAppID:    a.PartnerAppID,

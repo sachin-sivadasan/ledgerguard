@@ -1464,9 +1464,11 @@ transactions whose dates are offsets from the seeding instant. Enabling demo mod
 (`POST /api/v1/demo`) deletes any existing demo app and re-seeds; disabling
 (`DELETE /api/v1/demo`) deletes it. Every read path queries it normally. The only
 special-casing is **exclusion**: eleven call sites enumerate a developer's apps, and nine
-must omit the demo app (aggregates, the plan's app limit, onboarding's "has apps" test, the
-public Revenue API, both schedulers, `SyncAllApps`), while two — the app switcher and its
-GraphQL mirror — must include it.
+must omit the demo app (aggregates, the plan's app limit, onboarding's "has apps" test **and
+its completion precondition**, the public Revenue API ×2, both schedulers, `SyncAllApps`),
+while two — the app switcher and its GraphQL mirror — must include it. The sync and queue
+entry points are guarded separately: they resolve an app by id rather than by enumeration,
+which is why the enumeration alone did not close them.
 
 **Rejected alternatives, and why.**
 
@@ -1492,8 +1494,11 @@ GraphQL mirror — must include it.
   `app_id`, so two accounts seeding the same demo domain would fight over one row. Demo
   stores therefore render without logo, country or currency.
 - **No `subscription_events`**, so a demo store's detail timeline is empty.
-- Fees are zero and net equals gross. Not a shortcut: a demo app is created with the default
-  0% revenue-share tier, so zero deductions is that tier's actual arithmetic.
+- Fees and earnings dates are computed by the **production** calculators. The 0% tier zeroes
+  the revenue share, but `CalculateProcessingFeeCents` applies 2.9% at every tier, so net is
+  gross minus 2.9% — never gross. An earlier draft of this ADR claimed zero fees were "that
+  tier's actual arithmetic", which was false and would have left the demo's Fee Guard
+  reporting a 2.9% discrepancy on every row against the engine that computes it.
 
 **Stage A must not be released to users without Stage B.** Stage A is backend only; the 33
 client-side demo branches and 14 mock files are Stage B, and F17/F18 are untouched and still

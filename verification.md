@@ -495,6 +495,9 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [x] `ledger-rebuild.md` given a supersession note naming the five steps and the centrepiece that
       ADR-054 and migrations 48/49 made obsolete
 - [x] `README.md` given a reading path, not just an index
-- [ ] **`TEST_PLAN.md`'s 597 ✓ rows are unsampled.** Two were checked this week and both were
-      false. Every ✓ should be treated as an unverified claim until a sample says otherwise
+- [x] **`TEST_PLAN.md` sampled 2026-12-21: 6 of 20 ✓ rows are true as stated** (seed `20261221`,
+      95% CI 15–52%). Nine are covered only in the undeployed Bloc app, four assert half their
+      claim, one is unreachable by its own fixture. Filed as F111–F113, with a banner at the head
+      of `TEST_PLAN.md`. **Every ✓ in that file is a claim, not evidence** — including the ones
+      cited by the derivations and by earlier entries in this file
 - [ ] None of the 33 findings is fixed; F102 and F96 are the two to triage first

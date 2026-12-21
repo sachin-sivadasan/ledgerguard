@@ -1,5 +1,44 @@
 # Test Plan – LedgerGuard
 
+> ## ⚠ The ✓ column is not evidence — audited 2026-12-21
+>
+> **6 of 20 randomly sampled ✓ rows are true as stated.** Sample drawn with seed `20261221` over
+> all 597 ✓ rows, no cherry-picking; each row audited against the code by an agent that had to
+> return `file:line` evidence and read the test body, not just match its name. The 95% interval is
+> **15%–52%**, so somewhere between ~90 and ~310 of the 597 are true. Wide, but every point in that
+> range says the same thing: **a ✓ in this file does not mean the behaviour is covered.**
+>
+> | Verdict | n | What it means |
+> |---|---|---|
+> | TRUE | 6 | A test exists, drives the behaviour, and asserts the stated outcome |
+> | **DEAD-APP** | 9 | The only covering test is in `frontend/app/` — the Bloc app, not deployed. For `FW-*` rows a ✓ means "was true of the Bloc app in 2025"; this file never recorded the switch to `frontend-flutter/` |
+> | PARTIAL | 4 | The first clause of the Expected Result is asserted and the second is not — "200" without "account updated", "marked failed" without "with error_message" |
+> | FALSE — unreachable | 1 | A test exists whose fixture cannot reach the claimed path (RC-002) |
+> | FALSE — no test | 0 | Nothing in the sample was fabricated outright |
+>
+> Plus two rows found false **before** the sample and therefore not in it: **Q-034** (no test at all)
+> and **Q-035** (its test builds a job type that cannot enter the branch it claims).
+>
+> **Three systematic causes, not one bad section:**
+> 1. **The app switch was never recorded.** `frontend-flutter/test/` contains **no page or widget
+>    tests at all** — 20 files, all models, parsers and providers. Every `testWidgets` test in the
+>    repo lives in the stale Bloc app. Four of the nine DEAD-APP rows describe behaviour that still
+>    ships, untested; two describe widgets that no longer exist anywhere.
+> 2. **A ✓ was awarded for a test whose *name* matched the row**, without checking that every clause
+>    of the Expected Result is asserted. Several PARTIALs are *unfalsifiable*: the mock's `Update` is
+>    `return nil` with no call counter, or the fixture's data structure makes the claimed invariant
+>    impossible to violate.
+> 3. **Fixtures that identify things differently from production.** RC-002's fixture names a
+>    transaction kind by GID substring; production switches on `__typename`. **No test anywhere sets
+>    `__typename: "AppUsageSale"`**, so the USAGE branch of revenue classification is never executed
+>    — and RC-001 passes only because `default:` also returns RECURRING, i.e. it would pass if the
+>    whole mapping were deleted. CLAUDE.md §7 requires RECURRING and USAGE never to be mixed.
+>
+> **Until a row is re-verified, treat its ✓ as a claim.** Recorded as **F111**. The two solid rows in
+> the sample (`Q-074`, `RST-003`) were both written against real mechanisms — Lua against miniredis,
+> and a stubbed `docker` asserting an exit code — which is the shape worth copying.
+
+
 ## Testing Strategy
 
 ### Unit Tests

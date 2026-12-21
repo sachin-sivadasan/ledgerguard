@@ -1,6 +1,6 @@
 # Findings from the derivation run — tracker
 
-Defects surfaced while writing `docs/derivations/*` (2026-12-16/17 and 2026-12-20/21). 110 findings; one (F32) corrected as stale; F74 corrected by F81; F82 escalated to actual by F94.
+Defects surfaced while writing `docs/derivations/*` (2026-12-16/17 and 2026-12-20/21). 113 findings; one (F32) corrected as stale; F74 corrected by F81; F82 escalated to actual by F94.
 **Fixed 2026-12-17:** F1, F2, F4, F6, F7, F8, F10, F11, F12, F13, F71; F5 mitigated.
 **Fixed 2026-12-20:** F3, F77.
 **Still open in S1:** F70, F72, F74, F80 (latent), F87, F88, F94, F96, F102 — nine rows. The three
@@ -127,6 +127,18 @@ because they send the next reader — or the next agent — to redo closed work 
 | `RequireOrgRole` unwired | Fixed — ten routes in `router.go` |
 | Dev 10-subscription caps, 12-month sync window | Removed by ADR-046 |
 | Revenue API has no tests | Isolation suite and Redis limiter shipped |
+
+## Added 2026-12-21 — the test plan's ✓ column
+
+| # | Finding | Where | Status |
+|---|---|---|---|
+| F111 | **`TEST_PLAN.md`'s 597 ✓ rows are not evidence: 6 of 20 randomly sampled are true as stated** (seed `20261221`, 95% CI 15–52%). Nine of twenty are covered only by tests in `frontend/app/`, the undeployed Bloc app — `frontend-flutter/test/` contains **no page or widget tests at all**. Four assert the first clause of their Expected Result and not the second, several unfalsifiably (a mock whose `Update` is `return nil` with no call counter; a fixture whose data structure makes the claimed invariant impossible to violate). One is unreachable by its own fixture. Two more were found false before the sample and so are not in it (Q-034, Q-035). **This file has been cited as evidence in the derivations and in `verification.md`** | `TEST_PLAN.md` (banner at the head records the method and the sample) | **Verified by sampling**, S2, open |
+| F112 | **The USAGE branch of revenue classification is never executed by any test.** `inferChargeType` switches on `__typename`; the Partner-client fixtures identify transaction kinds by GID substring and set no `__typename`, so every fixture node falls through to `default: RECURRING`. No test anywhere sets `__typename: "AppUsageSale"`, and `charge_type.go` has no test file despite RC-001–RC-004 all carrying ✓. RC-001 passes **only because `default:` also returns RECURRING** — it would pass if the entire mapping were deleted. CLAUDE.md §7 requires RECURRING and USAGE never to be mixed, and MRR is RECURRING-only | `shopify_partner_client.go:768-787` vs `shopify_partner_client_test.go:221-241`; the only `Typename:` literals in any backend test are `AppSaleAdjustment`, `AppSubscriptionSale` ×2, `AppSaleCredit` | **Verified**, S2, open |
+| F113 | **A row and the test it points at assert opposite things.** FW-065 claims "Hides Manual Token when role not loaded → Form hidden"; the covering test is named `shows Manual Token section even when role not loaded`. Found incidentally while auditing a different row, so the population of this failure mode is unmeasured | `TEST_PLAN.md` FW-065 vs `frontend/app/test/presentation/pages/partner_integration_page_test.dart:132` | **Verified**, S3, open |
+
+**High-priority re-checks suggested by the sample, not themselves audited:** RC-001, RC-003 and
+RC-004 share RC-002's fixture defect; Q-051 would have to lean on the same single cancel test as
+Q-050, which asserts neither the Redis flag nor a clean worker exit.
 
 ## Added after the run (2026-12-21) — from `free-to-paid.md`
 

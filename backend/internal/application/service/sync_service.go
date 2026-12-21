@@ -189,6 +189,13 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 		return nil, fmt.Errorf("%w: app %s has no Shopify app behind it (enable demo mode again to re-seed it)", ErrDemoAppNotSyncable, appID)
 	}
 
+	// Tracking off means the developer asked LedgerGuard to stop talking to
+	// Shopify about this app. Only SyncAllApps honoured that, so this entry point
+	// synced it anyway (F121).
+	if !app.TrackingEnabled {
+		return nil, fmt.Errorf("%w: app %s has tracking disabled", ErrTrackingDisabled, appID)
+	}
+
 	// Get partner account for the app
 	partnerAccount, err := s.getPartnerAccountForApp(ctx, app.PartnerAccountID)
 	if err != nil {

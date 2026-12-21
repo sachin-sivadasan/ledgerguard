@@ -65,24 +65,34 @@ func TestDemoFixture_RebuildYieldsEveryRiskState(t *testing.T) {
 	}
 }
 
-// A store the fixture claims is CHURNED must also be churned by the days-past-due
-// path, and vice versa. The two ClassifyRisk implementations disagree exactly
-// when a terminal status carries a recent charge: the engine says CHURNED, the
-// entity method stores SAFE. The fixture stays out of that disagreement — a
-// cancelled store's last charge is far enough back that both paths agree — so
-// the demo data remains honest whichever implementation the rebuild ends up
-// calling. Note this covers only the statuses the fixture uses, ACTIVE and
-// CANCELLED; a FROZEN or PENDING store would need checking again. Without this, fixing the divergence later silently changes what the
-// demo shows.
-func TestDemoFixture_BothRiskImplementationsAgree(t *testing.T) {
+// The fixture's risk states must survive the status short-circuits.
+//
+// Since F127 the rebuild classifies with service.RiskEngine, which resolves
+// terminal, frozen and pending status BEFORE any timing math — so asserting that
+// the stored state equals the engine's answer is now tautological and proves
+// nothing. What is worth pinning is that the fixture does not depend on WHICH
+// classifier runs: the timing-only path (entity.ClassifyRiskFromTiming) must
+// reach the same verdict for every seeded store.
+//
+// That matters because the two paths still exist and the fixture is the thing a
+// developer looks at. If a future store is added whose risk state depends on the
+// status short-circuit — a FROZEN store showing a payment failure is the obvious
+// one — this test fails and forces the author to decide deliberately rather than
+// discover it on screen.
+func TestDemoFixture_RiskStatesDoNotDependOnWhichClassifierRuns(t *testing.T) {
 	seededAt := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	subRepo := rebuildFixture(t, seededAt, uuid.New())
 
-	engine := domainservice.NewRiskEngine()
 	for _, sub := range subRepo.replaced {
-		if got := engine.ClassifyRisk(sub, seededAt); got != sub.RiskState {
-			t.Errorf("%s: rebuild stored %s but the authoritative engine says %s (status %q) — the fixture depends on which implementation runs",
-				sub.MyshopifyDomain, sub.RiskState, got, sub.Status)
+		stored := sub.RiskState
+
+		// Re-run the timing-only path over a copy and compare.
+		timing := *sub
+		timing.ClassifyRiskFromTiming(seededAt)
+
+		if timing.RiskState != stored {
+			t.Errorf("%s (status %q): the authoritative engine stores %s but the timing-only path says %s — this store's demo risk state depends on which classifier runs",
+				sub.MyshopifyDomain, sub.Status, stored, timing.RiskState)
 		}
 	}
 }

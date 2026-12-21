@@ -1505,3 +1505,56 @@ client-side demo branches and 14 mock files are Stage B, and F17/F18 are untouch
 reach paying customers. Between the stages a demo app appears in the switcher as an ordinary
 app, so Stage A ships the minimum server-sourced marker — `is_demo` in the apps response and
 a `[DEMO] ` name prefix — and nothing more.
+
+
+### ADR-056: The ledger rebuild classifies risk with the authoritative engine
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F118, F127, F121, F128
+
+**Context.** CLAUDE.md §13 documents one risk classification and says its order is
+significant: terminal status → CHURNED, frozen → ONE_CYCLE_MISSED, pending → SAFE, each
+checked *before* the days-past-due math. `service.RiskEngine.ClassifyRisk` implements that.
+The ledger rebuild did not call it. It called `entity.Subscription.ClassifyRisk`, which maps
+days past due and nothing else.
+
+The diagnosis that mattered was not "two implementations, pick one". The entity method is a
+**timing-only** classifier and one of its callers uses it correctly: `ApplyEventStatus`
+resolves a terminal event to CHURNED itself and delegates only the rest, which is also where
+the cancel-trap defence lives. The rebuild called the same method with no such preamble. So a
+store Shopify reported as CANCELLED or FROZEN on its latest charge was **stored SAFE** on the
+strength of a recent charge — and read handlers use the stored value by design (RISK-1b), so
+the documented behaviour never reached a screen.
+
+**Decision.** The rebuild calls `NewRiskEngine().ClassifyRisk` (same package, no new
+dependency). `entity.Subscription.ClassifyRisk` is renamed **`ClassifyRiskFromTiming`**, so
+the call site says which of the two classifications you are getting. Its doc comment had
+claimed to be "the authoritative risk classification per CLAUDE.md", which was never true.
+
+**Consequence, stated plainly.** Stored risk states change for real apps. A CANCELLED store
+with a charge in the last 30 days moves SAFE → CHURNED; a FROZEN one moves SAFE →
+ONE_CYCLE_MISSED. Revenue at Risk and churn counts move with them. **MRR does not**, because
+`IsActive()` reads `Status`, not `RiskState`. The new numbers are the ones CLAUDE.md has
+documented all along; the old ones were a bug, and the FROZEN case is the one that matters —
+a failed payment is precisely what Revenue at Risk exists to surface, and it was being
+reported as safe.
+
+**Two guards shipped alongside, both from the same root cause — a check written once, in the
+one place the author was looking.**
+
+- **`TrackingEnabled` is now honoured on every sync entry point** (F121). It was honoured in
+  `SyncAllApps` only, so switching tracking off stopped nothing: the direct route, the queue
+  route and the nightly catch-up all synced the app anyway, indefinitely. Note the fixture
+  consequence found while fixing it — `entity.NewApp` sets the flag true, but an
+  `&entity.App{}` literal defaults it to false, so six existing tests had been constructing
+  apps that production never produces.
+- **Migrations 45 and 48 are now retry-safe** (F128). Each dropped a *differently named*
+  legacy constraint and added a new one, so a run interrupted after the `ADD` left the
+  version dirty and the retry failed with "already exists". Migration 49's comment cited them
+  as precedent for being safe, and 50 copied the claim verbatim — three files asserted it
+  before anyone checked. A guard test now requires every `ADD CONSTRAINT` to be preceded by a
+  `DROP CONSTRAINT IF EXISTS` of the same name, so there is no fourth copy.
+
+**Editing numbered migrations is safe here and not in general.** golang-migrate tracks
+version numbers, not checksums, so an edit is invisible to a database that has already
+applied that version. This one is empty (the host was lost in 2026-09), so 45 and 48 have
+never run against live data.

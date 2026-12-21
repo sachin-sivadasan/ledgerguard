@@ -200,6 +200,9 @@ func TestSyncService_SyncApp_Success(t *testing.T) {
 		PartnerAccountID: partnerAccountID,
 		PartnerAppID:     "gid://partners/App/123",
 		Name:             "Test App",
+		// entity.NewApp sets TrackingEnabled true; a struct literal defaults it to
+		// false, and every sync entry point now refuses an untracked app (F121).
+		TrackingEnabled: true,
 	}
 
 	partnerAccount := &entity.PartnerAccount{
@@ -273,6 +276,9 @@ func TestSyncService_SyncApp_FetchError(t *testing.T) {
 	app := &entity.App{
 		ID:               appID,
 		PartnerAccountID: partnerAccountID,
+		// entity.NewApp sets TrackingEnabled true; a struct literal defaults it to
+		// false, and every sync entry point now refuses an untracked app (F121).
+		TrackingEnabled: true,
 	}
 
 	partnerAccount := &entity.PartnerAccount{
@@ -300,6 +306,9 @@ func TestSyncService_SyncApp_NoTransactions(t *testing.T) {
 	app := &entity.App{
 		ID:               appID,
 		PartnerAccountID: partnerAccountID,
+		// entity.NewApp sets TrackingEnabled true; a struct literal defaults it to
+		// false, and every sync entry point now refuses an untracked app (F121).
+		TrackingEnabled: true,
 	}
 
 	partnerAccount := &entity.PartnerAccount{

@@ -1533,3 +1533,24 @@ fail for its stated reason. No row here ran against a database.
 would not be caught here. The eleven-site enumeration is reconciled by hand in the commit, not
 by a test: a twelfth caller added later gets no guard. And Stage B is entirely untested
 because it is unwritten — F17 and F18 still reach paying customers.
+
+## §22 Risk classification, tracking, and migration retry-safety (ADR-056, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| R-001 | A CANCELLED subscription with a charge 4 days ago is stored CHURNED, not SAFE | `service.TestRebuild_ClassifiesWithTheAuthoritativeEngine` | ✓ mutation-verified (stored SAFE while red) |
+| R-002 | A FROZEN subscription charged 2 days ago is stored ONE_CYCLE_MISSED — a failed payment is what Revenue at Risk exists to show | `service.TestRebuild_FrozenIsAtRiskEvenWhenRecentlyCharged` | ✓ mutation-verified (stored SAFE while red) |
+| R-003 | No seeded demo store's risk state depends on which classifier runs — so adding a FROZEN store forces a deliberate decision | `service.TestDemoFixture_RiskStatesDoNotDependOnWhichClassifierRuns` | ✓ (replaces a test F127's fix made tautological) |
+| R-004 | `SyncApp` refuses an app with tracking switched off | `service.TestSyncService_SyncAppHonoursTrackingEnabled` | ✓ mutation-verified |
+| R-005 | The queue route refuses one too | `handler.TestQueueSyncHandler_EnqueueSync_HonoursTrackingEnabled` | ✓ |
+| R-006 | The nightly catch-up skips one | `scheduler.TestDailyCatchupScheduler_HonoursTrackingEnabled` | ✓ mutation-verified (enqueued it while red) |
+| R-007 | Every `ADD CONSTRAINT` in the migration set is preceded by a `DROP CONSTRAINT IF EXISTS` of the **same** name | `persistence.TestMigrationsThatAddConstraintsAreRetrySafe` | ✓ mutation-verified (6 statements checked; deleting one DROP fails it) |
+
+**Not covered, and known.** Nothing ran against a database, so the retry-safety guard checks
+SQL text and not an actually-interrupted migration. The risk-state change is asserted on the
+rebuild's output, not on a populated table — no test shows what happens to an *existing*
+app's stored states when the new classification first runs.
+
+**Found while fixing R-004.** Six existing tests constructed `&entity.App{}` literals without
+`TrackingEnabled`, so they had been exercising an app that production never produces
+(`entity.NewApp` sets it true). The guard made the gap visible; the fixtures are corrected.

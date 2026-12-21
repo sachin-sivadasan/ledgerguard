@@ -304,8 +304,15 @@ func (s *LedgerService) buildSubscriptionFromTransactions(appID uuid.UUID, domai
 		sub.ExpectedNextChargeDate = lastRecurring.SubscriptionPeriodEnd
 	}
 
-	// Classify risk based on current date and status
-	sub.ClassifyRisk(now)
+	// Classify risk with the AUTHORITATIVE engine (CLAUDE.md §13), not with
+	// entity.ClassifyRiskFromTiming.
+	//
+	// The entity method maps days past due and nothing else. This used to call it
+	// directly, so a store Shopify reported as CANCELLED or FROZEN on its latest
+	// charge was stored SAFE — and every read surface uses the stored value
+	// (RISK-1b), so the engine's answer never reached a screen. The engine is in
+	// this package, so this is a direct call, not a new dependency (F118, F127).
+	sub.RiskState = NewRiskEngine().ClassifyRisk(sub, now)
 
 	return sub
 }

@@ -7,6 +7,14 @@
 -- "completed" sync could drop hundreds of real subscriptions. Scope uniqueness per app so
 -- each app owns its rows independently.
 
+-- Retry-safety: ADD CONSTRAINT has no IF NOT EXISTS form, so a run interrupted
+-- after the ADD leaves this version dirty and the retry fails with "already
+-- exists" — the state §12 of docs/GCP_SETUP_LOG.md exists to clean up by hand.
+-- Dropping the constraint this migration ADDS (not only the legacy one it
+-- replaces) makes the whole file idempotent. Migration 49's comment claimed 45
+-- and 48 already guarded this way; they did not, because each drops a
+-- differently named legacy constraint and adds a new one (F128).
+ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_app_id_shopify_gid_key;
 ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_shopify_gid_key;
 ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_app_id_shopify_gid_key UNIQUE (app_id, shopify_gid);
 

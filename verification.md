@@ -589,3 +589,33 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       honesty improvement reaches no user in Stage A. Must not be assumed fixed
 - [ ] **F121: `TrackingEnabled` is still unhonoured by `SyncApp`.** Only the `IsDemo` half was
       closed; a developer who switched tracking off can still force a sync
+
+## Risk classification, tracking, migrations — ADR-056 (2026-12-21)
+
+- [x] F127 re-diagnosed before fixing: not "two implementations, pick one" but a **timing-only**
+      classifier with one caller that resolves status first (`ApplyEventStatus`) and one that
+      did not (the rebuild). That changed the fix from a judgment call into a one-line
+      correction plus a rename
+- [x] Both risk tests red first, for the stated reason — CANCELLED and FROZEN each stored SAFE
+- [x] `entity.ClassifyRisk` renamed `ClassifyRiskFromTiming`, so the call site says which
+      classification you get. Its comment had claimed to be authoritative per CLAUDE.md, which
+      was never true
+- [x] All three `TrackingEnabled` guards red first; the catch-up one enqueued the paused app
+- [x] Migration guard mutation-verified by deleting one `DROP`; 6 `ADD CONSTRAINT` statements
+      checked. The first version of the guard **failed on its own prose** — it matched
+      "ADD CONSTRAINT has no IF NOT EXISTS form" in four comments and reported a constraint
+      named "has", so it now strips SQL comments first
+- [x] The demo-fixture test F127's fix made tautological was replaced rather than left to pass
+      vacuously
+- [x] `go test ./...` green, `gofmt` clean
+- [ ] **Stored risk states change for real apps**: CANCELLED-with-recent-charge moves
+      SAFE → CHURNED, FROZEN moves SAFE → ONE_CYCLE_MISSED. Revenue at Risk and churn counts
+      move with them; MRR does not (`IsActive()` reads `Status`). These are the numbers
+      CLAUDE.md §13 has documented all along, but they are not the numbers the app showed
+      yesterday
+- [ ] **Nothing ran against a database.** The retry-safety guard checks SQL text, not an
+      actually-interrupted migration, and no test shows what the new classification does to an
+      existing app's stored states on first run
+- [ ] Editing migrations 45 and 48 is safe **only because this database is empty** —
+      golang-migrate tracks version numbers, not checksums, so the edit is invisible to any
+      database that already applied them

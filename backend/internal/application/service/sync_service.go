@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -139,7 +140,19 @@ func (s *SyncService) TriggerSync(ctx context.Context, appID, userID, partnerAcc
 		// its values — the request-scoped logger and request_id — so the background sync's
 		// logs tie back to the click that triggered it. context.Background() would drop both.
 		bgCtx := context.WithoutCancel(ctx)
-		_, _ = s.SyncApp(bgCtx, appID)
+		// Not discarded. TriggerSync returns nil meaning "started", so this
+		// goroutine is the only place a failure can be recorded at all — and the
+		// demo refusal below is a NEW error class on this path that would otherwise
+		// produce no log line, no metric and no caller feedback.
+		if _, err := s.SyncApp(bgCtx, appID); err != nil {
+			if errors.Is(err, ErrDemoAppNotSyncable) {
+				logging.FromContext(bgCtx).Info("skipped background sync for a demo app",
+					zap.String("app_id", appID.String()))
+			} else {
+				logging.FromContext(bgCtx).Error("background sync failed",
+					zap.String("app_id", appID.String()), zap.Error(err))
+			}
+		}
 	}()
 	return nil
 }
@@ -155,6 +168,25 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 	app, err := s.appRepo.FindByID(ctx, appID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find app: %w", err)
+	}
+
+	// A demo app has no Shopify app behind it. This covers the three callers of
+	// SyncApp: TriggerSync above, SyncAllApps, and SyncHandler.SyncApp
+	// (POST /api/v1/sync/{appID}).
+	//
+	// It does NOT cover the queue, and an earlier version of this comment wrongly
+	// claimed it did. POST /api/v1/sync/enqueue/{appID} and the worker are a
+	// separate pipeline end to end — QueueSyncService.EnqueueSync →
+	// TransactionProcessor.Process — which never calls into this service. Those
+	// are guarded in QueueSyncService.refuseDemoApp and
+	// queue.PrepareProcessorContext.
+	//
+	// Unguarded, one "Sync now" re-ages every seeded store against a stale
+	// seeding instant, rewrites the snapshot series on that basis, and — through
+	// ReadModelBuilder.RebuildForApp below — publishes the demo's stores into the
+	// table the PUBLIC Revenue API serves from.
+	if app.IsDemo {
+		return nil, fmt.Errorf("%w: app %s has no Shopify app behind it (enable demo mode again to re-seed it)", ErrDemoAppNotSyncable, appID)
 	}
 
 	// Get partner account for the app
@@ -270,6 +302,9 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 // SyncAllApps synchronizes transactions for all apps of a partner account
 func (s *SyncService) SyncAllApps(ctx context.Context, partnerAccountID uuid.UUID) ([]*SyncResult, error) {
 	// Get all apps for the partner account
+	// Already safe via TrackingEnabled below, but the guard must not rest on a
+	// flag the user can flip: there is no Shopify app behind a demo row, so a sync
+	// would fetch nothing and rebuild its ledger against a stale seeding instant.
 	apps, err := s.appRepo.FindByPartnerAccountID(ctx, partnerAccountID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find apps: %w", err)
@@ -278,7 +313,7 @@ func (s *SyncService) SyncAllApps(ctx context.Context, partnerAccountID uuid.UUI
 	var results []*SyncResult
 
 	for _, app := range apps {
-		if !app.TrackingEnabled {
+		if !app.TrackingEnabled || app.IsDemo {
 			continue
 		}
 

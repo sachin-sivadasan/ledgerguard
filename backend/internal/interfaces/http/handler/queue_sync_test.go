@@ -555,9 +555,18 @@ func TestQueueSync_EnqueueSync_PersistsRequestID(t *testing.T) {
 	t.Cleanup(func() { client.Close() })
 
 	syncJobRepo := newMockSyncJobRepoForHandler()
+	// The app has to exist in the repo: EnqueueSync now looks it up to refuse demo
+	// apps, and reports a lookup failure rather than assuming "not a demo app".
+	// In production the handler has already loaded and tenancy-checked this app
+	// before calling through, so an empty repo here was the harness diverging from
+	// the real caller, not a behaviour this test meant to pin.
+	appID := uuid.New()
+	appRepo := &mockAppRepoForQueueSync{apps: map[uuid.UUID]*entity.App{
+		appID: {ID: appID, Name: "Test App"},
+	}}
 	svc := service.NewQueueSyncService(
 		syncJobRepo,
-		&mockAppRepoForQueueSync{apps: make(map[uuid.UUID]*entity.App)},
+		appRepo,
 		&mockPartnerRepoForQueueSync{accounts: make(map[uuid.UUID]*entity.PartnerAccount)},
 		client,
 		queue.NewLockManager(client),
@@ -566,7 +575,7 @@ func TestQueueSync_EnqueueSync_PersistsRequestID(t *testing.T) {
 
 	const reqID = "req-corr-1"
 	ctx := logging.ContextWithRequestID(context.Background(), reqID)
-	if _, err := svc.EnqueueSync(ctx, uuid.New(), uuid.New(), uuid.New(), entity.SyncJobTypeFullSync, 1); err != nil {
+	if _, err := svc.EnqueueSync(ctx, appID, uuid.New(), uuid.New(), entity.SyncJobTypeFullSync, 1); err != nil {
 		t.Fatalf("EnqueueSync: %v", err)
 	}
 
@@ -581,5 +590,40 @@ func TestQueueSync_EnqueueSync_PersistsRequestID(t *testing.T) {
 	}
 	if payload.RequestID != reqID {
 		t.Errorf("enqueued RequestID = %q, want %q", payload.RequestID, reqID)
+	}
+}
+
+// A demo app must not be enqueueable for a sync, asserted at the layer the real
+// caller uses.
+//
+// The guard added to SyncService.SyncApp does NOT cover this. Only three things
+// call SyncApp — TriggerSync, SyncAllApps and SyncHandler.SyncApp — and the
+// queue route is a separate pipeline end to end: QueueSyncHandler.EnqueueSync →
+// QueueSyncService.EnqueueSync → TransactionProcessor.Process, which does its
+// own RebuildFromTransactions and its own readModelBuilder.RebuildForApp. So if
+// the client enqueues rather than calling the direct route, the demo app is
+// re-aged against a stale seeding instant and its eight fake stores are
+// published into api_subscription_status — the table the public Revenue API
+// serves from.
+//
+// That is the fourth time on this project a check has been keyed to a path or
+// identifier the real caller does not use, so this test deliberately goes
+// through the HTTP handler rather than the service.
+func TestQueueSyncHandler_EnqueueSync_RefusesADemoApp(t *testing.T) {
+	handler, syncJobRepo, appRepo, _, user, _, app := setupHandlerTest(t)
+
+	app.IsDemo = true
+	app.Name = "[DEMO] Sample App"
+	appRepo.apps[app.ID] = app
+
+	rr := makeRequest(t, handler.EnqueueSync, http.MethodPost,
+		"/api/v1/sync/enqueue/"+app.ID.String(), user,
+		map[string]string{"appID": app.ID.String()})
+
+	if rr.Code < 400 {
+		t.Errorf("enqueueing a sync for a demo app returned %d; a queued job re-ages the demo and publishes its stores to the public Revenue API", rr.Code)
+	}
+	if n := len(syncJobRepo.jobs); n != 0 {
+		t.Errorf("%d sync jobs were created for a demo app", n)
 	}
 }

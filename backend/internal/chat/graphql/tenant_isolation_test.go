@@ -3,6 +3,9 @@ package graphql
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -176,5 +179,86 @@ func TestAuthorizeApp_ReportsDependencyFailureSeparately(t *testing.T) {
 	}
 	if errors.Is(err, ErrNotFound) {
 		t.Error("a database outage was reported as a missing app")
+	}
+}
+
+// The apps query INCLUDES demo apps, mirroring handler.ListApps — it is the
+// switcher's equivalent, so the demo app must be selectable. That makes
+// labelling mandatory: the AI chat reads this type, and without isDemo a chat
+// answer aggregating "your MRR across apps" quotes a seeded demo app's fixture
+// revenue as the developer's own. The HTTP switcher's client can tell them
+// apart because ListApps emits is_demo; the model cannot, and the "[DEMO] "
+// name prefix is not something it is instructed to read.
+func TestApps_LabelsTheDemoApp(t *testing.T) {
+	orgID, accountID := uuid.New(), uuid.New()
+	user := &entity.User{ID: uuid.New(), Email: "dev@example.com"}
+
+	real := &entity.App{ID: uuid.New(), PartnerAccountID: accountID, Name: "Real App"}
+	demo := &entity.App{ID: uuid.New(), PartnerAccountID: accountID, Name: "[DEMO] Sample App", IsDemo: true}
+
+	r := newTestResolver(func(res *Resolver) {
+		res.AppRepo = &mockAppRepo{app: real, apps: []*entity.App{real, demo}}
+		res.PartnerAccountRepo = &orgOnlyPartnerRepo{
+			orgID:   orgID,
+			account: &entity.PartnerAccount{ID: accountID, UserID: user.ID, OrgID: orgID},
+		}
+	})
+
+	apps, err := r.Apps(middleware.SetUserContext(context.Background(), user))
+	if err != nil {
+		t.Fatalf("Apps: %v", err)
+	}
+	if len(apps) != 2 {
+		t.Fatalf("Apps returned %d apps, want 2 — the demo app belongs in the switcher", len(apps))
+	}
+
+	byName := map[string]bool{}
+	for _, a := range apps {
+		byName[a.Name] = a.IsDemo
+	}
+	if byName[real.Name] {
+		t.Errorf("the real app is reported as a demo app")
+	}
+	if !byName[demo.Name] {
+		t.Errorf("the demo app is reported with isDemo=false; the chat model will aggregate its fixture revenue into an answer about the developer's own")
+	}
+}
+
+// isDemo must be SELECTED by the chat modules' hardcoded queries, not merely
+// exist on the type.
+//
+// GraphQL returns only the fields a query asks for. Adding isDemo to the schema
+// and to the resolvers changed nothing for the AI chat, because
+// modules/apps/executor.go and modules/sync/executor.go embed fixed field lists
+// that did not include it — so the model still could not tell a seeded demo app
+// from a real one, which is the entire reason the field was added. A schema
+// field no query selects is reachable only from the Playground.
+func TestChatModuleQueriesSelectIsDemo(t *testing.T) {
+	for _, path := range []string{
+		"../modules/apps/executor.go",
+		"../modules/sync/executor.go",
+	} {
+		src, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := string(src)
+
+		// Every app selection set in these executors must ask for isDemo.
+		for _, marker := range []string{"apps {", "app(id: $id) {"} {
+			rest := text
+			for {
+				idx := strings.Index(rest, marker)
+				if idx < 0 {
+					break
+				}
+				rest = rest[idx+len(marker):]
+				set, _, _ := strings.Cut(rest, "}")
+				if !strings.Contains(set, "isDemo") {
+					t.Errorf("%s: an %q selection set omits isDemo, so the chat model cannot distinguish a demo app: %q",
+						path, marker, strings.TrimSpace(set))
+				}
+			}
+		}
 	}
 }

@@ -38,6 +38,7 @@ type ComplexityRoot struct {
 	App struct {
 		ID              func(childComplexity int) int
 		InstallCount    func(childComplexity int) int
+		IsDemo          func(childComplexity int) int
 		Name            func(childComplexity int) int
 		PartnerAppID    func(childComplexity int) int
 		TrackingEnabled func(childComplexity int) int
@@ -202,6 +203,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.App.InstallCount(childComplexity), true
+	case "App.isDemo":
+		if e.ComplexityRoot.App.IsDemo == nil {
+			break
+		}
+
+		return e.ComplexityRoot.App.IsDemo(childComplexity), true
 	case "App.name":
 		if e.ComplexityRoot.App.Name == nil {
 			break
@@ -1251,6 +1258,35 @@ func (ec *executionContext) fieldContext_App_installCount(_ context.Context, fie
 		IsResolver: false,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _App_isDemo(ctx context.Context, field graphql.CollectedField, obj *App) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_App_isDemo,
+		func(ctx context.Context) (any, error) {
+			return obj.IsDemo, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_App_isDemo(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "App",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
 		},
 	}
 	return fc, nil
@@ -3137,6 +3173,8 @@ func (ec *executionContext) fieldContext_Query_apps(_ context.Context, field gra
 				return ec.fieldContext_App_trackingEnabled(ctx, field)
 			case "installCount":
 				return ec.fieldContext_App_installCount(ctx, field)
+			case "isDemo":
+				return ec.fieldContext_App_isDemo(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type App", field.Name)
 		},
@@ -3179,6 +3217,8 @@ func (ec *executionContext) fieldContext_Query_app(ctx context.Context, field gr
 				return ec.fieldContext_App_trackingEnabled(ctx, field)
 			case "installCount":
 				return ec.fieldContext_App_installCount(ctx, field)
+			case "isDemo":
+				return ec.fieldContext_App_isDemo(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type App", field.Name)
 		},
@@ -5659,6 +5699,11 @@ func (ec *executionContext) _App(ctx context.Context, sel ast.SelectionSet, obj 
 			}
 		case "installCount":
 			out.Values[i] = ec._App_installCount(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "isDemo":
+			out.Values[i] = ec._App_isDemo(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}

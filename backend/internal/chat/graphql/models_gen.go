@@ -16,6 +16,7 @@ type App struct {
 	PartnerAppID    string `json:"partnerAppId"`
 	TrackingEnabled bool   `json:"trackingEnabled"`
 	InstallCount    int    `json:"installCount"`
+	IsDemo          bool   `json:"isDemo"`
 }
 
 type AppSubscription struct {

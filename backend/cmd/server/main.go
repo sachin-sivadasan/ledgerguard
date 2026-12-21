@@ -237,7 +237,9 @@ func run() error {
 		metricsHandler.SetTrendProvider(metricsAggregator)
 		zap.L().Info("Metrics handler initialized with aggregation service")
 	} else {
-		// Fallback to handler without aggregator (will use mock data)
+		// Fallback to a handler with no aggregator. Every metrics route then answers
+		// 503 rather than inventing figures — the fabrication this used to fall back
+		// on was deleted in ADR-055.
 		metricsHandler = handler.NewMetricsHandler(nil, appRepo, partnerRepo)
 		zap.L().Info("Metrics handler initialized (without aggregator)")
 	}
@@ -250,10 +252,14 @@ func run() error {
 	var syncHandler *handler.SyncHandler
 	var syncScheduler *scheduler.SyncScheduler
 	var notificationScheduler *scheduler.NotificationScheduler
+	// Hoisted out of the block below so the demo seeder can reuse the same rebuild
+	// path a real sync uses — the demo app's numbers must come from the production
+	// ledger, not from a second code path.
+	var ledgerService *domainservice.LedgerService
 
 	if txRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil && subscriptionRepo != nil {
 		// Initialize ledger service for rebuilding after sync
-		ledgerService := domainservice.NewLedgerService(txRepo, subscriptionRepo)
+		ledgerService = domainservice.NewLedgerService(txRepo, subscriptionRepo)
 		if snapshotRepo != nil {
 			ledgerService = ledgerService.WithSnapshotRepository(snapshotRepo)
 		}
@@ -553,9 +559,13 @@ func run() error {
 	var auditLoggerMW *revenueMiddleware.AuditLogger
 	var readModelBuilder *apikeysvc.ReadModelBuilder
 	var auditPruners []appservice.NamedAuditPruner // S7: audit-retention prune targets
+	// Hoisted so disabling demo mode can clear the Revenue API's read model. Its
+	// app_id had no foreign key before migration 000050, so nothing cascaded demo
+	// rows away — and this is the table the PUBLIC API serves from.
+	var subStatusRepo *apikeypersist.PostgresSubscriptionStatusRepository
 
 	if db != nil && apiKeySvc != nil && appRepo != nil && partnerRepo != nil {
-		subStatusRepo := apikeypersist.NewPostgresSubscriptionStatusRepository(db.Pool)
+		subStatusRepo = apikeypersist.NewPostgresSubscriptionStatusRepository(db.Pool)
 		usageStatusRepo := apikeypersist.NewPostgresUsageStatusRepository(db.Pool)
 		auditLogRepo := apikeypersist.NewPostgresAuditLogRepository(db.Pool)
 		auditPruners = append(auditPruners, appservice.NamedAuditPruner{Name: "api_audit_log", Prune: auditLogRepo.DeleteOlderThan})
@@ -591,6 +601,27 @@ func run() error {
 	// Wire read model builder into sync service (for direct sync path)
 	if readModelBuilder != nil && syncService != nil {
 		syncService = syncService.WithReadModelBuilder(readModelBuilder)
+	}
+
+	// Initialize demo mode (a seeded app, not fabricated numbers)
+	var demoHandler *handler.DemoHandler
+	if appRepo != nil && txRepo != nil && partnerRepo != nil && ledgerService != nil {
+		if snapshotRepo == nil {
+			// Without a snapshot repository BOTH of the rebuild's snapshot paths
+			// silently no-op, so the demo app would seed with zero metrics: a
+			// dashboard of flat zeros that reads as a real app with no customers.
+			zap.L().Warn("Demo mode disabled: no snapshot repository, so a seeded app would have no metrics")
+		} else {
+			// subStatusRepo may be nil when the Revenue API is not configured; the
+			// service treats that as "no read model to clear".
+			var readModelCleaner appservice.DemoReadModelCleaner
+			if subStatusRepo != nil {
+				readModelCleaner = subStatusRepo
+			}
+			demoService := appservice.NewDemoService(appRepo, txRepo, ledgerService, readModelCleaner)
+			demoHandler = handler.NewDemoHandler(demoService, partnerRepo)
+			zap.L().Info("Demo mode initialized (seeded app)")
+		}
 	}
 
 	// Initialize user preferences handler
@@ -951,6 +982,7 @@ func run() error {
 		IntegrationStatusHandler:       integrationStatusHandler,
 		AppHandler:                     appHandler,
 		MetricsHandler:                 metricsHandler,
+		DemoHandler:                    demoHandler,
 		RevenueHandler:                 revenueHandler,
 		FeeHandler:                     feeHandler,
 		SyncHandler:                    syncHandler,

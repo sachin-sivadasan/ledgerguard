@@ -1439,3 +1439,69 @@ decision only makes the database stop disagreeing with it.
 - The in-memory `[]*entity.Subscription` the rebuild returns now carries **phantom ids** for
   surviving stores: `entity.NewSubscription` mints a UUID that the upsert discards. Nothing
   reads them today; noted at the call site.
+
+### ADR-055: Demo mode is a seeded app, not a set of invented numbers
+
+**Date:** 2026-12-21 · **Status:** Accepted (Stage A shipped, Stage B pending) ·
+**Supersedes the demo behaviour described in** `docs/derivations/demo-mode.md`
+
+**Context.** "Demo mode" meant four code paths that fabricated figures at read time: two on
+the server (`writeMockPeriodMetrics`, and `GetAggregateMetrics`' zero-subscription branch —
+F14, F15), two in the Flutter client (the AI chat's hardcoded financial answers and the fake
+API Keys page — F17, F18). A fifth, `/metrics/latest`, returned nine hardcoded constants
+under a `TODO`. **None of the five was gated on anything**: no demo flag reached them, so
+they served invented revenue to paying customers as fact. A developer could not reconcile
+those numbers against anything, because nothing was behind them, and could not drill from a
+KPI into the stores that produced it, because there were none.
+
+The product need is real: a developer evaluating LedgerGuard before connecting their Partner
+account needs to see what the screens do with data.
+
+**Decision.** A demo app is an **ordinary row in `apps`** flagged `is_demo`, owned by the
+developer's own partner account, holding real `subscriptions`, `transactions` and
+`daily_metrics_snapshot` rows **produced by the production ledger rebuild** from a fixture of
+transactions whose dates are offsets from the seeding instant. Enabling demo mode
+(`POST /api/v1/demo`) deletes any existing demo app and re-seeds; disabling
+(`DELETE /api/v1/demo`) deletes it. Every read path queries it normally. The only
+special-casing is **exclusion**: eleven call sites enumerate a developer's apps, and nine
+must omit the demo app (aggregates, the plan's app limit, onboarding's "has apps" test **and
+its completion precondition**, the public Revenue API ×2, both schedulers, `SyncAllApps`),
+while two — the app switcher and its GraphQL mirror — must include it. The sync and queue
+entry points are guarded separately: they resolve an app by id rather than by enumeration,
+which is why the enumeration alone did not close them.
+
+**Rejected alternatives, and why.**
+
+- **One shared demo app across all accounts.** Cheapest, and the shape that keeps producing
+  defects here: three tenant-isolation bugs fixed this week (F6, F7, F8) were all rows
+  reachable from the wrong account. `FindAllByPartnerAppID` searches *across* accounts and
+  is what both webhook handlers use, so a shared partner GID reintroduces exactly that
+  shape. The demo app's GID is therefore per-account.
+- **Seed once and hide/unhide.** The fixture's dates are offsets from the seeding instant,
+  so a demo app left in place for a year shows every store months past due: the dashboard
+  reads as a dead app and the risk column — the thing demo mode exists to demonstrate — is
+  uniformly CHURNED. Re-seeding on enable also makes the toggle idempotent for free.
+- **Hand-written subscriptions and snapshots.** A fixture that states its own risk states
+  and MRR can contradict its own transactions, and would drift the moment the rebuild
+  changed. Returning transactions only means the demo app's numbers are derived by the same
+  code as a real app's, and a fixture cannot claim a state its charges do not produce.
+
+**Accepted costs, recorded so they are not rediscovered.**
+
+- The demo app inherits every rebuild quirk, including F16 (base price is the last charge
+  amount). That is the point — the demo shows what the product does.
+- **No `shops` row.** `shops` is a global table keyed on `myshopify_domain` with no
+  `app_id`, so two accounts seeding the same demo domain would fight over one row. Demo
+  stores therefore render without logo, country or currency.
+- **No `subscription_events`**, so a demo store's detail timeline is empty.
+- Fees and earnings dates are computed by the **production** calculators. The 0% tier zeroes
+  the revenue share, but `CalculateProcessingFeeCents` applies 2.9% at every tier, so net is
+  gross minus 2.9% — never gross. An earlier draft of this ADR claimed zero fees were "that
+  tier's actual arithmetic", which was false and would have left the demo's Fee Guard
+  reporting a 2.9% discrepancy on every row against the engine that computes it.
+
+**Stage A must not be released to users without Stage B.** Stage A is backend only; the 33
+client-side demo branches and 14 mock files are Stage B, and F17/F18 are untouched and still
+reach paying customers. Between the stages a demo app appears in the switcher as an ordinary
+app, so Stage A ships the minimum server-sourced marker — `is_demo` in the apps response and
+a `[DEMO] ` name prefix — and nothing more.

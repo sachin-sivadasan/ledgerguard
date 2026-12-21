@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
@@ -68,9 +69,12 @@ func (h *OnboardingHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	if lookupErr == nil && partnerAccount != nil {
 		status.HasPartnerAccount = true
 
-		// Check if user has apps
+		// Check if user has apps. A demo app does not count: onboarding's whole job
+		// is getting the developer to connect a REAL app, and letting the sample
+		// satisfy this tells someone who has connected nothing that they are done,
+		// jumping next_step straight to "complete".
 		apps, err := h.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
-		if err == nil && len(apps) > 0 {
+		if err == nil && len(entity.ExcludeDemoApps(apps)) > 0 {
 			status.HasApps = true
 		}
 	}
@@ -126,8 +130,10 @@ func (h *OnboardingHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Same question from the other side: "at least one app" means at least one
+	// real one.
 	apps, err := h.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
-	if err != nil || len(apps) == 0 {
+	if err != nil || len(entity.ExcludeDemoApps(apps)) == 0 {
 		writeOnboardingError(w, http.StatusBadRequest, "must select at least one app before completing onboarding")
 		return
 	}

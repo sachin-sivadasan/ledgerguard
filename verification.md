@@ -526,3 +526,66 @@ Tracks verification points from each implementation plan. Run these after deploy
       does not exist and is the blocker behind F115, UPS-002 and LED-012
 - [ ] The seven §3.1 OAuth rows are left in place pending a decision (F114)
 
+
+## Demo mode as a seeded app — Stage A, backend (2026-12-21)
+
+Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after review (`693e28b`).
+
+- [x] Plan reviewed before any code was written; **four Critical defects found**, all four
+      re-verified by the controller against the code rather than relayed: the rebuild writes one
+      snapshot not a series; Task 2 asserted the wrong `ClassifyRisk`; `TrackingEnabled: false`
+      does not stop a sync; the enumeration is 11 sites, not 7
+- [x] Spec's false justification corrected before implementing — it claimed the product is
+      "already honest after Stage A", which is wrong: F17/F18 are client-side and reach paying
+      customers
+- [x] Task 1: red on all four `SELECT`s and the `INSERT` before the fix
+- [x] Task 2: tests red with `undefined: DemoFixture`; fixture then produced 42 transactions →
+      8 subscriptions, all four risk states, verified by dumping the rebuild's output
+- [x] Task 3 run **before** Task 5, so the exclusion test could not pass for the wrong reason.
+      Fabricated values captured while red and quoted in the commit: 215000 / 0.94 / 86 safe,
+      112261 / 31 subs, and 125000 / 45 / 0.92
+- [x] Task 4: all eight `DemoService` tests red before the service existed. **Both scheduler
+      guards mutation-verified** by reverting them — 4 jobs instead of 2, and a summary sent for
+      `[DEMO] Sample App`
+- [x] Task 5: the enumeration re-run against the tree and reconciled to the plan's table (11
+      sites; `metrics.go`'s site moved after Task 3's deletions, so the plan's line number was stale —
+      reconciled by re-running the grep rather than by trusting it). All four bug-class tests red first, each
+      for its predicted reason
+- [x] `go test ./...` green and `gofmt -l` clean before every one of the six commits
+- [x] Three findings filed from the work: F118 (divergent `ClassifyRisk`), F119 (the missing
+      FK), F120 (`TrackingEnabled` stops only `sync_service`)
+- [ ] **Nothing ran against a database.** Migration 000050 is unexecuted, as is every migration
+      since 000045. The `ON DELETE CASCADE` that `Disable` depends on is emulated in a mock, so
+      a missing cascade in the real schema would not have been caught
+- [ ] **Stage A must not be released without Stage B.** The 33 client demo branches, the 14 mock
+      files and F17/F18 are untouched, and between the stages a demo app appears in the switcher
+      as an ordinary app, marked only by `is_demo` and a `[DEMO] ` name prefix
+- [ ] F118 is filed and **not fixed**. The fixture is kept out of the disagreement (its one
+      cancelled store is also 180 days past due, so both implementations agree) and a test pins
+      that, but the divergence itself is still there
+- [ ] The eleven-site enumeration is reconciled by hand, not by a test. A twelfth caller added
+      later gets no guard
+
+### Whole-branch review of Stage A (2026-12-21)
+
+- [x] A fresh reviewer read the whole branch; **three Critical findings, all real**, each
+      re-verified against the code before acting
+- [x] **C1 was mine, in the worst form:** the Revenue API exclusion was a *comment claiming the
+      filter*, with the filter absent — and I asserted it in the commit message. The lesson from
+      `review-catches-wiring-mistakes` applies one step further back: a comment is not a check,
+      and a commit message is not evidence
+- [x] The test written for C1 found a **second** unfiltered path (`verifyAppAccess`, F122) that
+      the reviewer's `FindByPartnerAccountID` enumeration could not have seen. An enumeration
+      keyed on one accessor cannot close a guarantee
+- [x] C2 and C3 composed: an unguarded `SyncApp` published demo stores into the read model that
+      C1 then served
+- [x] C3 was **hidden by my own test** — `DemoAppGIDIsPerAccount` asserted the GID was
+      per-account (it was) while the colliding primary key went unchecked, and the mock enforces
+      no primary key
+- [x] All three fixes plus all three rollback branches mutation-verified by reverting them
+- [x] Mock scoping corrected (`ReplaceForApp`, `DeleteByAppID`, `FindByAppIDRange` now filter by
+      `app_id`) and `NeverTouchesARealApp` strengthened to actually exercise it
+- [ ] **F123 (I2): the live Flutter client swallows the 503 into zeros**, so the backend's
+      honesty improvement reaches no user in Stage A. Must not be assumed fixed
+- [ ] **F121: `TrackingEnabled` is still unhonoured by `SyncApp`.** Only the `IsDemo` half was
+      closed; a developer who switched tracking off can still force a sync

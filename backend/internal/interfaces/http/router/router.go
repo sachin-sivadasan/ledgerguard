@@ -19,6 +19,7 @@ type Config struct {
 	IntegrationStatusHandler       *handler.IntegrationStatusHandler
 	AppHandler                     *handler.AppHandler
 	MetricsHandler                 *handler.MetricsHandler
+	DemoHandler                    *handler.DemoHandler
 	RevenueHandler                 *handler.RevenueHandler
 	SyncHandler                    *handler.SyncHandler
 	SubscriptionHandler            *handler.SubscriptionHandler
@@ -206,6 +207,17 @@ func New(cfg Config) *chi.Mux {
 				mws = append(mws, cfg.OrgContextMW)
 			}
 			r.With(mws...).Get("/metrics/aggregate", cfg.MetricsHandler.GetAggregateMetrics)
+		}
+
+		// Demo mode toggle (org-scoped when available). The demo app itself is an
+		// ordinary app, so everything else about it goes through /apps.
+		if cfg.DemoHandler != nil && cfg.AuthMW != nil {
+			mws := []func(http.Handler) http.Handler{cfg.AuthMW}
+			if cfg.OrgContextMW != nil {
+				mws = append(mws, cfg.OrgContextMW)
+			}
+			r.With(mws...).Post("/demo", cfg.DemoHandler.Enable)
+			r.With(mws...).Delete("/demo", cfg.DemoHandler.Disable)
 		}
 
 		// App routes (requires auth, org-scoped when available)

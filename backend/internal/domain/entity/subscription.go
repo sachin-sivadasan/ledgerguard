@@ -82,8 +82,16 @@ func (s *Subscription) UpdateFromRecurringCharge(chargeDate time.Time, amountCen
 	s.UpdatedAt = time.Now().UTC()
 }
 
-// ClassifyRisk determines the risk state based on payment history
-// This is the authoritative risk classification per CLAUDE.md
+// ClassifyRisk determines the risk state based on payment history.
+//
+// This is the implementation the LEDGER REBUILD calls, and therefore the one
+// whose answer is persisted and read by every surface. It is NOT the one
+// CLAUDE.md §13 documents: that mirrors service/risk_engine.go, which
+// short-circuits on terminal, frozen and pending status before any timing math,
+// where this method has no status short-circuit at all. So a CANCELLED
+// subscription with a recent charge is CHURNED by the engine and stored SAFE by
+// this method. The divergence is finding F118 and is not yet resolved; an
+// earlier version of this comment claimed this method was the authoritative one.
 func (s *Subscription) ClassifyRisk(now time.Time) {
 	// Active status with recent charge is always safe
 	if s.Status == "ACTIVE" && s.ExpectedNextChargeDate != nil {

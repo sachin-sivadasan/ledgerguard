@@ -803,3 +803,38 @@ Per-app public mobile store identifiers, so LedgerGuard can pull the developer's
 | updated_at | TIMESTAMPTZ | NOW() | |
 
 Set via `PUT /api/v1/apps/{appID}/mobile/links`; read (on-demand fetch) via `GET /api/v1/apps/{appID}/mobile/reviews`.
+
+## Migration 000050 — `apps.is_demo`, and the FK `api_subscription_status` never had (2026-12-21)
+
+```sql
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE api_subscription_status DROP CONSTRAINT IF EXISTS api_subscription_status_app_id_fkey;
+ALTER TABLE api_subscription_status ADD CONSTRAINT api_subscription_status_app_id_fkey
+    FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE;
+```
+
+**`apps.is_demo`** marks a seeded sample app (ADR-055). Its children are real rows derived by
+the production ledger rebuild, so the flag exists only for **exclusion** — from cross-app
+aggregates, the plan's app limit, onboarding's "has apps" test, the public Revenue API and
+both schedulers. No index: `idx_apps_partner_account_id` already covers every query that
+reads it, and nothing filters on `is_demo` alone.
+
+**The foreign key** is the second half, and the more important one.
+`api_subscription_status.app_id` has been a bare `UUID NOT NULL` since migration 000013
+created the table, so **deleting an app never removed its rows from this read model** — and
+it is the table the *public* Revenue API serves from. Disabling demo mode deletes the demo
+app, so without the FK its sample stores would have gone on being returned to API consumers
+after the developer switched demo mode off. `DemoService.Disable` also clears them
+explicitly, but the admin reset and org teardown share the same orphan class, so the
+constraint is the real fix.
+
+Cheap to add **only while the database is empty** (the host was lost in 2026-09 and has not
+been rebuilt). Against populated data this needs a `DELETE FROM api_subscription_status WHERE
+app_id NOT IN (SELECT id FROM apps)` first, or the `ALTER` fails.
+
+`DROP CONSTRAINT IF EXISTS` first because `ADD CONSTRAINT` has no `IF NOT EXISTS` form: a
+migration interrupted after the constraint is built leaves version 50 dirty and the retry
+fails with "already exists". Migrations 45, 48 and 49 guard the same way.
+
+**Not yet run against a database**, as with every migration since 000045.

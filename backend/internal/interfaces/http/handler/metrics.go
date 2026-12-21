@@ -80,23 +80,45 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		})
 	}
 
-	// TODO: Calculate real metrics from transactions
-	// For now, return sample metrics based on app ID
-	metrics := map[string]interface{}{
-		"app_id":                  app.ID.String(),
-		"active_mrr_cents":        125000, // $1,250.00
-		"revenue_at_risk_cents":   15000,  // $150.00
-		"usage_revenue_cents":     35000,  // $350.00
-		"total_revenue_cents":     175000, // $1,750.00
-		"renewal_success_rate":    0.92,   // 92%
-		"safe_count":              45,
-		"one_cycle_missed_count":  5,
-		"two_cycles_missed_count": 2,
-		"churned_count":           3,
+	// This route used to answer with nine hardcoded constants — active_mrr_cents
+	// 125000, 45 safe subscriptions, a 92% renewal rate — under a
+	// "TODO: Calculate real metrics", while firing the real dashboard_viewed event
+	// above. It is the dashboard's own endpoint, so every developer who opened the
+	// dashboard was shown the same invented figures as their own revenue.
+	if h.aggregator == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		return
+	}
+
+	dateRange := valueobject.DateRangeForPreset(valueobject.TimeRangeThisMonth, time.Now().UTC())
+	periodMetrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
+	if err != nil {
+		logging.FromContext(r.Context()).Error("failed to get latest metrics", zap.String("app_id", app.ID.String()), zap.Error(err))
+		writeJSONError(w, http.StatusInternalServerError, "failed to fetch metrics")
+		return
+	}
+
+	// An app with no snapshots has no metrics, and zero is the honest answer. The
+	// response keeps every field so the client renders an empty dashboard rather
+	// than erroring on a missing key.
+	var current entity.MetricsSummary
+	if periodMetrics != nil && periodMetrics.Current != nil {
+		current = *periodMetrics.Current
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(metrics)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"app_id":                  app.ID.String(),
+		"active_mrr_cents":        current.ActiveMRRCents,
+		"revenue_at_risk_cents":   current.RevenueAtRiskCents,
+		"usage_revenue_cents":     current.UsageRevenueCents,
+		"total_revenue_cents":     current.TotalRevenueCents,
+		"renewal_success_rate":    current.RenewalSuccessRate,
+		"safe_count":              current.SafeCount,
+		"one_cycle_missed_count":  current.OneCycleMissedCount,
+		"two_cycles_missed_count": current.TwoCyclesMissedCount,
+		"churned_count":           current.ChurnedCount,
+	})
 }
 
 // trendSnapshotResponse represents a single snapshot in the trend response
@@ -241,10 +263,11 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Check if aggregator is configured
+	// A handler with no aggregator is a server misconfiguration, and zeros would
+	// be a different false statement — "you have no revenue" rather than "we
+	// cannot tell you". main.go's else branch really does pass nil, so say so.
 	if h.aggregator == nil {
-		// Return mock data if aggregator not configured
-		h.writeMockPeriodMetrics(w, dateRange)
+		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
 		return
 	}
 
@@ -256,14 +279,24 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// If no data found for the period, fall back to mock data
+	// No snapshots for the period means no metrics, and the honest answer is
+	// zeros. This branch used to call writeMockPeriodMetrics, which answered
+	// 100000 * (1 + (month-1)*0.05 + (year-2025)*0.60) with a "previous period"
+	// 5% below it — so every app without data showed ~5% month-over-month growth
+	// and a renewal rate creeping toward 98%, with nothing behind it to reconcile
+	// against and no marker in the response to distinguish it (F14).
+	if periodMetrics == nil {
+		// MetricsAggregationService never returns (nil, nil), but the aggregator is
+		// an interface and this file now holds three test doubles for it. Guarded
+		// the same way as GetLatestMetrics rather than differently in the same file.
+		periodMetrics = &entity.PeriodMetrics{Period: dateRange}
+	}
 	if periodMetrics.Current == nil && periodMetrics.Previous == nil {
-		logging.FromContext(r.Context()).Warn("no metrics data found, returning mock data",
+		logging.FromContext(r.Context()).Info("no metrics data for period; returning zeros",
 			zap.String("app_id", app.ID.String()),
 			zap.String("from", dateRange.Start.Format("2006-01-02")),
 			zap.String("to", dateRange.End.Format("2006-01-02")))
-		h.writeMockPeriodMetrics(w, dateRange)
-		return
+		periodMetrics.Current = &entity.MetricsSummary{}
 	}
 
 	// Convert to response
@@ -349,7 +382,15 @@ func (h *MetricsHandler) toMetricsResponse(pm *entity.PeriodMetrics) metricsResp
 
 // AggregateMetricsResponse represents combined metrics across all apps
 type AggregateMetricsResponse struct {
-	AppCount           int                 `json:"app_count"`
+	// AppCount counts the apps whose metrics are actually IN the totals below.
+	// It used to be len(apps), which counted apps whose metrics failed to load
+	// while AverageRenewalRate divided by only the ones that succeeded — so the
+	// response said eight apps over five apps' worth of money, with nothing a
+	// reader could use to tell.
+	AppCount int `json:"app_count"`
+	// AppsUnavailable counts apps whose metrics could not be read. Non-zero means
+	// the totals are incomplete, which is a different statement from "low".
+	AppsUnavailable    int                 `json:"apps_unavailable"`
 	TotalMRRCents      int64               `json:"total_mrr_cents"`
 	TotalAtRiskCents   int64               `json:"total_at_risk_cents"`
 	TotalSubscriptions int                 `json:"total_subscriptions"`
@@ -361,13 +402,18 @@ type AggregateMetricsResponse struct {
 
 // AppMetricsSummary represents quick metrics for a single app
 type AppMetricsSummary struct {
-	ID                string  `json:"id"`
-	Name              string  `json:"name"`
-	MRRCents          int64   `json:"mrr_cents"`
-	AtRiskCents       int64   `json:"at_risk_cents"`
-	SubscriptionCount int     `json:"subscription_count"`
-	AtRiskCount       int     `json:"at_risk_count"`
-	RenewalRate       float64 `json:"renewal_rate"`
+	// MetricsUnavailable marks an app whose metrics could not be fetched. Without
+	// it, a failed fetch is a row of zeros indistinguishable from an app with no
+	// revenue — F15 with the sign flipped: inventing the ABSENCE of revenue
+	// rather than its presence.
+	MetricsUnavailable bool    `json:"metrics_unavailable,omitempty"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	MRRCents           int64   `json:"mrr_cents"`
+	AtRiskCents        int64   `json:"at_risk_cents"`
+	SubscriptionCount  int     `json:"subscription_count"`
+	AtRiskCount        int     `json:"at_risk_count"`
+	RenewalRate        float64 `json:"renewal_rate"`
 }
 
 // GetAggregateMetrics returns combined metrics across all user's apps.
@@ -386,12 +432,29 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The third handler in this file, and until now the one that answered zeros
+	// here. Its two siblings refuse, for the reason spelled out at
+	// GetMetricsByPeriod: with no aggregator configured, zeros say "you have no
+	// revenue" where the truth is "we cannot tell you". main.go's else branch
+	// really does pass nil.
+	if h.aggregator == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		return
+	}
+
 	// Get all user's apps
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to fetch apps")
 		return
 	}
+
+	// This is the developer's "all apps" number — the one they would quote to an
+	// investor or check against their bank. A seeded demo app's revenue in it is
+	// the same defect as the fabrication this handler used to produce, arriving
+	// by a different route. AppCount is derived from this filtered slice, so the
+	// count and the list agree.
+	apps = entity.ExcludeDemoApps(apps)
 
 	if len(apps) == 0 {
 		// Return empty aggregate
@@ -416,6 +479,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	var totalSubs, totalAtRiskCount, totalChurned int
 	var renewalRateSum float64
 	var appsWithMetrics int
+	var appsUnavailable int
 	appSummaries := make([]AppMetricsSummary, 0, len(apps))
 
 	for _, app := range apps {
@@ -425,10 +489,20 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 			Name: app.Name,
 		}
 
-		// Try to get real metrics if aggregator is configured
-		if h.aggregator != nil {
+		{
 			metrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
-			if err == nil && metrics.Current != nil {
+			if err != nil {
+				// Do NOT fold a fetch failure into the total as zero. An app silently
+				// dropping out of the developer's "all apps" number understates their
+				// revenue with nothing in the response to say so.
+				logging.FromContext(r.Context()).Error("failed to load metrics for an app in the aggregate",
+					zap.String("app_id", app.ID.String()), zap.Error(err))
+				summary.MetricsUnavailable = true
+				appsUnavailable++
+				appSummaries = append(appSummaries, summary)
+				continue
+			}
+			if metrics != nil && metrics.Current != nil {
 				summary.MRRCents = metrics.Current.ActiveMRRCents
 				summary.AtRiskCents = metrics.Current.RevenueAtRiskCents
 				summary.SubscriptionCount = metrics.Current.SafeCount + metrics.Current.OneCycleMissedCount +
@@ -446,22 +520,14 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
-		// If no real metrics, use mock data based on app name hash
-		if summary.SubscriptionCount == 0 {
-			hash := hashString(app.Name)
-			summary.MRRCents = int64(50000 + (hash % 100000))
-			summary.AtRiskCents = int64(5000 + (hash % 15000))
-			summary.SubscriptionCount = 20 + (hash % 50)
-			summary.AtRiskCount = 2 + (hash % 8)
-			summary.RenewalRate = 0.85 + float64(hash%15)/100
-
-			totalMRR += summary.MRRCents
-			totalAtRisk += summary.AtRiskCents
-			totalSubs += summary.SubscriptionCount
-			totalAtRiskCount += summary.AtRiskCount
-			renewalRateSum += summary.RenewalRate
-			appsWithMetrics++
-		}
+		// There was a branch here that overwrote the summary whenever
+		// SubscriptionCount was 0, with 50000 + hash(app.Name)%100000 cents of MRR,
+		// 20 + hash%50 subscriptions and a renewal rate of 0.85 + (hash%15)/100.
+		// Its trigger fired even when the aggregator had SUCCEEDED and legitimately
+		// returned zero, so an app with genuinely no subscriptions was given
+		// invented ones — stable per app name, which made them look like data (F15).
+		// An app with no subscriptions contributes nothing; the zero value already
+		// says that.
 
 		appSummaries = append(appSummaries, summary)
 	}
@@ -473,7 +539,8 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	}
 
 	response := AggregateMetricsResponse{
-		AppCount:           len(apps),
+		AppCount:           len(apps) - appsUnavailable,
+		AppsUnavailable:    appsUnavailable,
 		TotalMRRCents:      totalMRR,
 		TotalAtRiskCents:   totalAtRisk,
 		TotalSubscriptions: totalSubs,
@@ -485,103 +552,4 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
-}
-
-// hashString returns a simple hash for consistent mock data generation
-func hashString(s string) int {
-	h := 0
-	for _, c := range s {
-		h = 31*h + int(c)
-		if h < 0 {
-			h = -h
-		}
-	}
-	return h % 1000000
-}
-
-// writeMockPeriodMetrics writes mock data when aggregator is not configured
-// Mock data varies based on the month to simulate realistic period-over-period changes
-func (h *MetricsHandler) writeMockPeriodMetrics(w http.ResponseWriter, dateRange valueobject.DateRange) {
-	// Use month to generate different mock values (simulates growth over time)
-	month := dateRange.Start.Month()
-	year := dateRange.Start.Year()
-
-	// Base values that grow by ~5% each month
-	baseMultiplier := 1.0 + (float64(month-1) * 0.05) + (float64(year-2025) * 0.60)
-
-	currentMRR := int64(float64(100000) * baseMultiplier)
-	currentAtRisk := int64(float64(12000) * baseMultiplier * 0.9) // At risk grows slower
-	currentUsage := int64(float64(28000) * baseMultiplier * 1.1)  // Usage grows faster
-	currentTotal := currentMRR + currentUsage
-	currentSafe := int(float64(40) * baseMultiplier)
-	currentOneCycle := int(float64(4) * baseMultiplier * 0.8)
-	currentTwoCycle := int(float64(2) * baseMultiplier * 0.7)
-	currentChurned := int(float64(3) * baseMultiplier * 0.6)
-	currentRenewalRate := 0.88 + (float64(month) * 0.005) // Slowly improving
-	if currentRenewalRate > 0.98 {
-		currentRenewalRate = 0.98
-	}
-
-	// Previous period (approximately 5% less)
-	prevMultiplier := baseMultiplier * 0.95
-	prevMRR := int64(float64(100000) * prevMultiplier)
-	prevAtRisk := int64(float64(12000) * prevMultiplier * 0.95)
-	prevUsage := int64(float64(28000) * prevMultiplier * 1.05)
-	prevTotal := prevMRR + prevUsage
-	prevSafe := int(float64(40) * prevMultiplier)
-	prevOneCycle := int(float64(4) * prevMultiplier * 0.85)
-	prevTwoCycle := int(float64(2) * prevMultiplier * 0.75)
-	prevChurned := int(float64(3) * prevMultiplier * 0.7)
-	prevRenewalRate := currentRenewalRate - 0.02
-
-	// Calculate deltas
-	activeMRRDelta := (float64(currentMRR-prevMRR) / float64(prevMRR)) * 100
-	revenueAtRiskDelta := (float64(currentAtRisk-prevAtRisk) / float64(prevAtRisk)) * 100
-	usageRevenueDelta := (float64(currentUsage-prevUsage) / float64(prevUsage)) * 100
-	totalRevenueDelta := (float64(currentTotal-prevTotal) / float64(prevTotal)) * 100
-	renewalSuccessDelta := (currentRenewalRate - prevRenewalRate) / prevRenewalRate * 100
-	churnDelta := 0.0
-	if prevChurned > 0 {
-		churnDelta = (float64(currentChurned-prevChurned) / float64(prevChurned)) * 100
-	}
-
-	resp := metricsResponse{
-		Period: periodResponse{
-			Start: dateRange.Start.Format("2006-01-02"),
-			End:   dateRange.End.Format("2006-01-02"),
-		},
-		Current: &metricsSummaryResponse{
-			ActiveMRRCents:       currentMRR,
-			RevenueAtRiskCents:   currentAtRisk,
-			UsageRevenueCents:    currentUsage,
-			TotalRevenueCents:    currentTotal,
-			RenewalSuccessRate:   currentRenewalRate,
-			SafeCount:            currentSafe,
-			OneCycleMissedCount:  currentOneCycle,
-			TwoCyclesMissedCount: currentTwoCycle,
-			ChurnedCount:         currentChurned,
-		},
-		Previous: &metricsSummaryResponse{
-			ActiveMRRCents:       prevMRR,
-			RevenueAtRiskCents:   prevAtRisk,
-			UsageRevenueCents:    prevUsage,
-			TotalRevenueCents:    prevTotal,
-			RenewalSuccessRate:   prevRenewalRate,
-			SafeCount:            prevSafe,
-			OneCycleMissedCount:  prevOneCycle,
-			TwoCyclesMissedCount: prevTwoCycle,
-			ChurnedCount:         prevChurned,
-		},
-		Delta: &metricsDeltaResponse{
-			ActiveMRRPercent:      &activeMRRDelta,
-			RevenueAtRiskPercent:  &revenueAtRiskDelta,
-			UsageRevenuePercent:   &usageRevenueDelta,
-			TotalRevenuePercent:   &totalRevenueDelta,
-			RenewalSuccessPercent: &renewalSuccessDelta,
-			ChurnCountPercent:     &churnDelta,
-		},
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
 }

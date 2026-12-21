@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	domainentity "github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/domain/entity"
 	revrepo "github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/domain/repository"
@@ -130,11 +131,19 @@ func (s *SubscriptionStatusService) getUserApps(ctx context.Context, userID uuid
 		return nil, err
 	}
 
-	// Get all apps for the partner account
+	// Get all apps for the partner account, MINUS any seeded demo app. This is
+	// the PUBLIC Revenue API: a paying consumer integrates against it and
+	// reconciles its figures against their own books, so sample stores reaching it
+	// are worse than a wrong number on a screen — there is no screen to notice
+	// them on. The demo app's rows CAN reach api_subscription_status, because
+	// ReadModelBuilder.RebuildForApp runs per app from POST /sync/{appID} and from
+	// the admin rebuild route, so "the seeder never writes the read model" is not
+	// a guarantee this path may rest on.
 	apps, err := s.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
 	if err != nil {
 		return nil, err
 	}
+	apps = domainentity.ExcludeDemoApps(apps)
 
 	appIDs := make([]uuid.UUID, len(apps))
 	for i, app := range apps {
@@ -149,6 +158,14 @@ func (s *SubscriptionStatusService) verifyAppAccess(ctx context.Context, userID 
 	// Get the app
 	app, err := s.appRepo.FindByID(ctx, appID)
 	if err != nil {
+		return ErrAppAccessDenied
+	}
+
+	// A seeded demo app is never accessible over the public API, even to the
+	// developer who owns it. This is a SECOND path to an app, separate from the
+	// filtered app set in getUserApps: it resolves by id and checks only
+	// ownership, so filtering the app set alone leaves every by-GID lookup open.
+	if app.IsDemo {
 		return ErrAppAccessDenied
 	}
 

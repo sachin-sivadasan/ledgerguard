@@ -2,6 +2,18 @@
 
 Verified against ledgerguard@cd1b7a4, 2026-12-16.
 
+> **Partly superseded 2026-12-21 (Stage A, ADR-055).** Demo mode is now a *seeded app*: an
+> ordinary `apps` row flagged `is_demo`, holding real rows derived by the production ledger
+> rebuild from a fixture. The four server-side ADDs this chain describes are gone —
+> `writeMockPeriodMetrics`, `GetAggregateMetrics`' hash branch and `/metrics/latest`'s nine
+> constants were deleted, and `apps.is_demo` plus `POST`/`DELETE /api/v1/demo` replace them.
+> **The client half is untouched**: the thirty-three booleans, the fourteen mock files, and
+> F17/F18 all still stand exactly as written here, and those are what reach a paying user.
+> This document is NOT rewritten yet, deliberately — Stage B deletes the mock/live boundary
+> that its centrepiece (*Where mock data reaches a live, paying user — seven places*) is
+> about, so the rewrite belongs at the end of Stage B, where it can describe one dataset
+> instead of two.
+
 **This chain explains why LedgerGuard carries two parallel datasets for every screen, why
 "am I in demo mode" is answered by thirty-three independent booleans of which one is
 persisted, and why a partner who connects a real Shopify Partner token through the Connect

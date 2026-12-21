@@ -205,15 +205,18 @@ func (s *Subscription) ApplyEventStatus(newStatus string, eventAt, now time.Time
 		return false
 	}
 
-	terminal := newStatus == "UNINSTALLED" || newStatus == "CANCELLED"
-
 	// A terminal event is overridden only when the subscription shows *current*
 	// billing that post-dates it — a stale/plan-change cancel that active billing
 	// has outlived. See billedSince for the recency bound and the unknown-event-time
 	// fallback.
-	if terminal && s.billedSince(eventAt, now) {
+	//
+	// Rewriting newStatus is the whole effect: the classification below reads
+	// status, so flipping this to ACTIVE is what makes the cancel trap work. A
+	// `terminal` bool used to be carried past this point for the hand-resolved
+	// branch that RiskFromStatusAndTiming replaced; it is gone, because keeping it
+	// in sync with newStatus by hand is exactly how the two drift apart.
+	if (newStatus == "UNINSTALLED" || newStatus == "CANCELLED") && s.billedSince(eventAt, now) {
 		newStatus = "ACTIVE"
-		terminal = false
 	}
 
 	changed := false

@@ -73,6 +73,11 @@ type App {
   partnerAppId: String!
   trackingEnabled: Boolean!
   installCount: Int!
+  # True for a seeded demo app. The apps query INCLUDES demo apps, because it is
+  # the app switcher's equivalent, so an answer that aggregates across apps must
+  # be able to exclude the sample one -- or it quotes fixture revenue as the
+  # developer's own.
+  isDemo: Boolean!
 }
 
 type Metrics {

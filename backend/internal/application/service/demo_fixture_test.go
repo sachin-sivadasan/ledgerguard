@@ -205,3 +205,45 @@ func TestDemoFixture_AllRowsBelongToTheGivenApp(t *testing.T) {
 		}
 	}
 }
+
+// transactions.id is a UUID PRIMARY KEY (migration 000004), and the upsert's
+// conflict target is (app_id, shopify_gid) — so a duplicate id is NOT absorbed by
+// ON CONFLICT and raises a primary-key violation that aborts the whole batch.
+//
+// The fixture derives each id from the transaction's GID, and the GID carries only
+// the store handle and cycle number. Without appID in the derivation, every
+// account's demo app mints the SAME transaction ids: the first account to enable
+// demo mode succeeds and the second gets a 500, with Enable rolling its app back.
+//
+// The GID itself being shared across accounts is fine — migration 000048 dropped
+// the global unique on shopify_gid in favour of (app_id, shopify_gid).
+func TestDemoFixture_TransactionIDsAreScopedToTheApp(t *testing.T) {
+	seededAt := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	mine := DemoFixture(seededAt, uuid.New())
+	theirs := DemoFixture(seededAt, uuid.New())
+
+	if len(mine) != len(theirs) || len(mine) == 0 {
+		t.Fatalf("fixture sizes differ: %d vs %d", len(mine), len(theirs))
+	}
+
+	byID := map[uuid.UUID]string{}
+	for _, tx := range mine {
+		byID[tx.ID] = tx.ShopifyGID
+	}
+	for _, tx := range theirs {
+		if gid, clash := byID[tx.ID]; clash {
+			t.Fatalf("two accounts' demo apps mint the same transactions.id %s (%s and %s); the second Enable fails on the primary key",
+				tx.ID, gid, tx.ShopifyGID)
+		}
+	}
+
+	// Still deterministic per app: the same app seeded twice gets the same ids,
+	// or re-enabling would leave orphans behind rather than updating in place.
+	appID := uuid.New()
+	a, b := DemoFixture(seededAt, appID), DemoFixture(seededAt, appID)
+	for i := range a {
+		if a[i].ID != b[i].ID {
+			t.Errorf("row %d: the same app seeded twice got different ids", i)
+		}
+	}
+}

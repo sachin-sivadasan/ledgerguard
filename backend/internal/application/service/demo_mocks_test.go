@@ -21,18 +21,36 @@ type mockSubscriptionRepoForDemo struct {
 	replaceErr    error
 }
 
+// ReplaceForApp replaces only THIS app's rows, as the real one does ("upsert
+// each by (app_id, myshopify_domain), then delete the rows whose domain is no
+// longer present" — scoped by app_id throughout). An unscoped mock would assign
+// over every app's subscriptions, so a bug that clobbered a real app's rows
+// would look identical to correct behaviour here, which is the exact failure
+// class TestDemoService_NeverTouchesARealApp claims to guard.
 func (m *mockSubscriptionRepoForDemo) ReplaceForApp(ctx context.Context, appID uuid.UUID, subs []*entity.Subscription) error {
 	m.replaceCalls++
 	if m.replaceErr != nil {
 		return m.replaceErr
 	}
-	m.replaced = subs
+	kept := make([]*entity.Subscription, 0, len(m.replaced)+len(subs))
+	for _, s := range m.replaced {
+		if s.AppID != appID {
+			kept = append(kept, s)
+		}
+	}
+	m.replaced = append(kept, subs...)
 	return nil
 }
 
 func (m *mockSubscriptionRepoForDemo) DeleteByAppID(ctx context.Context, appID uuid.UUID) error {
 	m.deletedAppIDs = append(m.deletedAppIDs, appID)
-	m.replaced = nil
+	kept := m.replaced[:0]
+	for _, s := range m.replaced {
+		if s.AppID != appID {
+			kept = append(kept, s)
+		}
+	}
+	m.replaced = kept
 	return nil
 }
 
@@ -268,7 +286,13 @@ func (m *mockSnapshotRepoForDemo) FindByAppIDAndDate(ctx context.Context, appID 
 }
 
 func (m *mockSnapshotRepoForDemo) FindByAppIDRange(ctx context.Context, appID uuid.UUID, from, to time.Time) ([]*entity.DailyMetricsSnapshot, error) {
-	return m.snapshots, nil
+	var out []*entity.DailyMetricsSnapshot
+	for _, s := range m.snapshots {
+		if s.AppID == appID && !s.Date.Before(from) && !s.Date.After(to) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 func (m *mockSnapshotRepoForDemo) FindLatestByAppID(ctx context.Context, appID uuid.UUID) (*entity.DailyMetricsSnapshot, error) {

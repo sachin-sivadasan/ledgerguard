@@ -226,6 +226,14 @@ func TestDemoService_NeverTouchesARealApp(t *testing.T) {
 	if err := h.appRepo.Create(ctx, real); err != nil {
 		t.Fatalf("seed real app: %v", err)
 	}
+	// Give the real app actual subscriptions and snapshots. Without them the
+	// seeder's ReplaceForApp and the cascade are never asked to leave anything
+	// alone, so the test would pass against a repository that clobbered every app.
+	realSub := &entity.Subscription{ID: uuid.New(), AppID: real.ID, MyshopifyDomain: "real-store.myshopify.com", BasePriceCents: 1000}
+	if err := h.subRepo.ReplaceForApp(ctx, real.ID, []*entity.Subscription{realSub}); err != nil {
+		t.Fatalf("seed real subscriptions: %v", err)
+	}
+	h.snapshotRepo.snapshots = append(h.snapshotRepo.snapshots, &entity.DailyMetricsSnapshot{AppID: real.ID, Date: h.now, ActiveMRRCents: 1000})
 
 	if _, err := h.svc.Enable(ctx, h.accountID); err != nil {
 		t.Fatalf("enable: %v", err)
@@ -248,6 +256,67 @@ func TestDemoService_NeverTouchesARealApp(t *testing.T) {
 			t.Error("Disable cleared the real app's read model rows")
 		}
 	}
+
+	var survived bool
+	for _, sub := range h.subRepo.replaced {
+		if sub.AppID == real.ID && sub.MyshopifyDomain == realSub.MyshopifyDomain {
+			survived = true
+		}
+	}
+	if !survived {
+		t.Errorf("the real app's subscriptions were destroyed by the demo toggle (remaining: %d)", len(h.subRepo.replaced))
+	}
+	for _, snap := range h.snapshotRepo.snapshots {
+		if snap.AppID == real.ID {
+			survived = true
+		}
+	}
+	if !survived {
+		t.Error("the real app's snapshots were destroyed by the demo toggle")
+	}
+}
+
+// The rollback's later branches. TestDemoService_FailedEnableLeavesNothingBehind
+// covers the FIRST failure point, where no child rows exist yet; these two are
+// the interesting ones, because by then the transactions (and for the backfill,
+// the subscriptions too) are already committed and the rollback has real rows to
+// leave behind.
+func TestDemoService_LaterFailuresAlsoLeaveNothingBehind(t *testing.T) {
+	t.Run("rebuild fails after the transactions are committed", func(t *testing.T) {
+		h := newDemoHarness(t)
+		h.subRepo.replaceErr = errors.New("deadlock detected")
+
+		if _, err := h.svc.Enable(context.Background(), h.accountID); err == nil {
+			t.Fatal("expected Enable to fail when the rebuild fails")
+		}
+		if got := h.demoApps(t); len(got) != 0 {
+			t.Errorf("a demo app survived a failed rebuild: %+v", got[0])
+		}
+		if len(h.txRepo.transactions) != 0 {
+			t.Errorf("%d transactions survived; the apps cascade should have taken them", len(h.txRepo.transactions))
+		}
+	})
+
+	// upsertErr trips the rebuild's OWN snapshot write, which runs after
+	// ReplaceForApp has committed -- not the historical backfill, which comes
+	// later still. Named for what it actually exercises.
+	t.Run("the snapshot write fails after the subscriptions are committed", func(t *testing.T) {
+		h := newDemoHarness(t)
+		h.snapshotRepo.upsertErr = errors.New("disk full")
+
+		if _, err := h.svc.Enable(context.Background(), h.accountID); err == nil {
+			t.Fatal("expected Enable to fail when the snapshot write fails")
+		}
+		if got := h.demoApps(t); len(got) != 0 {
+			t.Errorf("a demo app survived a failed snapshot write: %+v", got[0])
+		}
+		if len(h.subRepo.replaced) != 0 {
+			t.Errorf("%d subscriptions survived; the apps cascade should have taken them", len(h.subRepo.replaced))
+		}
+		if len(h.snapshotRepo.snapshots) != 0 {
+			t.Errorf("%d snapshots survived", len(h.snapshotRepo.snapshots))
+		}
+	})
 }
 
 // Enable cannot be one database transaction. AppRepository exposes no
@@ -323,5 +392,30 @@ func TestDemoService_SeededAppIsMarkedAndNotTracked(t *testing.T) {
 	}
 	if app.TrackingEnabled {
 		t.Error("the demo app is tracking-enabled; there is nothing at Shopify to sync")
+	}
+}
+
+// SyncAllApps skips demo apps; SyncApp(appID) is addressable on its own, via
+// POST /api/v1/sync/{appID}, POST /api/v1/sync/enqueue/{appID} and the queue
+// worker. Unguarded, a "Sync now" on the demo app does three things at once:
+// re-ages every seeded store against a stale seeding instant (exactly the
+// nightly decay the scheduler guards prevent), rewrites the whole snapshot
+// series on that stale basis, and — through ReadModelBuilder.RebuildForApp —
+// writes eight fake stores into api_subscription_status, which the PUBLIC
+// Revenue API then serves.
+func TestSyncService_SyncAppRefusesADemoApp(t *testing.T) {
+	demo := &entity.App{ID: uuid.New(), PartnerAccountID: uuid.New(), Name: "[DEMO] Sample App", IsDemo: true}
+
+	svc := NewSyncService(
+		&mockTransactionFetcher{},
+		&mockTransactionRepo{},
+		&mockAppRepoForSync{app: demo},
+		&mockPartnerRepoForSync{account: &entity.PartnerAccount{ID: demo.PartnerAccountID}},
+		&mockDecryptorForSync{},
+		nil,
+	)
+
+	if _, err := svc.SyncApp(context.Background(), demo.ID); err == nil {
+		t.Fatal("SyncApp accepted a demo app; a Sync now would re-age the demo and publish its stores to the public Revenue API")
 	}
 }

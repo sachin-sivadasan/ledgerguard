@@ -151,7 +151,14 @@ func demoTransaction(
 	}
 
 	return &entity.Transaction{
-		ID:              uuid.NewSHA1(uuid.NameSpaceDNS, []byte("lg-demo-tx-"+gid)),
+		// Scoped to the app. transactions.id is a UUID PRIMARY KEY and the upsert's
+		// conflict target is (app_id, shopify_gid), so a duplicate id is NOT absorbed
+		// by ON CONFLICT — it raises a primary-key violation that aborts the batch.
+		// Derived from the GID alone, every account's demo app would mint identical
+		// ids and only the first account could ever enable demo mode. The GID itself
+		// is shared across accounts and that is fine: migration 000048 dropped the
+		// global unique on shopify_gid in favour of (app_id, shopify_gid).
+		ID:              uuid.NewSHA1(uuid.NameSpaceDNS, []byte("lg-demo-tx-"+appID.String()+"-"+gid)),
 		AppID:           appID,
 		ShopifyGID:      gid,
 		MyshopifyDomain: domain,

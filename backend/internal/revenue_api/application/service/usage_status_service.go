@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	domainentity "github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/domain/entity"
 	revrepo "github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/domain/repository"
@@ -177,6 +178,7 @@ func (s *UsageStatusService) getUserApps(ctx context.Context, userID uuid.UUID) 
 	if err != nil {
 		return nil, err
 	}
+	apps = domainentity.ExcludeDemoApps(apps)
 
 	appIDs := make([]uuid.UUID, len(apps))
 	for i, app := range apps {
@@ -190,6 +192,14 @@ func (s *UsageStatusService) getUserApps(ctx context.Context, userID uuid.UUID) 
 func (s *UsageStatusService) verifyAppAccess(ctx context.Context, userID uuid.UUID, appID uuid.UUID) error {
 	app, err := s.appRepo.FindByID(ctx, appID)
 	if err != nil {
+		return ErrAppAccessDenied
+	}
+
+	// A seeded demo app is never accessible over the public API, even to the
+	// developer who owns it. This is a SECOND path to an app, separate from the
+	// filtered app set in getUserApps: it resolves by id and checks only
+	// ownership, so filtering the app set alone leaves every by-GID lookup open.
+	if app.IsDemo {
 		return ErrAppAccessDenied
 	}
 

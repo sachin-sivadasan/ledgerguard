@@ -2,7 +2,9 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -176,5 +178,23 @@ func TestAuthorizeApp_ReportsDependencyFailureSeparately(t *testing.T) {
 	}
 	if errors.Is(err, ErrNotFound) {
 		t.Error("a database outage was reported as a missing app")
+	}
+}
+
+// The apps query INCLUDES demo apps, mirroring handler.ListApps — it is the
+// switcher's equivalent, so the demo app must be selectable. That makes
+// labelling mandatory: the AI chat reads this type, and without isDemo a chat
+// answer aggregating "your MRR across apps" quotes a seeded demo app's fixture
+// revenue as the developer's own. The HTTP switcher's client can tell them
+// apart because ListApps emits is_demo; the model cannot, and the "[DEMO] "
+// name prefix is not something it is instructed to read.
+func TestAppType_CarriesIsDemo(t *testing.T) {
+	var a App
+	if _, err := json.Marshal(a); err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	raw, _ := json.Marshal(App{IsDemo: true})
+	if !strings.Contains(string(raw), `"isDemo":true`) {
+		t.Errorf("App does not serialise isDemo: %s", raw)
 	}
 }

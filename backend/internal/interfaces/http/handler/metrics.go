@@ -285,6 +285,12 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 	// 5% below it — so every app without data showed ~5% month-over-month growth
 	// and a renewal rate creeping toward 98%, with nothing behind it to reconcile
 	// against and no marker in the response to distinguish it (F14).
+	if periodMetrics == nil {
+		// MetricsAggregationService never returns (nil, nil), but the aggregator is
+		// an interface and this file now holds three test doubles for it. Guarded
+		// the same way as GetLatestMetrics rather than differently in the same file.
+		periodMetrics = &entity.PeriodMetrics{Period: dateRange}
+	}
 	if periodMetrics.Current == nil && periodMetrics.Previous == nil {
 		logging.FromContext(r.Context()).Info("no metrics data for period; returning zeros",
 			zap.String("app_id", app.ID.String()),
@@ -462,7 +468,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 		// Try to get real metrics if aggregator is configured
 		if h.aggregator != nil {
 			metrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
-			if err == nil && metrics.Current != nil {
+			if err == nil && metrics != nil && metrics.Current != nil {
 				summary.MRRCents = metrics.Current.ActiveMRRCents
 				summary.AtRiskCents = metrics.Current.RevenueAtRiskCents
 				summary.SubscriptionCount = metrics.Current.SafeCount + metrics.Current.OneCycleMissedCount +

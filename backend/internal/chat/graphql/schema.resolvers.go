@@ -372,6 +372,11 @@ func (r *queryResolver) Apps(ctx context.Context) ([]*App, error) {
 			PartnerAppID:    a.PartnerAppID,
 			TrackingEnabled: a.TrackingEnabled,
 			InstallCount:    a.InstallCount,
+			// Demo apps are included above, so they have to be LABELLED here: the
+			// model otherwise aggregates fixture revenue into an answer about the
+			// developer's own, and the "[DEMO] " name prefix is not something it is
+			// instructed to read.
+			IsDemo: a.IsDemo,
 		})
 	}
 	return result, nil
@@ -402,5 +407,3 @@ func (r *queryResolver) App(ctx context.Context, id string) (*App, error) {
 func (r *Resolver) Query() QueryResolver { return &queryResolver{r} }
 
 type queryResolver struct{ *Resolver }
-
-// Helper functions moved to helpers.go

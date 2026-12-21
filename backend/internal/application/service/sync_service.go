@@ -157,6 +157,18 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 		return nil, fmt.Errorf("failed to find app: %w", err)
 	}
 
+	// A demo app has no Shopify app behind it, and this entry point is
+	// addressable per app — POST /api/v1/sync/{appID}, POST
+	// /api/v1/sync/enqueue/{appID} and the queue worker all reach it, so the
+	// IsDemo guard in SyncAllApps does not cover it. Unguarded, one "Sync now"
+	// re-ages every seeded store against a stale seeding instant, rewrites the
+	// snapshot series on that basis, and — through
+	// ReadModelBuilder.RebuildForApp below — publishes the demo's stores into the
+	// table the PUBLIC Revenue API serves from.
+	if app.IsDemo {
+		return nil, fmt.Errorf("cannot sync a demo app: it has no Shopify app behind it (enable demo mode again to re-seed it)")
+	}
+
 	// Get partner account for the app
 	partnerAccount, err := s.getPartnerAccountForApp(ctx, app.PartnerAccountID)
 	if err != nil {

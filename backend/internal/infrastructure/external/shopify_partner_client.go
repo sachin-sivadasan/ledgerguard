@@ -509,6 +509,7 @@ func (c *ShopifyPartnerClient) fetchTransactionPage(
 						createdAt
 						... on AppSubscriptionSale {
 							chargeId
+							billingInterval
 							app { id name }
 							shop {
 								id
@@ -666,7 +667,13 @@ type transactionNode struct {
 	ID        string `json:"id"`
 	CreatedAt string `json:"createdAt"`
 	ChargeID  string `json:"chargeId,omitempty"`
-	App       *struct {
+	// BillingInterval is AppPricingInterval on AppSubscriptionSale: ANNUAL or
+	// EVERY_30_DAYS (the complete enum). Shopify tells us this directly; before
+	// F132 the query did not ask for it and the ledger rebuild inferred it from
+	// the gap between charges, defaulting a single-charge store to MONTHLY — so
+	// an annual store's MRR read 12x too high.
+	BillingInterval string `json:"billingInterval,omitempty"`
+	App             *struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"app,omitempty"`
@@ -761,6 +768,12 @@ func (c *ShopifyPartnerClient) parseTransaction(node transactionNode, appID uuid
 	if node.ChargeID != "" {
 		tx.SubscriptionGID = node.ChargeID
 	}
+
+	// Carried through verbatim. The rebuild maps ANNUAL and EVERY_30_DAYS itself
+	// and prefers this over detectBillingInterval, which only has to guess when
+	// Shopify sends nothing — e.g. a usage or one-time charge, which has no
+	// interval (F132).
+	tx.BillingInterval = node.BillingInterval
 
 	return tx
 }

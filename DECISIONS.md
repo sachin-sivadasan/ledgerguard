@@ -1571,3 +1571,41 @@ commit whose own test plan boasted of catching it: **a guard is worth nothing un
 checked that the real caller takes the path it sits on.** Four of the five instances this
 month were found by review, not by tests, because a test written alongside the guard tends to
 construct the same impossible input the guard assumes.
+
+
+### ADR-057: Take the billing interval from Shopify instead of inferring it
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F132
+
+**Context.** `Subscription.BillingInterval` decides whether `MRRCents()` divides the stored
+price by twelve. It was produced by `LedgerService.detectBillingInterval`, which measures the
+average gap between a store's recurring charges and **returns MONTHLY whenever there are
+fewer than two**. So a store with a single annual charge was stored MONTHLY and its MRR
+reported at the full annual price — twelve times its real monthly value. Measured by
+mutation: a $490/year store returned `MRR = 49000` where the correct figure is `4083`.
+
+The case that triggers it is the worst one available: a developer's *first* annual customer,
+who by definition has one charge and the least history for anyone to sanity-check the number
+against. Every surface that sums MRR inherits it, including the daily snapshot series.
+
+**Decision.** `AppSubscriptionSale` exposes `billingInterval: AppPricingInterval` — `ANNUAL`
+or `EVERY_30_DAYS`, the complete enum, confirmed against the 2026-04 Partner API schema. The
+transactions query now requests it and `parseTransaction` carries it through verbatim. The
+rebuild already preferred `lastRecurring.BillingInterval` over its own detection and already
+mapped both enum values, so no mapping change was needed — **the field simply was never
+asked for.**
+
+`detectBillingInterval` stays as the fallback for a charge Shopify sends no interval for,
+which is the honest use of a heuristic: filling a gap in the data, not overriding data we
+declined to fetch.
+
+**How it was found, which is the part worth keeping.** Not by reading our own code. While
+verifying an unrelated claim — that `AppSubscriptionSale` carries no subscription *status*
+field, which is why ADR-056's rebuild change was withdrawn — the schema page listed
+`billingInterval` two lines above where the status field would have been. The check that
+killed one change found a live money bug in the next field down.
+
+**Guard.** `TestTransactionQueryRequestsBillingInterval` asserts the field is in the query
+text, not merely on the struct. A GraphQL response carries only what the query asked for, so
+a struct tag alone is decorative — the same trap that left `isDemo` on the chat schema for a
+day while no module's query selected it.

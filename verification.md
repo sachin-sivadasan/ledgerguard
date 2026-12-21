@@ -626,3 +626,20 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       and CLAUDE.md §13's note that they "fall through to the days-past-due path" is wrong
 - [ ] **F132:** Shopify exposes `billingInterval` on `AppSubscriptionSale`; we do not request it
       and guess instead, so a single-annual-charge store's MRR is reported 12× too high
+
+
+## Billing interval from Shopify — ADR-057 (2026-12-21)
+
+- [x] Confirmed against the Partner API schema that `AppSubscriptionSale` exposes
+      `billingInterval`, and that `AppPricingInterval` is exactly `ANNUAL | EVERY_30_DAYS`
+- [x] All four tests red first; B-003 printed `MRR = 49000, want 4083` — the bug in one line
+- [x] Both guards mutation-verified separately: deleting the mapper line, and deleting the
+      field from the query text
+- [x] The rebuild already preferred the transaction's interval and already mapped both enum
+      values — **the field was simply never requested**, so no mapping change was needed
+- [x] `detectBillingInterval` kept as the fallback for a charge with genuinely no interval
+- [ ] B-002 checks query text, so it cannot confirm Shopify returns the field on 2026-04 —
+      only a live call against a real Partner account can, and the host is not rebuilt
+- [ ] **An existing store mis-stored as MONTHLY corrects itself on the next rebuild**, which
+      moves its MRR with nothing recording the correction. Same shape as the gap noted for
+      ADR-056's withdrawn change

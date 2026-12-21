@@ -301,10 +301,10 @@
 #### 4.8 Revenue Classification
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| RC-001 | AppSubscriptionSale | RECURRING | ✓ |
-| RC-002 | AppUsageSale | USAGE | ✓ |
-| RC-003 | AppOneTimeSale | ONE_TIME | ✓ |
-| RC-004 | AppRefund | REFUND | ✓ |
+| RC-001 | AppSubscriptionSale | RECURRING | ✓ re-verified 2026-12-21 |
+| RC-002 | AppUsageSale | USAGE | ✓ re-verified 2026-12-21 |
+| RC-003 | AppOneTimeSale | ONE_TIME | ✓ re-verified 2026-12-21 |
+| RC-004 | ~~AppRefund~~ → `AppSaleAdjustment` and `AppSaleCredit` | REFUND | ✓ re-verified 2026-12-21 — **the row named a `__typename` that does not exist**; the two real ones are now covered |
 
 ---
 

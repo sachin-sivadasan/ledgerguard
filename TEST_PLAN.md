@@ -34,6 +34,25 @@
 >    — and RC-001 passes only because `default:` also returns RECURRING, i.e. it would pass if the
 >    whole mapping were deleted. CLAUDE.md §7 requires RECURRING and USAGE never to be mixed.
 >
+> ### Legend, added 2026-12-21
+>
+> - **`✓ Bloc`** — the covering test is in `frontend/app/`, the Bloc app, which is **not deployed**.
+>   Not evidence about `frontend-flutter/`, the app that ships. **321 rows** carry this: FW 200,
+>   FB 94, FE 19, FBLOC 5, FD 3. The prefix→app mapping was confirmed before the relabel — fifteen
+>   rows sampled across the five prefixes (FBLOC and FD exhaustively), every one resolving to
+>   `frontend/app/test/`, zero to `frontend-flutter/test/`. No prefix is mixed.
+>   Most of these describe behaviour that **still ships and is untested in the live app**, not dead
+>   code: `RiskSummary` and `NotificationPreferences` both live on in `frontend-flutter/lib/`
+>   without tests. The two `testWidgets` files in the live app's suite cover a layout regression
+>   and an app-renders smoke test, and correspond to no `FW` row.
+> - **`✓`** — the covering test is in the Go backend or `scripts/`, and the row has **not** been
+>   re-verified unless its own section says so. The 15%–52% figure above is the only measurement
+>   there is.
+>
+> **Caution for anyone editing this file:** `FB` IDs are **not unique** — `FB-080`…`FB-091` appear
+> twice, under both `F1.6 AppSelectionBloc` and `F8. NotificationPreferencesBloc Tests`. A match on
+> `| FB-085 |` hits two different scenarios. Key edits on prefix and line, not on the ID.
+>
 > **Until a row is re-verified, treat its ✓ as a claim.** Recorded as **F111**. The two solid rows in
 > the sample (`Q-074`, `RST-003`) were both written against real mechanisms — Lua against miniredis,
 > and a stubbed `docker` asserting an exit code — which is the shape worth copying.
@@ -83,9 +102,9 @@
 #### 1.0c Frontend Dashboard – Service Unavailable (Bloc)
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FD-001 | API returns 503 | Emits `DashboardServiceUnavailable` state | ✓ |
-| FD-002 | Auto-retry after 503 succeeds | Emits `DashboardLoaded` after retry | ✓ |
-| FD-003 | Max retries exhausted (3×) | Stops retrying after 4 total calls | ✓ |
+| FD-001 | API returns 503 | Emits `DashboardServiceUnavailable` state | ✓ Bloc |
+| FD-002 | Auto-retry after 503 succeeds | Emits `DashboardLoaded` after retry | ✓ Bloc |
+| FD-003 | Max retries exhausted (3×) | Stops retrying after 4 total calls | ✓ Bloc |
 
 #### 1.1 Health Endpoint
 | ID | Scenario | Expected Result | Status |
@@ -368,17 +387,17 @@ go test ./... -race
 #### F1.1 AuthBloc
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-001 | Initial state | AuthInitial | ✓ |
-| FB-002 | AuthCheckRequested user logged in | [AuthLoading, Authenticated] | ✓ |
-| FB-003 | AuthCheckRequested user not logged in | [AuthLoading, Unauthenticated] | ✓ |
-| FB-004 | SignInWithEmail success | [AuthLoading, Authenticated] | ✓ |
-| FB-005 | SignInWithEmail invalid credentials | [AuthLoading, AuthError] | ✓ |
-| FB-006 | SignInWithEmail user not found | [AuthLoading, AuthError] | ✓ |
-| FB-007 | SignInWithGoogle success | [AuthLoading, Authenticated] | ✓ |
-| FB-008 | SignInWithGoogle cancelled | [AuthLoading, Unauthenticated] | ✓ |
-| FB-009 | SignInWithGoogle failure | [AuthLoading, AuthError] | ✓ |
-| FB-010 | SignOut success | [AuthLoading, Unauthenticated] | ✓ |
-| FB-011 | SignOut failure | [AuthLoading, AuthError] | ✓ |
+| FB-001 | Initial state | AuthInitial | ✓ Bloc |
+| FB-002 | AuthCheckRequested user logged in | [AuthLoading, Authenticated] | ✓ Bloc |
+| FB-003 | AuthCheckRequested user not logged in | [AuthLoading, Unauthenticated] | ✓ Bloc |
+| FB-004 | SignInWithEmail success | [AuthLoading, Authenticated] | ✓ Bloc |
+| FB-005 | SignInWithEmail invalid credentials | [AuthLoading, AuthError] | ✓ Bloc |
+| FB-006 | SignInWithEmail user not found | [AuthLoading, AuthError] | ✓ Bloc |
+| FB-007 | SignInWithGoogle success | [AuthLoading, Authenticated] | ✓ Bloc |
+| FB-008 | SignInWithGoogle cancelled | [AuthLoading, Unauthenticated] | ✓ Bloc |
+| FB-009 | SignInWithGoogle failure | [AuthLoading, AuthError] | ✓ Bloc |
+| FB-010 | SignOut success | [AuthLoading, Unauthenticated] | ✓ Bloc |
+| FB-011 | SignOut failure | [AuthLoading, AuthError] | ✓ Bloc |
 
 #### F1.2 OnboardingBloc
 | ID | Scenario | Expected Result | Status |
@@ -390,14 +409,14 @@ go test ./... -race
 #### F1.3 DashboardBloc
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-030 | Initial state | DashboardInitial | ✓ |
-| FB-031 | Load metrics success | [Loading, Loaded] | ✓ |
-| FB-032 | Load metrics failure | [Loading, Error] | ✓ |
-| FB-033 | Load metrics empty | [Loading, Empty] | ✓ |
-| FB-034 | Refresh metrics success | [Loaded(refreshing), Loaded] | ✓ |
-| FB-035 | Refresh metrics failure | [Loaded(refreshing), Loaded] keeps data | ✓ |
-| FB-036 | Refresh when not loaded | Triggers load | ✓ |
-| FB-037 | Refresh returns empty | [Loaded(refreshing), Empty] | ✓ |
+| FB-030 | Initial state | DashboardInitial | ✓ Bloc |
+| FB-031 | Load metrics success | [Loading, Loaded] | ✓ Bloc |
+| FB-032 | Load metrics failure | [Loading, Error] | ✓ Bloc |
+| FB-033 | Load metrics empty | [Loading, Empty] | ✓ Bloc |
+| FB-034 | Refresh metrics success | [Loaded(refreshing), Loaded] | ✓ Bloc |
+| FB-035 | Refresh metrics failure | [Loaded(refreshing), Loaded] keeps data | ✓ Bloc |
+| FB-036 | Refresh when not loaded | Triggers load | ✓ Bloc |
+| FB-037 | Refresh returns empty | [Loaded(refreshing), Empty] | ✓ Bloc |
 
 #### F1.4 SubscriptionBloc
 | ID | Scenario | Expected Result | Status |
@@ -409,32 +428,32 @@ go test ./... -race
 #### F1.5 PartnerIntegrationBloc
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-070 | Initial state | PartnerIntegrationInitial | ✓ |
-| FB-071 | CheckStatus when connected | [Loading, Connected] | ✓ |
-| FB-072 | CheckStatus when not connected | [Loading, NotConnected] | ✓ |
-| FB-073 | CheckStatus failure | [Loading, Error] | ✓ |
-| FB-074 | ConnectWithOAuth success | [Loading, Success] | ✓ |
-| FB-075 | ConnectWithOAuth failure | [Loading, Error] | ✓ |
-| FB-076 | SaveManualToken success | [Loading, Success] | ✓ |
-| FB-077 | SaveManualToken invalid | [Loading, Error] | ✓ |
-| FB-078 | Disconnect success | [Loading, NotConnected] | ✓ |
-| FB-079 | Disconnect failure | [Loading, Error] | ✓ |
+| FB-070 | Initial state | PartnerIntegrationInitial | ✓ Bloc |
+| FB-071 | CheckStatus when connected | [Loading, Connected] | ✓ Bloc |
+| FB-072 | CheckStatus when not connected | [Loading, NotConnected] | ✓ Bloc |
+| FB-073 | CheckStatus failure | [Loading, Error] | ✓ Bloc |
+| FB-074 | ConnectWithOAuth success | [Loading, Success] | ✓ Bloc |
+| FB-075 | ConnectWithOAuth failure | [Loading, Error] | ✓ Bloc |
+| FB-076 | SaveManualToken success | [Loading, Success] | ✓ Bloc |
+| FB-077 | SaveManualToken invalid | [Loading, Error] | ✓ Bloc |
+| FB-078 | Disconnect success | [Loading, NotConnected] | ✓ Bloc |
+| FB-079 | Disconnect failure | [Loading, Error] | ✓ Bloc |
 
 #### F1.6 AppSelectionBloc
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-080 | Initial state | AppSelectionInitial | ✓ |
-| FB-081 | FetchApps success | [Loading, Loaded] | ✓ |
-| FB-082 | FetchApps with previous selection | [Loading, Loaded(selectedApp)] | ✓ |
-| FB-083 | FetchApps no apps | [Loading, Error] | ✓ |
-| FB-084 | FetchApps failure | [Loading, Error] | ✓ |
-| FB-085 | AppSelected updates state | Loaded with selectedApp | ✓ |
-| FB-086 | AppSelected in wrong state | No change | ✓ |
-| FB-087 | ConfirmSelection success | [Saving, Confirmed] | ✓ |
-| FB-088 | ConfirmSelection failure | [Saving, Error] | ✓ |
-| FB-089 | ConfirmSelection no selection | No change | ✓ |
-| FB-090 | LoadSelectedApp exists | [Confirmed] | ✓ |
-| FB-091 | LoadSelectedApp not exists | No change | ✓ |
+| FB-080 | Initial state | AppSelectionInitial | ✓ Bloc |
+| FB-081 | FetchApps success | [Loading, Loaded] | ✓ Bloc |
+| FB-082 | FetchApps with previous selection | [Loading, Loaded(selectedApp)] | ✓ Bloc |
+| FB-083 | FetchApps no apps | [Loading, Error] | ✓ Bloc |
+| FB-084 | FetchApps failure | [Loading, Error] | ✓ Bloc |
+| FB-085 | AppSelected updates state | Loaded with selectedApp | ✓ Bloc |
+| FB-086 | AppSelected in wrong state | No change | ✓ Bloc |
+| FB-087 | ConfirmSelection success | [Saving, Confirmed] | ✓ Bloc |
+| FB-088 | ConfirmSelection failure | [Saving, Error] | ✓ Bloc |
+| FB-089 | ConfirmSelection no selection | No change | ✓ Bloc |
+| FB-090 | LoadSelectedApp exists | [Confirmed] | ✓ Bloc |
+| FB-091 | LoadSelectedApp not exists | No change | ✓ Bloc |
 
 ---
 
@@ -485,203 +504,203 @@ go test ./... -race
 #### F4.2 LoginPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-010 | Renders email and password fields | Two TextFormFields visible | ✓ |
-| FW-011 | Renders login button | Sign In button visible | ✓ |
-| FW-012 | Renders Google sign in button | Continue with Google visible | ✓ |
-| FW-013 | Renders signup link | Don't have an account? + Sign Up | ✓ |
-| FW-014 | Shows loading indicator | CircularProgressIndicator when AuthLoading | ✓ |
-| FW-015 | Shows error message | Error text when AuthError | ✓ |
-| FW-016 | Dispatches SignInWithEmail | Event added on button tap | ✓ |
-| FW-017 | Dispatches SignInWithGoogle | Event added on Google button tap | ✓ |
-| FW-018 | Disables buttons when loading | onPressed is null | ✓ |
+| FW-010 | Renders email and password fields | Two TextFormFields visible | ✓ Bloc |
+| FW-011 | Renders login button | Sign In button visible | ✓ Bloc |
+| FW-012 | Renders Google sign in button | Continue with Google visible | ✓ Bloc |
+| FW-013 | Renders signup link | Don't have an account? + Sign Up | ✓ Bloc |
+| FW-014 | Shows loading indicator | CircularProgressIndicator when AuthLoading | ✓ Bloc |
+| FW-015 | Shows error message | Error text when AuthError | ✓ Bloc |
+| FW-016 | Dispatches SignInWithEmail | Event added on button tap | ✓ Bloc |
+| FW-017 | Dispatches SignInWithGoogle | Event added on Google button tap | ✓ Bloc |
+| FW-018 | Disables buttons when loading | onPressed is null | ✓ Bloc |
 
 #### F4.3 SignupPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-020 | Renders email and password fields | Two TextFormFields visible | ✓ |
-| FW-021 | Renders create account button | Create Account button visible | ✓ |
-| FW-022 | Renders Google sign up button | Continue with Google visible | ✓ |
-| FW-023 | Renders login link | Already have an account? + Sign In | ✓ |
-| FW-024 | Shows loading indicator | CircularProgressIndicator when AuthLoading | ✓ |
-| FW-025 | Shows error message | Error text when AuthError | ✓ |
-| FW-026 | Dispatches SignInWithGoogle | Event added on Google button tap | ✓ |
-| FW-027 | Disables buttons when loading | onPressed is null | ✓ |
+| FW-020 | Renders email and password fields | Two TextFormFields visible | ✓ Bloc |
+| FW-021 | Renders create account button | Create Account button visible | ✓ Bloc |
+| FW-022 | Renders Google sign up button | Continue with Google visible | ✓ Bloc |
+| FW-023 | Renders login link | Already have an account? + Sign In | ✓ Bloc |
+| FW-024 | Shows loading indicator | CircularProgressIndicator when AuthLoading | ✓ Bloc |
+| FW-025 | Shows error message | Error text when AuthError | ✓ Bloc |
+| FW-026 | Dispatches SignInWithGoogle | Event added on Google button tap | ✓ Bloc |
+| FW-027 | Disables buttons when loading | onPressed is null | ✓ Bloc |
 
 #### F4.4 RoleGuard Widget
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-030 | Shows child for owner when owner required | Child visible | ✓ |
-| FW-031 | Hides child for admin when owner required | Child hidden | ✓ |
-| FW-032 | Shows child for owner when admin required | Child visible | ✓ |
-| FW-033 | Shows child for admin when admin required | Child visible | ✓ |
-| FW-034 | Shows fallback when role not met | Fallback widget visible | ✓ |
-| FW-035 | Shows nothing when role not loaded | SizedBox.shrink | ✓ |
-| FW-036 | Shows loading when showLoading true | CircularProgressIndicator | ✓ |
+| FW-030 | Shows child for owner when owner required | Child visible | ✓ Bloc |
+| FW-031 | Hides child for admin when owner required | Child hidden | ✓ Bloc |
+| FW-032 | Shows child for owner when admin required | Child visible | ✓ Bloc |
+| FW-033 | Shows child for admin when admin required | Child visible | ✓ Bloc |
+| FW-034 | Shows fallback when role not met | Fallback widget visible | ✓ Bloc |
+| FW-035 | Shows nothing when role not loaded | SizedBox.shrink | ✓ Bloc |
+| FW-036 | Shows loading when showLoading true | CircularProgressIndicator | ✓ Bloc |
 
 #### F4.5 ProGuard Widget
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-040 | Shows child for Pro tier | Child visible | ✓ |
-| FW-041 | Hides child for Starter tier | Child hidden | ✓ |
-| FW-042 | Shows fallback for Starter tier | Fallback widget visible | ✓ |
+| FW-040 | Shows child for Pro tier | Child visible | ✓ Bloc |
+| FW-041 | Hides child for Starter tier | Child hidden | ✓ Bloc |
+| FW-042 | Shows fallback for Starter tier | Fallback widget visible | ✓ Bloc |
 
 #### F4.6 ManualIntegrationPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-050 | Shows content for owner | Form fields visible | ✓ |
-| FW-051 | Shows content for admin | Form fields visible | ✓ |
-| FW-052 | Shows loading while role loading | CircularProgressIndicator | ✓ |
-| FW-053 | Shows access denied for non-admin | Access denied message | ✓ |
+| FW-050 | Shows content for owner | Form fields visible | ✓ Bloc |
+| FW-051 | Shows content for admin | Form fields visible | ✓ Bloc |
+| FW-052 | Shows loading while role loading | CircularProgressIndicator | ✓ Bloc |
+| FW-053 | Shows access denied for non-admin | Access denied message | ✓ Bloc |
 
 #### F4.7 PartnerIntegrationPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-060 | Renders page title | "Partner Integration" visible | ✓ |
-| FW-061 | Renders OAuth connect button | "Connect Shopify Partner" visible | ✓ |
-| FW-062 | Dispatches ConnectWithOAuth | Event added on button tap | ✓ |
-| FW-063 | Shows Manual Token for admin | Form fields visible for admin | ✓ |
-| FW-064 | Shows Manual Token for owner | Form fields visible for owner | ✓ |
-| FW-065 | Hides Manual Token when role not loaded | Form hidden | ✓ |
-| FW-066 | Dispatches SaveManualToken | Event added with form values | ✓ |
-| FW-067 | Validates Partner ID required | Error message shown | ✓ |
-| FW-068 | Validates API Token required | Error message shown | ✓ |
-| FW-069 | Shows loading indicator | CircularProgressIndicator when loading | ✓ |
-| FW-070 | Shows connected state | Partner ID and Disconnect visible | ✓ |
-| FW-071 | Dispatches Disconnect | Event added on button tap | ✓ |
-| FW-072 | Shows error message | Error text when error state | ✓ |
-| FW-073 | Shows success state | Connected card visible | ✓ |
-| FW-074 | Hides buttons when loading | Connect buttons not visible | ✓ |
-| FW-075 | Checks status on init | Event added on page load | ✓ |
+| FW-060 | Renders page title | "Partner Integration" visible | ✓ Bloc |
+| FW-061 | Renders OAuth connect button | "Connect Shopify Partner" visible | ✓ Bloc |
+| FW-062 | Dispatches ConnectWithOAuth | Event added on button tap | ✓ Bloc |
+| FW-063 | Shows Manual Token for admin | Form fields visible for admin | ✓ Bloc |
+| FW-064 | Shows Manual Token for owner | Form fields visible for owner | ✓ Bloc |
+| FW-065 | Hides Manual Token when role not loaded | Form hidden | ✓ Bloc |
+| FW-066 | Dispatches SaveManualToken | Event added with form values | ✓ Bloc |
+| FW-067 | Validates Partner ID required | Error message shown | ✓ Bloc |
+| FW-068 | Validates API Token required | Error message shown | ✓ Bloc |
+| FW-069 | Shows loading indicator | CircularProgressIndicator when loading | ✓ Bloc |
+| FW-070 | Shows connected state | Partner ID and Disconnect visible | ✓ Bloc |
+| FW-071 | Dispatches Disconnect | Event added on button tap | ✓ Bloc |
+| FW-072 | Shows error message | Error text when error state | ✓ Bloc |
+| FW-073 | Shows success state | Connected card visible | ✓ Bloc |
+| FW-074 | Hides buttons when loading | Connect buttons not visible | ✓ Bloc |
+| FW-075 | Checks status on init | Event added on page load | ✓ Bloc |
 
 #### F4.8 AppSelectionPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-080 | Renders page title | "Select App" visible | ✓ |
-| FW-081 | Fetches apps on init | FetchAppsRequested dispatched | ✓ |
-| FW-082 | Shows loading indicator | CircularProgressIndicator when loading | ✓ |
-| FW-083 | Shows error message | Error text when error state | ✓ |
-| FW-084 | Dispatches FetchApps on retry | Event added on retry tap | ✓ |
-| FW-085 | Shows list of apps | App names visible | ✓ |
-| FW-086 | Shows app descriptions | Description text visible | ✓ |
-| FW-087 | Shows install counts | Install count visible | ✓ |
-| FW-088 | Dispatches AppSelected on tap | Event added with app | ✓ |
-| FW-089 | Shows Confirm button when selected | "Confirm Selection" visible | ✓ |
-| FW-090 | Hides Confirm button when not selected | Button not visible | ✓ |
-| FW-091 | Dispatches ConfirmSelection | Event added on confirm tap | ✓ |
-| FW-092 | Shows saving indicator | "Saving..." text visible | ✓ |
-| FW-093 | Disables selection when saving | Taps don't dispatch events | ✓ |
-| FW-094 | Shows selected app indicator | Check icon visible | ✓ |
+| FW-080 | Renders page title | "Select App" visible | ✓ Bloc |
+| FW-081 | Fetches apps on init | FetchAppsRequested dispatched | ✓ Bloc |
+| FW-082 | Shows loading indicator | CircularProgressIndicator when loading | ✓ Bloc |
+| FW-083 | Shows error message | Error text when error state | ✓ Bloc |
+| FW-084 | Dispatches FetchApps on retry | Event added on retry tap | ✓ Bloc |
+| FW-085 | Shows list of apps | App names visible | ✓ Bloc |
+| FW-086 | Shows app descriptions | Description text visible | ✓ Bloc |
+| FW-087 | Shows install counts | Install count visible | ✓ Bloc |
+| FW-088 | Dispatches AppSelected on tap | Event added with app | ✓ Bloc |
+| FW-089 | Shows Confirm button when selected | "Confirm Selection" visible | ✓ Bloc |
+| FW-090 | Hides Confirm button when not selected | Button not visible | ✓ Bloc |
+| FW-091 | Dispatches ConfirmSelection | Event added on confirm tap | ✓ Bloc |
+| FW-092 | Shows saving indicator | "Saving..." text visible | ✓ Bloc |
+| FW-093 | Disables selection when saving | Taps don't dispatch events | ✓ Bloc |
+| FW-094 | Shows selected app indicator | Check icon visible | ✓ Bloc |
 
 #### F4.9 DashboardPage
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-100 | Renders page title | "Executive Dashboard" visible | ✓ |
-| FW-101 | Fetches metrics on init | LoadDashboardRequested dispatched | ✓ |
-| FW-102 | Shows loading indicator | CircularProgressIndicator when loading | ✓ |
-| FW-103 | Shows error message | Error text when error state | ✓ |
-| FW-104 | Dispatches LoadDashboard on retry | Event added on retry tap | ✓ |
-| FW-105 | Empty state shows message | "No Metrics Yet" visible | ✓ |
-| FW-106 | Empty state shows sync button | "Sync Data" button visible | ✓ |
-| FW-107 | Empty state dispatches refresh | RefreshDashboardRequested on tap | ✓ |
-| FW-108 | Empty state custom message | Custom message visible | ✓ |
-| FW-109 | Displays Renewal Success Rate | Rate percentage visible | ✓ |
-| FW-106 | Displays Active MRR | MRR value visible | ✓ |
-| FW-107 | Displays Revenue at Risk | Risk value visible | ✓ |
-| FW-108 | Displays Churned metrics | Churned value and count visible | ✓ |
-| FW-109 | Displays Usage Revenue | Usage value visible | ✓ |
-| FW-110 | Displays Total Revenue | Total revenue value visible | ✓ |
-| FW-111 | Displays Revenue Mix chart | Recurring/Usage/One-time visible | ✓ |
-| FW-112 | Displays Risk Distribution chart | Safe/At Risk/Critical visible | ✓ |
-| FW-113 | Displays risk counts | Count numbers visible | ✓ |
-| FW-114 | Shows refresh button | Refresh icon in app bar | ✓ |
-| FW-115 | Dispatches Refresh on tap | RefreshDashboardRequested dispatched | ✓ |
-| FW-116 | Shows loading when refreshing | Progress indicator when refreshing | ✓ |
-| FW-117 | Disables refresh when refreshing | Refresh icon hidden | ✓ |
-| FW-118 | Displays Primary KPIs header | Section header visible | ✓ |
-| FW-119 | Displays Revenue & Risk header | Section header visible | ✓ |
-| FW-120 | Shows settings button | Settings icon in app bar | ✓ |
+| FW-100 | Renders page title | "Executive Dashboard" visible | ✓ Bloc |
+| FW-101 | Fetches metrics on init | LoadDashboardRequested dispatched | ✓ Bloc |
+| FW-102 | Shows loading indicator | CircularProgressIndicator when loading | ✓ Bloc |
+| FW-103 | Shows error message | Error text when error state | ✓ Bloc |
+| FW-104 | Dispatches LoadDashboard on retry | Event added on retry tap | ✓ Bloc |
+| FW-105 | Empty state shows message | "No Metrics Yet" visible | ✓ Bloc |
+| FW-106 | Empty state shows sync button | "Sync Data" button visible | ✓ Bloc |
+| FW-107 | Empty state dispatches refresh | RefreshDashboardRequested on tap | ✓ Bloc |
+| FW-108 | Empty state custom message | Custom message visible | ✓ Bloc |
+| FW-109 | Displays Renewal Success Rate | Rate percentage visible | ✓ Bloc |
+| FW-106 | Displays Active MRR | MRR value visible | ✓ Bloc |
+| FW-107 | Displays Revenue at Risk | Risk value visible | ✓ Bloc |
+| FW-108 | Displays Churned metrics | Churned value and count visible | ✓ Bloc |
+| FW-109 | Displays Usage Revenue | Usage value visible | ✓ Bloc |
+| FW-110 | Displays Total Revenue | Total revenue value visible | ✓ Bloc |
+| FW-111 | Displays Revenue Mix chart | Recurring/Usage/One-time visible | ✓ Bloc |
+| FW-112 | Displays Risk Distribution chart | Safe/At Risk/Critical visible | ✓ Bloc |
+| FW-113 | Displays risk counts | Count numbers visible | ✓ Bloc |
+| FW-114 | Shows refresh button | Refresh icon in app bar | ✓ Bloc |
+| FW-115 | Dispatches Refresh on tap | RefreshDashboardRequested dispatched | ✓ Bloc |
+| FW-116 | Shows loading when refreshing | Progress indicator when refreshing | ✓ Bloc |
+| FW-117 | Disables refresh when refreshing | Refresh icon hidden | ✓ Bloc |
+| FW-118 | Displays Primary KPIs header | Section header visible | ✓ Bloc |
+| FW-119 | Displays Revenue & Risk header | Section header visible | ✓ Bloc |
+| FW-120 | Shows settings button | Settings icon in app bar | ✓ Bloc |
 
 #### F4.10 PreferencesBloc
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-070 | Initial state | PreferencesInitial | ✓ |
-| FB-071 | Load preferences success | [Loading, Loaded] | ✓ |
-| FB-072 | Load preferences failure | [Loading, Error] | ✓ |
-| FB-073 | Add primary KPI | KPI added to preferences | ✓ |
-| FB-074 | Add duplicate KPI | KPI not duplicated | ✓ |
-| FB-075 | Max 4 KPIs enforced | No more than 4 KPIs | ✓ |
-| FB-076 | Remove primary KPI | KPI removed | ✓ |
-| FB-077 | Remove non-existent KPI | No change | ✓ |
-| FB-078 | Reorder KPIs | KPIs reordered correctly | ✓ |
-| FB-079 | Toggle secondary widget (disable) | Widget disabled | ✓ |
-| FB-080 | Toggle secondary widget (enable) | Widget enabled | ✓ |
-| FB-081 | Save preferences success | [Saving, Saved, Loaded] | ✓ |
-| FB-082 | Save preferences failure | [Saving, Error, Loaded] | ✓ |
-| FB-083 | Reset preferences | Defaults restored | ✓ |
+| FB-070 | Initial state | PreferencesInitial | ✓ Bloc |
+| FB-071 | Load preferences success | [Loading, Loaded] | ✓ Bloc |
+| FB-072 | Load preferences failure | [Loading, Error] | ✓ Bloc |
+| FB-073 | Add primary KPI | KPI added to preferences | ✓ Bloc |
+| FB-074 | Add duplicate KPI | KPI not duplicated | ✓ Bloc |
+| FB-075 | Max 4 KPIs enforced | No more than 4 KPIs | ✓ Bloc |
+| FB-076 | Remove primary KPI | KPI removed | ✓ Bloc |
+| FB-077 | Remove non-existent KPI | No change | ✓ Bloc |
+| FB-078 | Reorder KPIs | KPIs reordered correctly | ✓ Bloc |
+| FB-079 | Toggle secondary widget (disable) | Widget disabled | ✓ Bloc |
+| FB-080 | Toggle secondary widget (enable) | Widget enabled | ✓ Bloc |
+| FB-081 | Save preferences success | [Saving, Saved, Loaded] | ✓ Bloc |
+| FB-082 | Save preferences failure | [Saving, Error, Loaded] | ✓ Bloc |
+| FB-083 | Reset preferences | Defaults restored | ✓ Bloc |
 
 #### F4.11 DashboardConfigDialog
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-130 | Shows loading state | CircularProgressIndicator visible | ✓ |
-| FW-131 | Shows error with retry | Error message and retry button | ✓ |
-| FW-132 | Shows preferences when loaded | Configuration UI visible | ✓ |
-| FW-133 | Displays all primary KPIs | KPI list visible | ✓ |
-| FW-134 | Displays all secondary widgets | Widget toggles visible | ✓ |
-| FW-135 | Shows unsaved changes indicator | "Unsaved changes" text | ✓ |
-| FW-136 | Remove KPI dispatches event | RemovePrimaryKpiRequested | ✓ |
-| FW-137 | Toggle widget dispatches event | ToggleSecondaryWidgetRequested | ✓ |
-| FW-138 | Save button disabled when no changes | Button disabled | ✓ |
-| FW-139 | Save button enabled when changes | Button enabled | ✓ |
-| FW-140 | Reset button dispatches event | ResetPreferencesRequested | ✓ |
-| FW-141 | Shows KPI count | "(N/4)" format | ✓ |
-| FW-142 | Shows Add KPI when under max | "Add KPI" button visible | ✓ |
-| FW-143 | Hides Add KPI when at max | Button hidden | ✓ |
-| FW-144 | Shows saving indicator | CircularProgressIndicator in button | ✓ |
+| FW-130 | Shows loading state | CircularProgressIndicator visible | ✓ Bloc |
+| FW-131 | Shows error with retry | Error message and retry button | ✓ Bloc |
+| FW-132 | Shows preferences when loaded | Configuration UI visible | ✓ Bloc |
+| FW-133 | Displays all primary KPIs | KPI list visible | ✓ Bloc |
+| FW-134 | Displays all secondary widgets | Widget toggles visible | ✓ Bloc |
+| FW-135 | Shows unsaved changes indicator | "Unsaved changes" text | ✓ Bloc |
+| FW-136 | Remove KPI dispatches event | RemovePrimaryKpiRequested | ✓ Bloc |
+| FW-137 | Toggle widget dispatches event | ToggleSecondaryWidgetRequested | ✓ Bloc |
+| FW-138 | Save button disabled when no changes | Button disabled | ✓ Bloc |
+| FW-139 | Save button enabled when changes | Button enabled | ✓ Bloc |
+| FW-140 | Reset button dispatches event | ResetPreferencesRequested | ✓ Bloc |
+| FW-141 | Shows KPI count | "(N/4)" format | ✓ Bloc |
+| FW-142 | Shows Add KPI when under max | "Add KPI" button visible | ✓ Bloc |
+| FW-143 | Hides Add KPI when at max | Button hidden | ✓ Bloc |
+| FW-144 | Shows saving indicator | CircularProgressIndicator in button | ✓ Bloc |
 
 #### F4.12 RiskBloc
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-090 | Initial state | RiskInitial | ✓ |
-| FB-091 | Load success | [Loading, Loaded] | ✓ |
-| FB-092 | Load returns null | [Loading, Empty] | ✓ |
-| FB-093 | Load returns empty data | [Loading, Empty] | ✓ |
-| FB-094 | Load fails | [Loading, Error] | ✓ |
-| FB-095 | Refresh success | [Loaded(refreshing), Loaded] | ✓ |
-| FB-096 | Refresh fails | [Loaded(refreshing), Loaded] with original data | ✓ |
-| FB-097 | Refresh when not loaded | Triggers load | ✓ |
+| FB-090 | Initial state | RiskInitial | ✓ Bloc |
+| FB-091 | Load success | [Loading, Loaded] | ✓ Bloc |
+| FB-092 | Load returns null | [Loading, Empty] | ✓ Bloc |
+| FB-093 | Load returns empty data | [Loading, Empty] | ✓ Bloc |
+| FB-094 | Load fails | [Loading, Error] | ✓ Bloc |
+| FB-095 | Refresh success | [Loaded(refreshing), Loaded] | ✓ Bloc |
+| FB-096 | Refresh fails | [Loaded(refreshing), Loaded] with original data | ✓ Bloc |
+| FB-097 | Refresh when not loaded | Triggers load | ✓ Bloc |
 
 #### F4.13 RiskSummary Entity
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FE-010 | totalSubscriptions calculation | Sum of all counts | ✓ |
-| FE-011 | percentFor calculation | Correct percentage | ✓ |
-| FE-012 | atRiskCount calculation | oneCycle + twoCycles | ✓ |
-| FE-013 | formattedRevenueAtRisk | Currency format | ✓ |
-| FE-014 | hasData check | true when total > 0 | ✓ |
+| FE-010 | totalSubscriptions calculation | Sum of all counts | ✓ Bloc |
+| FE-011 | percentFor calculation | Correct percentage | ✓ Bloc |
+| FE-012 | atRiskCount calculation | oneCycle + twoCycles | ✓ Bloc |
+| FE-013 | formattedRevenueAtRisk | Currency format | ✓ Bloc |
+| FE-014 | hasData check | true when total > 0 | ✓ Bloc |
 
 #### F4.14 RiskBreakdownPage
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-150 | Shows loading state | CircularProgressIndicator visible | ✓ |
-| FW-151 | Shows empty state | "No Risk Data" message | ✓ |
-| FW-152 | Shows error with retry | Error message and retry button | ✓ |
-| FW-153 | Shows app bar title | "Risk Breakdown" visible | ✓ |
-| FW-154 | Shows total subscriptions | Count displayed | ✓ |
-| FW-155 | Shows revenue at risk | Currency value displayed | ✓ |
-| FW-156 | Shows distribution section | Section header visible | ✓ |
-| FW-157 | Shows breakdown by state | Section header visible | ✓ |
-| FW-158 | Shows all risk states | SAFE, ONE_CYCLE_MISSED, etc. | ✓ |
-| FW-159 | Shows legend items | Color legend visible | ✓ |
-| FW-160 | Shows refresh button | Refresh icon in app bar | ✓ |
-| FW-161 | Dispatches refresh on tap | RefreshRiskSummaryRequested | ✓ |
-| FW-162 | Shows loading when refreshing | Progress indicator in app bar | ✓ |
-| FW-163 | Shows pie chart | CustomPaint widget visible | ✓ |
-| FW-164 | Shows risk state descriptions | Description text visible | ✓ |
+| FW-150 | Shows loading state | CircularProgressIndicator visible | ✓ Bloc |
+| FW-151 | Shows empty state | "No Risk Data" message | ✓ Bloc |
+| FW-152 | Shows error with retry | Error message and retry button | ✓ Bloc |
+| FW-153 | Shows app bar title | "Risk Breakdown" visible | ✓ Bloc |
+| FW-154 | Shows total subscriptions | Count displayed | ✓ Bloc |
+| FW-155 | Shows revenue at risk | Currency value displayed | ✓ Bloc |
+| FW-156 | Shows distribution section | Section header visible | ✓ Bloc |
+| FW-157 | Shows breakdown by state | Section header visible | ✓ Bloc |
+| FW-158 | Shows all risk states | SAFE, ONE_CYCLE_MISSED, etc. | ✓ Bloc |
+| FW-159 | Shows legend items | Color legend visible | ✓ Bloc |
+| FW-160 | Shows refresh button | Refresh icon in app bar | ✓ Bloc |
+| FW-161 | Dispatches refresh on tap | RefreshRiskSummaryRequested | ✓ Bloc |
+| FW-162 | Shows loading when refreshing | Progress indicator in app bar | ✓ Bloc |
+| FW-163 | Shows pie chart | CustomPaint widget visible | ✓ Bloc |
+| FW-164 | Shows risk state descriptions | Description text visible | ✓ Bloc |
 
 ---
 
@@ -689,17 +708,17 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-050 | Initial state | RoleInitial | ✓ |
-| FB-051 | FetchRole success (owner) | [RoleLoading, RoleLoaded] | ✓ |
-| FB-052 | FetchRole success (admin) | [RoleLoading, RoleLoaded] | ✓ |
-| FB-053 | FetchRole profile not found | [RoleLoading, RoleError] | ✓ |
-| FB-054 | FetchRole unauthorized | [RoleLoading, RoleError] | ✓ |
-| FB-055 | ClearRole clears cache | [RoleInitial] | ✓ |
-| FB-056 | RoleLoaded.isOwner for owner | true | ✓ |
-| FB-057 | RoleLoaded.isOwner for admin | false | ✓ |
-| FB-058 | RoleLoaded.isPro for pro tier | true | ✓ |
-| FB-059 | RoleLoaded.isPro for starter tier | false | ✓ |
-| FB-060 | RoleLoaded.hasRole checks permission | Correct permission check | ✓ |
+| FB-050 | Initial state | RoleInitial | ✓ Bloc |
+| FB-051 | FetchRole success (owner) | [RoleLoading, RoleLoaded] | ✓ Bloc |
+| FB-052 | FetchRole success (admin) | [RoleLoading, RoleLoaded] | ✓ Bloc |
+| FB-053 | FetchRole profile not found | [RoleLoading, RoleError] | ✓ Bloc |
+| FB-054 | FetchRole unauthorized | [RoleLoading, RoleError] | ✓ Bloc |
+| FB-055 | ClearRole clears cache | [RoleInitial] | ✓ Bloc |
+| FB-056 | RoleLoaded.isOwner for owner | true | ✓ Bloc |
+| FB-057 | RoleLoaded.isOwner for admin | false | ✓ Bloc |
+| FB-058 | RoleLoaded.isPro for pro tier | true | ✓ Bloc |
+| FB-059 | RoleLoaded.isPro for starter tier | false | ✓ Bloc |
+| FB-060 | RoleLoaded.hasRole checks permission | Correct permission check | ✓ Bloc |
 
 ---
 
@@ -707,35 +726,35 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-070 | Initial state | InsightInitial | ✓ |
-| FB-071 | LoadInsight success | [InsightLoading, InsightLoaded] | ✓ |
-| FB-072 | LoadInsight returns null | [InsightLoading, InsightEmpty] | ✓ |
-| FB-073 | LoadInsight throws InsightException | [InsightLoading, InsightError] | ✓ |
-| FB-074 | LoadInsight throws generic exception | [InsightLoading, InsightError] | ✓ |
-| FB-075 | RefreshInsight success | [Loaded(refreshing), Loaded] | ✓ |
-| FB-076 | RefreshInsight fails with InsightException | [Loaded(refreshing), Loaded(same)] | ✓ |
-| FB-077 | RefreshInsight fails with generic exception | [Loaded(refreshing), Loaded(same)] | ✓ |
-| FB-078 | RefreshInsight from non-loaded state | Triggers LoadInsight | ✓ |
-| FB-079 | RefreshInsight returns null | [Loaded(refreshing), InsightEmpty] | ✓ |
+| FB-070 | Initial state | InsightInitial | ✓ Bloc |
+| FB-071 | LoadInsight success | [InsightLoading, InsightLoaded] | ✓ Bloc |
+| FB-072 | LoadInsight returns null | [InsightLoading, InsightEmpty] | ✓ Bloc |
+| FB-073 | LoadInsight throws InsightException | [InsightLoading, InsightError] | ✓ Bloc |
+| FB-074 | LoadInsight throws generic exception | [InsightLoading, InsightError] | ✓ Bloc |
+| FB-075 | RefreshInsight success | [Loaded(refreshing), Loaded] | ✓ Bloc |
+| FB-076 | RefreshInsight fails with InsightException | [Loaded(refreshing), Loaded(same)] | ✓ Bloc |
+| FB-077 | RefreshInsight fails with generic exception | [Loaded(refreshing), Loaded(same)] | ✓ Bloc |
+| FB-078 | RefreshInsight from non-loaded state | Triggers LoadInsight | ✓ Bloc |
+| FB-079 | RefreshInsight returns null | [Loaded(refreshing), InsightEmpty] | ✓ Bloc |
 
 #### F6.1 DailyInsight Entity
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FE-020 | fromJson parses correctly | All fields parsed | ✓ |
-| FE-021 | fromJson handles missing key_points | Empty list | ✓ |
-| FE-022 | fromJson handles missing summary | Empty string | ✓ |
-| FE-023 | hasKeyPoints returns correct value | true/false based on list | ✓ |
-| FE-024 | formattedGeneratedAt for recent | "X min ago" | ✓ |
-| FE-025 | formattedGeneratedAt for hours ago | "X hours ago" | ✓ |
+| FE-020 | fromJson parses correctly | All fields parsed | ✓ Bloc |
+| FE-021 | fromJson handles missing key_points | Empty list | ✓ Bloc |
+| FE-022 | fromJson handles missing summary | Empty string | ✓ Bloc |
+| FE-023 | hasKeyPoints returns correct value | true/false based on list | ✓ Bloc |
+| FE-024 | formattedGeneratedAt for recent | "X min ago" | ✓ Bloc |
+| FE-025 | formattedGeneratedAt for hours ago | "X hours ago" | ✓ Bloc |
 
 #### F6.2 InsightException Classes
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FE-030 | NoAppSelectedInsightException | Correct message and code | ✓ |
-| FE-031 | UnauthorizedInsightException | Correct message and code | ✓ |
-| FE-032 | ProRequiredInsightException | Correct message and code | ✓ |
+| FE-030 | NoAppSelectedInsightException | Correct message and code | ✓ Bloc |
+| FE-031 | UnauthorizedInsightException | Correct message and code | ✓ Bloc |
+| FE-032 | ProRequiredInsightException | Correct message and code | ✓ Bloc |
 
 ---
 
@@ -743,20 +762,20 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-170 | Shows nothing for InsightInitial | SizedBox.shrink | ✓ |
-| FW-171 | Shows loading state with shimmer | Shimmer placeholders visible | ✓ |
-| FW-172 | Shows nothing for InsightEmpty | Card hidden | ✓ |
-| FW-173 | Shows nothing for InsightError | Card hidden | ✓ |
-| FW-174 | Shows insight card when loaded | Card with summary visible | ✓ |
-| FW-175 | Shows key takeaways when present | Bullet points visible | ✓ |
-| FW-176 | Hides key takeaways when empty | Section not visible | ✓ |
-| FW-177 | Shows AI icon | auto_awesome icon visible | ✓ |
-| FW-178 | Shows refresh button when loaded | Refresh icon visible | ✓ |
-| FW-179 | Shows spinner when refreshing | CircularProgressIndicator | ✓ |
-| FW-180 | Can collapse and expand card | AnimatedCrossFade toggles | ✓ |
-| FW-181 | Loads insight on init | LoadInsightRequested dispatched | ✓ |
-| FW-182 | Triggers refresh on button tap | RefreshInsightRequested dispatched | ✓ |
-| FW-183 | Shows generated time | "Generated X ago" visible | ✓ |
+| FW-170 | Shows nothing for InsightInitial | SizedBox.shrink | ✓ Bloc |
+| FW-171 | Shows loading state with shimmer | Shimmer placeholders visible | ✓ Bloc |
+| FW-172 | Shows nothing for InsightEmpty | Card hidden | ✓ Bloc |
+| FW-173 | Shows nothing for InsightError | Card hidden | ✓ Bloc |
+| FW-174 | Shows insight card when loaded | Card with summary visible | ✓ Bloc |
+| FW-175 | Shows key takeaways when present | Bullet points visible | ✓ Bloc |
+| FW-176 | Hides key takeaways when empty | Section not visible | ✓ Bloc |
+| FW-177 | Shows AI icon | auto_awesome icon visible | ✓ Bloc |
+| FW-178 | Shows refresh button when loaded | Refresh icon visible | ✓ Bloc |
+| FW-179 | Shows spinner when refreshing | CircularProgressIndicator | ✓ Bloc |
+| FW-180 | Can collapse and expand card | AnimatedCrossFade toggles | ✓ Bloc |
+| FW-181 | Loads insight on init | LoadInsightRequested dispatched | ✓ Bloc |
+| FW-182 | Triggers refresh on button tap | RefreshInsightRequested dispatched | ✓ Bloc |
+| FW-183 | Shows generated time | "Generated X ago" visible | ✓ Bloc |
 
 ---
 
@@ -764,26 +783,26 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FB-080 | Initial state | NotificationPreferencesInitial | ✓ |
-| FB-081 | Load success | [Loading, Loaded] | ✓ |
-| FB-082 | Load fails | [Loading, Error] | ✓ |
-| FB-083 | Load generic exception | [Loading, Error] | ✓ |
-| FB-084 | Toggle critical alerts | Updates preferences | ✓ |
-| FB-085 | Toggle daily summary | Updates preferences | ✓ |
-| FB-086 | Update summary time | Updates preferences | ✓ |
-| FB-087 | Save success | [Loaded(saving), Saved, Loaded] | ✓ |
-| FB-088 | Save fails | [Loaded(saving), Error, Loaded] | ✓ |
-| FB-089 | Does nothing when not loaded | No state change | ✓ |
+| FB-080 | Initial state | NotificationPreferencesInitial | ✓ Bloc |
+| FB-081 | Load success | [Loading, Loaded] | ✓ Bloc |
+| FB-082 | Load fails | [Loading, Error] | ✓ Bloc |
+| FB-083 | Load generic exception | [Loading, Error] | ✓ Bloc |
+| FB-084 | Toggle critical alerts | Updates preferences | ✓ Bloc |
+| FB-085 | Toggle daily summary | Updates preferences | ✓ Bloc |
+| FB-086 | Update summary time | Updates preferences | ✓ Bloc |
+| FB-087 | Save success | [Loaded(saving), Saved, Loaded] | ✓ Bloc |
+| FB-088 | Save fails | [Loaded(saving), Error, Loaded] | ✓ Bloc |
+| FB-089 | Does nothing when not loaded | No state change | ✓ Bloc |
 
 #### F8.1 NotificationPreferences Entity
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FE-040 | fromJson parses correctly | All fields parsed | ✓ |
-| FE-041 | fromJson handles missing values | Defaults used | ✓ |
-| FE-042 | toJson serializes correctly | Correct JSON | ✓ |
-| FE-043 | copyWith creates copy | Updated values | ✓ |
-| FE-044 | formattedTime returns correct | "9:30 AM" format | ✓ |
+| FE-040 | fromJson parses correctly | All fields parsed | ✓ Bloc |
+| FE-041 | fromJson handles missing values | Defaults used | ✓ Bloc |
+| FE-042 | toJson serializes correctly | Correct JSON | ✓ Bloc |
+| FE-043 | copyWith creates copy | Updated values | ✓ Bloc |
+| FE-044 | formattedTime returns correct | "9:30 AM" format | ✓ Bloc |
 
 ---
 
@@ -791,25 +810,25 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-190 | Shows app bar title | "Notification Settings" visible | ✓ |
-| FW-191 | Loads preferences on init | LoadRequested dispatched | ✓ |
-| FW-192 | Shows loading indicator | CircularProgressIndicator | ✓ |
-| FW-193 | Shows error state with retry | Error message and button | ✓ |
-| FW-194 | Shows critical alerts section | Toggle visible | ✓ |
-| FW-195 | Shows daily summary section | Toggle and time picker | ✓ |
-| FW-196 | Shows save button | Save Changes visible | ✓ |
-| FW-197 | Save disabled when no changes | onPressed is null | ✓ |
-| FW-198 | Save enabled when has changes | onPressed is not null | ✓ |
-| FW-199 | Shows unsaved changes indicator | Warning text visible | ✓ |
-| FW-200 | Shows saving indicator | Progress in button | ✓ |
-| FW-201 | Dispatches toggle critical | Event dispatched | ✓ |
-| FW-202 | Dispatches toggle summary | Event dispatched | ✓ |
-| FW-203 | Dispatches save | Event dispatched | ✓ |
-| FW-204 | Time picker shows formatted time | "9:00 AM" visible | ✓ |
-| FW-205 | Time picker disabled when summary off | onPressed is null | ✓ |
-| FW-206 | Time picker enabled when summary on | onPressed is not null | ✓ |
-| FW-207 | Shows correct switch values | Initial values shown | ✓ |
-| FW-208 | Shows disabled switch values | Disabled values shown | ✓ |
+| FW-190 | Shows app bar title | "Notification Settings" visible | ✓ Bloc |
+| FW-191 | Loads preferences on init | LoadRequested dispatched | ✓ Bloc |
+| FW-192 | Shows loading indicator | CircularProgressIndicator | ✓ Bloc |
+| FW-193 | Shows error state with retry | Error message and button | ✓ Bloc |
+| FW-194 | Shows critical alerts section | Toggle visible | ✓ Bloc |
+| FW-195 | Shows daily summary section | Toggle and time picker | ✓ Bloc |
+| FW-196 | Shows save button | Save Changes visible | ✓ Bloc |
+| FW-197 | Save disabled when no changes | onPressed is null | ✓ Bloc |
+| FW-198 | Save enabled when has changes | onPressed is not null | ✓ Bloc |
+| FW-199 | Shows unsaved changes indicator | Warning text visible | ✓ Bloc |
+| FW-200 | Shows saving indicator | Progress in button | ✓ Bloc |
+| FW-201 | Dispatches toggle critical | Event dispatched | ✓ Bloc |
+| FW-202 | Dispatches toggle summary | Event dispatched | ✓ Bloc |
+| FW-203 | Dispatches save | Event dispatched | ✓ Bloc |
+| FW-204 | Time picker shows formatted time | "9:00 AM" visible | ✓ Bloc |
+| FW-205 | Time picker disabled when summary off | onPressed is null | ✓ Bloc |
+| FW-206 | Time picker enabled when summary on | onPressed is not null | ✓ Bloc |
+| FW-207 | Shows correct switch values | Initial values shown | ✓ Bloc |
+| FW-208 | Shows disabled switch values | Disabled values shown | ✓ Bloc |
 
 ---
 
@@ -817,26 +836,26 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-210 | Shows app bar title | "Profile" visible | ✓ |
-| FW-211 | Shows loading when unauthenticated | CircularProgressIndicator | ✓ |
-| FW-212 | Shows loading when role loading | CircularProgressIndicator | ✓ |
-| FW-213 | Shows error state | Error message visible | ✓ |
-| FW-214 | Shows user email | Email address visible | ✓ |
-| FW-215 | Shows user initials in avatar | First 2 chars visible | ✓ |
-| FW-216 | Shows role badge for owner | "Owner" badge visible | ✓ |
-| FW-217 | Shows role badge for admin | "Admin" badge visible | ✓ |
-| FW-218 | Shows plan badge for pro | "Pro" badge visible | ✓ |
-| FW-219 | Shows plan badge for free | "Free" badge visible | ✓ |
-| FW-220 | Shows upgrade card for free tier | "Upgrade to Pro" visible | ✓ |
-| FW-221 | Hides upgrade card for pro tier | Upgrade card not visible | ✓ |
-| FW-222 | Shows coming soon snackbar on upgrade | Snackbar message | ✓ |
-| FW-223 | Shows notification settings link | Link visible | ✓ |
-| FW-224 | Shows logout button | "Log Out" visible | ✓ |
-| FW-225 | Shows logout confirmation dialog | Dialog with confirm/cancel | ✓ |
-| FW-226 | Dismisses dialog on cancel | Dialog hidden | ✓ |
-| FW-227 | Dispatches SignOutRequested on confirm | Event dispatched | ✓ |
-| FW-228 | Shows account section | Section header visible | ✓ |
-| FW-229 | Shows settings section | Section header visible | ✓ |
+| FW-210 | Shows app bar title | "Profile" visible | ✓ Bloc |
+| FW-211 | Shows loading when unauthenticated | CircularProgressIndicator | ✓ Bloc |
+| FW-212 | Shows loading when role loading | CircularProgressIndicator | ✓ Bloc |
+| FW-213 | Shows error state | Error message visible | ✓ Bloc |
+| FW-214 | Shows user email | Email address visible | ✓ Bloc |
+| FW-215 | Shows user initials in avatar | First 2 chars visible | ✓ Bloc |
+| FW-216 | Shows role badge for owner | "Owner" badge visible | ✓ Bloc |
+| FW-217 | Shows role badge for admin | "Admin" badge visible | ✓ Bloc |
+| FW-218 | Shows plan badge for pro | "Pro" badge visible | ✓ Bloc |
+| FW-219 | Shows plan badge for free | "Free" badge visible | ✓ Bloc |
+| FW-220 | Shows upgrade card for free tier | "Upgrade to Pro" visible | ✓ Bloc |
+| FW-221 | Hides upgrade card for pro tier | Upgrade card not visible | ✓ Bloc |
+| FW-222 | Shows coming soon snackbar on upgrade | Snackbar message | ✓ Bloc |
+| FW-223 | Shows notification settings link | Link visible | ✓ Bloc |
+| FW-224 | Shows logout button | "Log Out" visible | ✓ Bloc |
+| FW-225 | Shows logout confirmation dialog | Dialog with confirm/cancel | ✓ Bloc |
+| FW-226 | Dismisses dialog on cancel | Dialog hidden | ✓ Bloc |
+| FW-227 | Dispatches SignOutRequested on confirm | Event dispatched | ✓ Bloc |
+| FW-228 | Shows account section | Section header visible | ✓ Bloc |
+| FW-229 | Shows settings section | Section header visible | ✓ Bloc |
 
 ---
 
@@ -858,80 +877,80 @@ go test ./... -race
 #### F12.1 ErrorStateWidget
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-230 | Renders title and message | Both text visible | ✓ |
-| FW-231 | Shows retry button when onRetry provided | Button visible and clickable | ✓ |
-| FW-232 | Hides retry button when onRetry null | Button not visible | ✓ |
-| FW-233 | Uses custom icon | Custom icon visible | ✓ |
+| FW-230 | Renders title and message | Both text visible | ✓ Bloc |
+| FW-231 | Shows retry button when onRetry provided | Button visible and clickable | ✓ Bloc |
+| FW-232 | Hides retry button when onRetry null | Button not visible | ✓ Bloc |
+| FW-233 | Uses custom icon | Custom icon visible | ✓ Bloc |
 
 #### F12.2 EmptyStateWidget
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-234 | Renders title, message, and icon | All visible | ✓ |
-| FW-235 | Shows action button when provided | Button visible and clickable | ✓ |
-| FW-236 | Hides action button when not provided | Button not visible | ✓ |
+| FW-234 | Renders title, message, and icon | All visible | ✓ Bloc |
+| FW-235 | Shows action button when provided | Button visible and clickable | ✓ Bloc |
+| FW-236 | Hides action button when not provided | Button not visible | ✓ Bloc |
 
 #### F12.3 SectionHeader
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-237 | Renders title | Title text visible | ✓ |
-| FW-238 | Renders trailing widget | Trailing widget visible | ✓ |
+| FW-237 | Renders title | Title text visible | ✓ Bloc |
+| FW-238 | Renders trailing widget | Trailing widget visible | ✓ Bloc |
 
 #### F12.4 StatusBadge
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-239 | Renders label and color | Label with colored background | ✓ |
-| FW-240 | Renders icon when provided | Icon visible | ✓ |
+| FW-239 | Renders label and color | Label with colored background | ✓ Bloc |
+| FW-240 | Renders icon when provided | Icon visible | ✓ Bloc |
 
 #### F12.5 RoleBadge
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-241 | Renders owner badge | "Owner" text with primary color | ✓ |
-| FW-242 | Renders admin badge | "Admin" text with secondary color | ✓ |
+| FW-241 | Renders owner badge | "Owner" text with primary color | ✓ Bloc |
+| FW-242 | Renders admin badge | "Admin" text with secondary color | ✓ Bloc |
 
 #### F12.6 PlanBadge
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-243 | Renders pro badge | "Pro" text with star icon | ✓ |
-| FW-244 | Renders free badge | "Free" text with star outline | ✓ |
+| FW-243 | Renders pro badge | "Pro" text with star icon | ✓ Bloc |
+| FW-244 | Renders free badge | "Free" text with star outline | ✓ Bloc |
 
 #### F12.7 RiskBadge
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-245 | Renders safe badge | "Safe" text with green color | ✓ |
-| FW-246 | Renders one cycle missed badge | Text with warning color | ✓ |
-| FW-247 | Renders two cycles missed badge | Text with danger color | ✓ |
-| FW-248 | Renders churned badge | "Churned" text with grey color | ✓ |
+| FW-245 | Renders safe badge | "Safe" text with green color | ✓ Bloc |
+| FW-246 | Renders one cycle missed badge | Text with warning color | ✓ Bloc |
+| FW-247 | Renders two cycles missed badge | Text with danger color | ✓ Bloc |
+| FW-248 | Renders churned badge | "Churned" text with grey color | ✓ Bloc |
 
 #### F12.8 InfoTile
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-249 | Renders icon, label, and value | All visible | ✓ |
-| FW-250 | Renders trailing widget | Trailing visible | ✓ |
-| FW-251 | Handles tap | Callback invoked | ✓ |
+| FW-249 | Renders icon, label, and value | All visible | ✓ Bloc |
+| FW-250 | Renders trailing widget | Trailing visible | ✓ Bloc |
+| FW-251 | Handles tap | Callback invoked | ✓ Bloc |
 
 #### F12.9 NavigationTile
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-252 | Renders with chevron icon | Chevron visible | ✓ |
-| FW-253 | Handles tap | Callback invoked | ✓ |
+| FW-252 | Renders with chevron icon | Chevron visible | ✓ Bloc |
+| FW-253 | Handles tap | Callback invoked | ✓ Bloc |
 
 #### F12.10 LoadingOverlay
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-254 | Shows child when not loading | Child visible, no spinner | ✓ |
-| FW-255 | Shows overlay when loading | Spinner visible over child | ✓ |
-| FW-256 | Shows message when provided | Message text visible | ✓ |
+| FW-254 | Shows child when not loading | Child visible, no spinner | ✓ Bloc |
+| FW-255 | Shows overlay when loading | Spinner visible over child | ✓ Bloc |
+| FW-256 | Shows message when provided | Message text visible | ✓ Bloc |
 
 #### F12.11 CardSection
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-257 | Renders title and children | Title and children visible | ✓ |
-| FW-258 | Renders without title | Children visible, no title | ✓ |
+| FW-257 | Renders title and children | Title and children visible | ✓ Bloc |
+| FW-258 | Renders without title | Children visible, no title | ✓ Bloc |
 
 #### F12.12 ContentCard
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FW-259 | Renders child | Child visible in card | ✓ |
+| FW-259 | Renders child | Child visible in card | ✓ Bloc |
 
 ---
 
@@ -1019,11 +1038,11 @@ flutter test --watch
 ### 10.6 Flutter Chat Bloc
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FBLOC-001 | Send message → response | ChatLoaded with user + assistant messages | ✓ |
-| FBLOC-002 | Tool call streaming | activeToolName set during tool_call event | ✓ |
-| FBLOC-003 | Error event | ChatError with previous messages | ✓ |
-| FBLOC-004 | Clear chat | Resets to ChatInitial | ✓ |
-| FBLOC-005 | Response with data state | Risk/metrics state populated on message | ✓ |
+| FBLOC-001 | Send message → response | ChatLoaded with user + assistant messages | ✓ Bloc |
+| FBLOC-002 | Tool call streaming | activeToolName set during tool_call event | ✓ Bloc |
+| FBLOC-003 | Error event | ChatError with previous messages | ✓ Bloc |
+| FBLOC-004 | Clear chat | Resets to ChatInitial | ✓ Bloc |
+| FBLOC-005 | Response with data state | Risk/metrics state populated on message | ✓ Bloc |
 
 ---
 

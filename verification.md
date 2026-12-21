@@ -694,3 +694,24 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
 - [ ] **No audit trail.** Nothing records a per-store risk-state correction, so the movement
       above has no explanation attached to it
 - [ ] The open half of **F131**: an unknown status parses to ACTIVE and is reported healthy
+
+
+## Catch-up ordering — ADR-059 (2026-12-21)
+
+- [x] Caught my own previous fix before dispatching reviewers on it: enqueueing `status_sync`
+      flat makes the revert intermittent, because the lock is per `(app_id, sync_type)`.
+      `full_sync_processor`'s Wave 2 comment explains exactly this, one file from where I was
+      editing, and I read it after writing the fix rather than before
+- [x] Rejected reimplementing wave ordering in the scheduler — `full_sync_processor` already
+      has parent/child jobs, completion tracking, progress and failure handling
+- [x] Both halves mutation-verified: reverting the catch-up to a flat job, and dropping the
+      lookback propagation
+- [x] Checked the cost before choosing: a nightly `full_sync` adds `review_sync` (capped at
+      two pages) and `store_sync` (new domains only). Small, but it scales with app count
+- [x] Bonus confirmed in the code, not assumed: Wave 3 writes the snapshot after status
+      reconciliation, which the flat catch-up never did — so the nightly dashboard now agrees
+      with the risk pages (RISK-1)
+- [ ] **Neither test runs real workers.** The ordering rests on `full_sync`'s wave structure
+      and its existing tests; nothing asserts that a `status_sync` correction survives a
+      concurrent `transaction_sync`, which is the exact failure the reverted fix would have
+      produced. That needs a worker-pool harness

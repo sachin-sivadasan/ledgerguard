@@ -1707,3 +1707,43 @@ the rebuild's timing-only verdict persists. And the **public Revenue API read mo
 published before `status_sync` and never republished after**, so it still carries the
 pre-correction value (F136). "The value every surface reads" is true of the database, not
 yet of that read model.
+
+
+### ADR-059: The nightly catch-up runs one orchestrated full sync, not a flat set of jobs
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F134
+
+**Context.** ADR-058 made `ApplyEventStatus` classify FROZEN correctly, and the nightly
+catch-up undid it every night. The catch-up enqueued `transaction_sync` and `event_sync` side
+by side. Neither applies the event-derived status, and the rebuild they trigger writes
+`status = "ACTIVE"` — the Partner API sends no status on a transaction — plus a timing-only
+risk verdict, which `ReplaceForApp` persists unconditionally. `status_sync`, the only job
+whose processor applies the status, was reachable **only** through `full_sync`, and no
+scheduler enqueues that. A correction made at onboarding was gone by 03:00 UTC.
+
+**Rejected: enqueue `status_sync` flat alongside the other two.** Tried, shipped, reverted
+within the hour. The lock is keyed on `(app_id, sync_type)`, so `transaction_sync` and
+`status_sync` hold different locks and run concurrently across the worker pool — the revert
+becomes *intermittent* rather than reliable, which is harder to diagnose, not better. Ordering
+is exactly why `full_sync_processor` uses waves, and its Wave 2 comment says so. I wrote the
+fix before reading the comment one file away that explains why it cannot work.
+
+**Rejected: build wave ordering into the scheduler.** It would need parent/child jobs,
+completion tracking, progress and failure handling — all of which `full_sync_processor`
+already has. Reimplementing it to avoid reusing it is the wrong trade.
+
+**Decision.** The catch-up enqueues **one `full_sync` per app**, and `full_sync` now
+propagates `LookbackDays` to every child payload. The ordering comes for free, and the
+nightly run stays a small delta rather than re-fetching each app's whole history —
+`transaction_processor` reads the window off the payload and treats its absence as "from the
+beginning".
+
+**A bonus the flat version never had.** `full_sync`'s Wave 3 writes the daily snapshot
+*after* status reconciliation. The flat catch-up let the rebuild write the nightly snapshot
+*before* it, so the dashboard's metrics disagreed with the Subscriptions and Risk pages — the
+RISK-1 convergence problem, which `full_sync` was already solving for manual syncs only.
+
+**Accepted cost.** A nightly `full_sync` also runs `review_sync` and `store_sync`, which the
+flat catch-up did not. Review scraping is capped at two pages per app during sync, and store
+sync fetches details for new domains only, so the added work is small — but it is real, and it
+scales with app count rather than with change volume.

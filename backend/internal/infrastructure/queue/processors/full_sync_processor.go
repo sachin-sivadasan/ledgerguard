@@ -78,6 +78,11 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			EntityType:       childJob.EntityType,
 			EnqueuedAt:       time.Now().UTC(),
 			RequestID:        payload.RequestID, // inherit parent sync's request id
+			// Inherit the window too. Without this a catch-up full_sync makes every
+			// child re-fetch the app's entire history: transaction_processor reads
+			// LookbackDays off the payload and treats 0 as "from the beginning"
+			// (F134).
+			LookbackDays: payload.LookbackDays,
 		}
 
 		if err := queue.Enqueue(ctx, p.redisClient, childPayload); err != nil {
@@ -135,6 +140,11 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			EntityType:       childJob.EntityType,
 			EnqueuedAt:       time.Now().UTC(),
 			RequestID:        payload.RequestID, // inherit parent sync's request id
+			// Inherit the window too. Without this a catch-up full_sync makes every
+			// child re-fetch the app's entire history: transaction_processor reads
+			// LookbackDays off the payload and treats 0 as "from the beginning"
+			// (F134).
+			LookbackDays: payload.LookbackDays,
 		}
 
 		if err := queue.Enqueue(ctx, p.redisClient, childPayload); err != nil {
@@ -172,6 +182,7 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 		ParentJobID:      snapshotJob.ParentJobID,
 		Priority:         snapshotJob.Priority,
 		EntityType:       snapshotJob.EntityType,
+		LookbackDays:     payload.LookbackDays,
 		EnqueuedAt:       time.Now().UTC(),
 		RequestID:        payload.RequestID, // inherit parent sync's request id
 	}

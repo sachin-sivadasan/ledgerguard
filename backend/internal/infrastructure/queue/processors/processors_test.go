@@ -2,6 +2,7 @@ package processors
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -1143,5 +1144,71 @@ func TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk(t *testing.T) {
 	if got.RiskState != valueobject.RiskStateOneCycleMissed {
 		t.Errorf("risk = %s, want ONE_CYCLE_MISSED — a failed payment reaching the persisted state is the entire point of ADR-058, and CalculateActiveMRR counts SAFE as healthy revenue",
 			got.RiskState)
+	}
+}
+
+// full_sync must pass its lookback window down to every child.
+//
+// This is what lets the nightly catch-up enqueue ONE full_sync instead of two
+// flat jobs and get correct wave ordering for free. Without it, a catch-up
+// full_sync would make every child re-fetch the app's entire history every
+// night — transaction_processor reads LookbackDays from the payload and treats
+// its absence as "from the beginning" (F134).
+func TestFullSyncProcessor_PropagatesLookbackToChildren(t *testing.T) {
+	client, lm, pt := setupRedis(t)
+	syncJobRepo := newMockSyncJobRepo()
+
+	appID, userID, partnerID := uuid.New(), uuid.New(), uuid.New()
+	parentJob := entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeFullSync, 0)
+	syncJobRepo.jobs[parentJob.ID] = parentJob
+
+	const lookback = 2
+	payload := &queue.SyncJobPayload{
+		JobID:            parentJob.ID,
+		AppID:            appID,
+		UserID:           userID,
+		PartnerAccountID: partnerID,
+		JobType:          entity.SyncJobTypeFullSync,
+		LookbackDays:     lookback,
+		EnqueuedAt:       time.Now().UTC(),
+	}
+
+	p := NewFullSyncProcessor(syncJobRepo, client, lm, pt)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		syncJobRepo.completeChildren()
+	}()
+
+	if err := p.Process(ctx, payload); err != nil && ctx.Err() == nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	// Read every child payload back off the queues and check the window survived.
+	seen := 0
+	for _, key := range []string{queue.RegularQueueKey, queue.FullSyncQueueKey} {
+		raw, err := client.LRange(context.Background(), key, 0, -1).Result()
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		for _, item := range raw {
+			var child queue.SyncJobPayload
+			if err := json.Unmarshal([]byte(item), &child); err != nil {
+				t.Fatalf("unmarshal child payload: %v", err)
+			}
+			if child.ParentJobID == nil {
+				continue
+			}
+			seen++
+			if child.LookbackDays != lookback {
+				t.Errorf("child %s has lookback_days %d, want %d — it would re-fetch the app's whole history",
+					child.JobType, child.LookbackDays, lookback)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no child payloads were enqueued; the test would pass vacuously")
 	}
 }

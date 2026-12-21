@@ -1600,3 +1600,17 @@ not republished after (F136); the nightly catch-up still reverts the correction 
 (F135). K-004 is an invariant test with no oracle — it catches a copy reintroduced *in the
 engine* and nothing else; breaking the shared implementation leaves it green, because both
 sides move together.
+
+
+## §25 Catch-up ordering (ADR-059, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| C-001 | The nightly catch-up enqueues exactly one `full_sync`, carrying the lookback window | `scheduler.TestDailyCatchupScheduler_EnqueuesOneOrchestratedFullSync` | ✓ mutation-verified (reverting to a flat job fails it) |
+| C-002 | Every `full_sync` child payload inherits `LookbackDays`, so a catch-up does not become a full-history re-fetch | `processors.TestFullSyncProcessor_PropagatesLookbackToChildren` | ✓ mutation-verified (red on `transaction_sync` and `review_sync` at 0) |
+
+**Not covered.** Neither test runs a real worker pool, so the *ordering itself* is still
+asserted only by `full_sync_processor`'s own wave structure and its pre-existing tests — there
+is no test that a `status_sync` correction survives a subsequent `transaction_sync` under
+concurrency, which is the failure the reverted flat fix would have produced. That needs a
+harness with real workers.

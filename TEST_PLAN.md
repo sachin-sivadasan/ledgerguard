@@ -1557,3 +1557,19 @@ than an interrupted migration — and it matches `ADD CONSTRAINT` only, so the ~
 `PrepareProcessorContext` guards `IsDemo` but not `TrackingEnabled`, so a job already queued
 when tracking was switched off still runs. And nothing can set `TrackingEnabled` in either
 direction — there is no endpoint — so `false` is currently an unrecoverable state.
+
+
+## §23 Billing interval comes from Shopify (ADR-057, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| B-001 | `parseTransaction` carries `ANNUAL` and `EVERY_30_DAYS` through, and leaves an absent interval absent | `external.TestParseTransaction_TakesBillingIntervalFromShopify` | ✓ mutation-verified |
+| B-002 | The transactions query actually **selects** `billingInterval` — a struct tag alone is decorative, since GraphQL returns only requested fields | `external.TestTransactionQueryRequestsBillingInterval` | ✓ mutation-verified (removing the field from the query text fails it) |
+| B-003 | A store with ONE annual charge is stored ANNUAL, and its MRR is the annual price over twelve | `service.TestRebuild_SingleAnnualChargeIsNotTreatedAsMonthly` | ✓ mutation-verified — printed `MRR = 49000, want 4083` while red |
+| B-004 | `EVERY_30_DAYS` maps to MONTHLY | `service.TestRebuild_Every30DaysMapsToMonthly` | ✓ |
+
+**Not covered.** B-002 checks query *text*, so it cannot tell whether Shopify actually returns
+the field for a given API version — only a live call can. No test covers what happens to an
+*existing* store's stored interval on the first rebuild after this change: a store previously
+mis-stored as MONTHLY corrects itself, which silently moves its MRR, and nothing records the
+correction.

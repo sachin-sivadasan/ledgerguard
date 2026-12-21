@@ -766,3 +766,86 @@ func TestLedgerService_SetsActivatedAtFromFirstRecurringCharge(t *testing.T) {
 func (m *mockTxRepoForLedger) GetTransactionSummary(_ context.Context, _ uuid.UUID, _ repository.TransactionFilters) (*repository.TransactionSummary, error) {
 	return &repository.TransactionSummary{}, nil
 }
+
+// A store with ONE annual charge must be stored ANNUAL, so its MRR is the
+// annual price over twelve and not the annual price itself.
+//
+// detectBillingInterval needs two or more charges to measure a gap and returns
+// MONTHLY below that. Before F132 the transaction carried no interval — the
+// Partner API query did not request the billingInterval Shopify exposes — so a
+// developer's first annual customer was stored MONTHLY and counted at twelve
+// times their real monthly value. One charge is exactly the case with too little
+// history for anyone to notice by.
+func TestRebuild_SingleAnnualChargeIsNotTreatedAsMonthly(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	appID := uuid.New()
+
+	txs := []*entity.Transaction{{
+		ID:               uuid.New(),
+		AppID:            appID,
+		ShopifyGID:       "gid://partners/AppCharge/annual-1",
+		MyshopifyDomain:  "yearly.myshopify.com",
+		ShopName:         "Yearly Store",
+		ChargeType:       valueobject.ChargeTypeRecurring,
+		GrossAmountCents: 49000, // $490/year
+		NetAmountCents:   49000,
+		Currency:         "USD",
+		TransactionDate:  now.AddDate(0, 0, -20),
+		CreatedDate:      now.AddDate(0, 0, -20),
+		BillingInterval:  "ANNUAL",
+	}}
+
+	subRepo := &mockSubRepoForLedger{}
+	svc := NewLedgerService(&mockTxRepoForLedger{transactions: txs}, subRepo)
+
+	if _, err := svc.RebuildFromTransactions(context.Background(), appID, now); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if len(subRepo.subscriptions) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subRepo.subscriptions))
+	}
+
+	sub := subRepo.subscriptions[0]
+	if sub.BillingInterval != valueobject.BillingIntervalAnnual {
+		t.Errorf("billing interval = %s, want ANNUAL — detectBillingInterval cannot measure a gap from one charge and defaults to MONTHLY", sub.BillingInterval)
+	}
+	if got, want := sub.MRRCents(), int64(49000/12); got != want {
+		t.Errorf("MRR = %d, want %d — an annual price counted as monthly overstates this store's MRR twelve-fold", got, want)
+	}
+}
+
+// EVERY_30_DAYS is the other half of the AppPricingInterval enum and must map to
+// MONTHLY. Nothing asserted it, and an unmapped value falls through to the
+// detection path, which is the behaviour F132 set out to remove.
+func TestRebuild_Every30DaysMapsToMonthly(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	appID := uuid.New()
+
+	txs := []*entity.Transaction{{
+		ID:               uuid.New(),
+		AppID:            appID,
+		ShopifyGID:       "gid://partners/AppCharge/monthly-1",
+		MyshopifyDomain:  "monthly.myshopify.com",
+		ShopName:         "Monthly Store",
+		ChargeType:       valueobject.ChargeTypeRecurring,
+		GrossAmountCents: 4900,
+		NetAmountCents:   4900,
+		Currency:         "USD",
+		TransactionDate:  now.AddDate(0, 0, -5),
+		CreatedDate:      now.AddDate(0, 0, -5),
+		BillingInterval:  "EVERY_30_DAYS",
+	}}
+
+	subRepo := &mockSubRepoForLedger{}
+	svc := NewLedgerService(&mockTxRepoForLedger{transactions: txs}, subRepo)
+
+	if _, err := svc.RebuildFromTransactions(context.Background(), appID, now); err != nil {
+		t.Fatalf("rebuild: %v", err)
+	}
+	if len(subRepo.subscriptions) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subRepo.subscriptions))
+	}
+	if got := subRepo.subscriptions[0].BillingInterval; got != valueobject.BillingIntervalMonthly {
+		t.Errorf("billing interval = %s, want MONTHLY — EVERY_30_DAYS is the Partner API's own spelling", got)
+	}
+}

@@ -136,9 +136,3 @@ func TestSubscriptionUpdate_SurfacesLookupFailure(t *testing.T) {
 		t.Errorf("err = %v, want errWebhookLookupFailed", err)
 	}
 }
-
-var errNotFoundForTest = errNotFound{}
-
-type errNotFound struct{}
-
-func (errNotFound) Error() string { return "not found" }

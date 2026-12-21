@@ -1507,54 +1507,67 @@ app, so Stage A ships the minimum server-sourced marker — `is_demo` in the app
 a `[DEMO] ` name prefix — and nothing more.
 
 
-### ADR-056: The ledger rebuild classifies risk with the authoritative engine
+### ADR-056: `TrackingEnabled` is honoured everywhere; migrations 45 and 48 are retry-safe
 
-**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F118, F127, F121, F128
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F121, F128 ·
+**Withdrew a third change — see below**
 
-**Context.** CLAUDE.md §13 documents one risk classification and says its order is
-significant: terminal status → CHURNED, frozen → ONE_CYCLE_MISSED, pending → SAFE, each
-checked *before* the days-past-due math. `service.RiskEngine.ClassifyRisk` implements that.
-The ledger rebuild did not call it. It called `entity.Subscription.ClassifyRisk`, which maps
-days past due and nothing else.
+Two guards with one root cause: a check written once, in the one place the author was
+looking.
 
-The diagnosis that mattered was not "two implementations, pick one". The entity method is a
-**timing-only** classifier and one of its callers uses it correctly: `ApplyEventStatus`
-resolves a terminal event to CHURNED itself and delegates only the rest, which is also where
-the cancel-trap defence lives. The rebuild called the same method with no such preamble. So a
-store Shopify reported as CANCELLED or FROZEN on its latest charge was **stored SAFE** on the
-strength of a recent charge — and read handlers use the stored value by design (RISK-1b), so
-the documented behaviour never reached a screen.
+**`TrackingEnabled` stopped nothing outside `SyncAllApps`** (F121). The direct route, both
+queue entry points and the nightly catch-up all synced an app whose owner had switched
+tracking off, indefinitely. Now guarded at all four, each test red first. Two consequences
+worth recording: the sentinels return **409**, not 500, because a policy refusal must be
+distinguishable from Postgres being down, and `refuseUnsyncableApp` fails **closed** when the
+app lookup returns nothing — an earlier draft returned nil there, which would have made the
+guard stop applying for any future repository or cache that answers `(nil, nil)`. Also found
+while fixing it: `entity.NewApp` sets the flag true but an `&entity.App{}` literal defaults
+it false, so six fixtures the new guards reached had been constructing apps production never
+produces.
 
-**Decision.** The rebuild calls `NewRiskEngine().ClassifyRisk` (same package, no new
-dependency). `entity.Subscription.ClassifyRisk` is renamed **`ClassifyRiskFromTiming`**, so
-the call site says which of the two classifications you are getting. Its doc comment had
-claimed to be "the authoritative risk classification per CLAUDE.md", which was never true.
+**Migrations 45 and 48 were not retry-safe** (F128). Each dropped a *differently named*
+legacy constraint and added a new one, so a run interrupted after the `ADD` left the version
+dirty and the retry failed with "already exists". Migration 49's comment cited them as
+precedent for being safe. Both are now idempotent, a guard test requires every
+`ADD CONSTRAINT` to be preceded by a `DROP CONSTRAINT IF EXISTS` of the same name, and
+migration 44 is credited as the first real precedent. Editing numbered migrations is safe
+**only** because golang-migrate tracks version numbers rather than checksums and this
+database is empty; an environment already past 45 never receives the fix.
 
-**Consequence, stated plainly.** Stored risk states change for real apps. A CANCELLED store
-with a charge in the last 30 days moves SAFE → CHURNED; a FROZEN one moves SAFE →
-ONE_CYCLE_MISSED. Revenue at Risk and churn counts move with them. **MRR does not**, because
-`IsActive()` reads `Status`, not `RiskState`. The new numbers are the ones CLAUDE.md has
-documented all along; the old ones were a bug, and the FROZEN case is the one that matters —
-a failed payment is precisely what Revenue at Risk exists to surface, and it was being
-reported as safe.
+#### Withdrawn: making the ledger rebuild status-aware
 
-**Two guards shipped alongside, both from the same root cause — a check written once, in the
-one place the author was looking.**
+This ADR originally also moved the rebuild from `entity.Subscription.ClassifyRisk` to
+`service.RiskEngine.ClassifyRisk`, on the grounds that CLAUDE.md §13 documents the engine's
+status short-circuits as authoritative. **That change was wrong and has been reverted.**
+Four reviews and a check against Shopify's own schema established why:
 
-- **`TrackingEnabled` is now honoured on every sync entry point** (F121). It was honoured in
-  `SyncAllApps` only, so switching tracking off stopped nothing: the direct route, the queue
-  route and the nightly catch-up all synced the app anyway, indefinitely. Note the fixture
-  consequence found while fixing it — `entity.NewApp` sets the flag true, but an
-  `&entity.App{}` literal defaults it to false, so six existing tests had been constructing
-  apps that production never produces.
-- **Migrations 45 and 48 are now retry-safe** (F128). Each dropped a *differently named*
-  legacy constraint and added a new one, so a run interrupted after the `ADD` left the
-  version dirty and the retry failed with "already exists". Migration 49's comment cited them
-  as precedent for being safe, and 50 copied the claim verbatim — three files asserted it
-  before anyone checked. A guard test now requires every `ADD CONSTRAINT` to be preceded by a
-  `DROP CONSTRAINT IF EXISTS` of the same name, so there is no fourth copy.
+- **The rebuild cannot know a subscription's status, by construction.** It reads
+  `lastRecurring.SubscriptionStatus`, and `AppSubscriptionSale` carries **no status field of
+  any kind** in the Partner API (verified against the 2026-04 schema). That column is
+  populated only by the demo fixture. So a status-aware classifier there is permanently dead
+  for real apps, not merely dead today (F133).
+- **The gap it claimed to close is elsewhere and still open.** Real status arrives via
+  `ApplyEventStatus`, which runs *after* the rebuild and is the last writer of `risk_state` in
+  a sync. It resolves only the terminal case and delegates FROZEN and PENDING to the
+  timing-only classifier. Verified by running the entity: `ApplyEventStatus("FROZEN")` →
+  `risk=SAFE`. The fix went into the writer that never sees FROZEN and left the one that
+  does (F130).
+- **Its stated blast radius was wrong in the other direction too.** "MRR does not move,
+  because `IsActive()` reads `Status`" is true of the rebuild's in-flight total and false of
+  the metric the product shows: `CalculateActiveMRR` sums subscriptions where
+  `RiskState == SAFE`, and that is what lands in `daily_metrics_snapshot`.
+- **For the one caller that does supply status — the demo fixture — it made things worse.**
+  `BackfillHistoricalSnapshots` replays the rebuild per historical day, so terminal churn was
+  applied retroactively across a series CLAUDE.md §9 says is never deleted.
 
-**Editing numbered migrations is safe here and not in general.** golang-migrate tracks
-version numbers, not checksums, so an edit is invisible to a database that has already
-applied that version. This one is empty (the host was lost in 2026-09), so 45 and 48 have
-never run against live data.
+What survives is the rename: `entity.Subscription.ClassifyRisk` → **`ClassifyRiskFromTiming`**,
+so a call site says which of the two classifications it is getting, and the rebuild's comment
+now records *why* timing-only is correct there rather than leaving it to be "fixed" again.
+F118 and F127 stay **open**, with F130 and F133 recording where the fix actually belongs.
+
+The lesson is the one this project keeps relearning, and this time it was self-inflicted in a
+commit whose own test plan boasted of catching it: **a guard is worth nothing until you have
+checked that the real caller takes the path it sits on.** Four of the five instances this
+month were found by review, not by tests, because a test written alongside the guard tends to
+construct the same impossible input the guard assumes.

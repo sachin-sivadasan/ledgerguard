@@ -628,8 +628,11 @@ func TestQueueSyncHandler_EnqueueSync_RefusesADemoApp(t *testing.T) {
 		"/api/v1/sync/enqueue/"+app.ID.String(), user,
 		map[string]string{"appID": app.ID.String()})
 
-	if rr.Code < 400 {
-		t.Errorf("enqueueing a sync for a demo app returned %d; a queued job re-ages the demo and publishes its stores to the public Revenue API", rr.Code)
+	// 409, not just "any error". The first version of this asserted rr.Code < 400
+	// and so passed on the 500 the handler actually returned — a deliberate policy
+	// refusal reported identically to Postgres being down.
+	if rr.Code != http.StatusConflict {
+		t.Errorf("enqueueing a sync for a demo app returned %d, want 409; a queued job re-ages the demo and publishes its stores to the public Revenue API", rr.Code)
 	}
 	if n := len(syncJobRepo.jobs); n != 0 {
 		t.Errorf("%d sync jobs were created for a demo app", n)
@@ -649,8 +652,8 @@ func TestQueueSyncHandler_EnqueueSync_HonoursTrackingEnabled(t *testing.T) {
 		"/api/v1/sync/enqueue/"+app.ID.String(), user,
 		map[string]string{"appID": app.ID.String()})
 
-	if rr.Code < 400 {
-		t.Errorf("enqueued a sync for an app with tracking switched off: %d", rr.Code)
+	if rr.Code != http.StatusConflict {
+		t.Errorf("enqueued a sync for an app with tracking switched off: %d, want 409", rr.Code)
 	}
 	if n := len(syncJobRepo.jobs); n != 0 {
 		t.Errorf("%d sync jobs were created for an untracked app", n)

@@ -85,10 +85,15 @@ var ErrTrackingDisabled = errors.New("app has tracking disabled")
 func (s *QueueSyncService) refuseUnsyncableApp(ctx context.Context, appID uuid.UUID) error {
 	app, err := s.appRepo.FindByID(ctx, appID)
 	if err != nil {
-		return fmt.Errorf("failed to check whether app %s is a demo app: %w", appID, err)
+		return fmt.Errorf("failed to check whether app %s can be synced: %w", appID, err)
 	}
 	if app == nil {
-		return nil
+		// Fail CLOSED. PostgresAppRepository returns (nil, ErrAppNotFound) for no
+		// rows, so this is unreachable with that implementation — which is exactly
+		// why it must not `return nil`: the guard would then stop applying for any
+		// future repository, cache or decorator that answers (nil, nil), silently
+		// and with no log line, three lines below a comment promising otherwise.
+		return fmt.Errorf("app %s not found while checking whether it can be synced", appID)
 	}
 	if app.IsDemo {
 		return ErrDemoAppNotSyncable

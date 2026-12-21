@@ -1668,11 +1668,27 @@ branch:
   `RELATIONSHIP_REACTIVATED` with no later charge yields PENDING, so a store that churned,
   sat idle and reinstalled carried a year-stale charge date and read SAFE. PENDING now has
   no short-circuit and falls through to timing.
-- **The nightly catch-up undid the fix every night** (F134). It enqueued `transaction_sync`
-  and `event_sync` only; neither applies the event-derived status, and the rebuild they
-  trigger writes `status = "ACTIVE"` and a timing-only verdict unconditionally. `status_sync`
-  was reachable only through `full_sync`, which **no scheduler enqueues**. So the correction
-  survived until 03:00 UTC. The catch-up now enqueues `status_sync` as well.
+- **The nightly catch-up undoes the fix every night** (F134), and this ADR does **not** close
+  it. The catch-up enqueues `transaction_sync` and `event_sync` only; neither applies the
+  event-derived status, and the rebuild they trigger writes `status = "ACTIVE"` and a
+  timing-only verdict unconditionally. `status_sync` is reachable only through `full_sync`,
+  which **no scheduler enqueues**. So a correction survives until 03:00 UTC.
+
+  I tried adding `status_sync` flat alongside the other two and reverted it. The lock is
+  keyed on `(app_id, sync_type)`, so `transaction_sync` and `status_sync` hold different
+  locks and run concurrently across the worker pool — a flat enqueue converts a *reliable*
+  nightly revert into an *intermittent* one, which is harder to diagnose, not better.
+  Ordering is exactly why `full_sync_processor` uses waves; its Wave 2 comment says so.
+  Enqueueing a catch-up `full_sync` instead would order correctly but silently drops the
+  lookback, because `NewChildSyncJob` does not carry `LookbackDays` and
+  `transaction_processor` reads it from the payload — every app would re-fetch its entire
+  history every night. The real fix is wave support in the catch-up loop or lookback
+  propagation into `full_sync`'s children, and it gets its own change rather than a third
+  guess in this one.
+
+  **So the practical reach of this ADR is: corrections hold until the next 03:00 UTC.**
+  That is still strictly better than never being right, but it is not durable, and the
+  consequence paragraph below should be read with that limit in mind.
 
 **Consequence.** Stored risk states change for real apps on the next sync: a FROZEN store
 moves SAFE → ONE_CYCLE_MISSED (or worse if long overdue) and an UNINSTALLED one moves to

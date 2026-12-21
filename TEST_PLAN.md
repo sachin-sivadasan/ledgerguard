@@ -1587,7 +1587,6 @@ correction.
 
 | K-006 | PENDING does not mask a stale charge date — a store reinstalled after a year idle is CHURNED, not SAFE | `entity.TestApplyEventStatus_PendingDoesNotMaskAStaleChargeDate` | ✓ mutation-verified (restoring the branch fails it) |
 | K-007 | A FROZEN **event** driven through the real producer reaches the persisted risk state | `processors.TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk` | ✓ mutation-verified — the producer-level join, previously proved for UNINSTALLED only |
-| K-008 | The nightly catch-up enqueues `status_sync`, without which nothing re-applies the event-derived status | `scheduler.TestDailyCatchupScheduler_EnqueuesStatusSync` | ✓ mutation-verified (red at `[transaction_sync event_sync]`) |
 
 **Not covered.** No test exercises the *transition* — what happens to an existing store's
 stored state the first time this classification runs — and nothing records the correction per
@@ -1595,7 +1594,7 @@ store, so a developer whose Revenue at Risk moves overnight has no per-store tra
 unknown status still parses to ACTIVE and is reported healthy (the open half of F131).
 
 Also uncovered, and now filed: the public read model is published before `status_sync` and
-not republished after (F136); `ApplyEventStatus` is skipped entirely for a shop with no
+not republished after (F136); the nightly catch-up still reverts the correction at 03:00 UTC (F134 — an attempted fix was reverted as racy, see the ADR); `ApplyEventStatus` is skipped entirely for a shop with no
 `ShopifyShopGID`, on a failed event fetch, or when no status-relevant event exists; and
 `webhook_service.go`'s three independent risk policies are untouched by any of these tests
 (F135). K-004 is an invariant test with no oracle — it catches a copy reintroduced *in the

@@ -671,8 +671,8 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
 - [x] **Three review findings fixed in-branch.** PENDING was still masking — the identical
       bug this change removes from FROZEN, two lines below it, unasserted (deleting the branch
       left the suite green) and reachable via a reinstall over an old subscription. The
-      nightly catch-up undid the whole fix every night, because `status_sync` was reachable
-      only through `full_sync` and no scheduler enqueues that. And a FROZEN **event** was
+      nightly catch-up undoes the whole fix every night, which is **not** closed here — see
+      below. And a FROZEN **event** was
       never driven through a real producer by any test — the join was proved for UNINSTALLED
       only, by a pre-existing test
 - [x] **"One implementation" was false and is narrowed.** `webhook_service.go` holds three
@@ -680,6 +680,13 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       **already documented** in `docs/developer/14-webhook-integration.md` before this ADR
       claimed there was one. Writing an authoritative claim over a known, written-down
       contradiction is the same defect §13 was just corrected for
+- [ ] **F134 is open, and my attempted fix was reverted.** Enqueueing `status_sync` flat
+      alongside the other two does not work: the lock is keyed on `(app_id, sync_type)`, so
+      it runs concurrently with `transaction_sync` and the revert becomes intermittent rather
+      than reliable — worse, not better. `full_sync` uses waves for exactly this reason.
+      Enqueueing a catch-up `full_sync` would order correctly but drops the lookback, so
+      every app would re-fetch its full history nightly. **Corrections therefore hold only
+      until the next 03:00 UTC.** Third guess avoided deliberately; the fix gets its own change
 - [ ] **F137: the doc surface was not brought along.** Three documents claim authority over
       this rule and disagree; `docs/developer/07-risk-engine.md` teaches the fixed 200-day
       FROZEN bug as intended behaviour; the published API docs give consumers a days-only

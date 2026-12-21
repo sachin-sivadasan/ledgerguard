@@ -564,3 +564,27 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       that, but the divergence itself is still there
 - [ ] The eleven-site enumeration is reconciled by hand, not by a test. A twelfth caller added
       later gets no guard
+
+### Whole-branch review of Stage A (2026-12-21)
+
+- [x] A fresh reviewer read the whole branch; **three Critical findings, all real**, each
+      re-verified against the code before acting
+- [x] **C1 was mine, in the worst form:** the Revenue API exclusion was a *comment claiming the
+      filter*, with the filter absent — and I asserted it in the commit message. The lesson from
+      `review-catches-wiring-mistakes` applies one step further back: a comment is not a check,
+      and a commit message is not evidence
+- [x] The test written for C1 found a **second** unfiltered path (`verifyAppAccess`, F122) that
+      the reviewer's `FindByPartnerAccountID` enumeration could not have seen. An enumeration
+      keyed on one accessor cannot close a guarantee
+- [x] C2 and C3 composed: an unguarded `SyncApp` published demo stores into the read model that
+      C1 then served
+- [x] C3 was **hidden by my own test** — `DemoAppGIDIsPerAccount` asserted the GID was
+      per-account (it was) while the colliding primary key went unchecked, and the mock enforces
+      no primary key
+- [x] All three fixes plus all three rollback branches mutation-verified by reverting them
+- [x] Mock scoping corrected (`ReplaceForApp`, `DeleteByAppID`, `FindByAppIDRange` now filter by
+      `app_id`) and `NeverTouchesARealApp` strengthened to actually exercise it
+- [ ] **F123 (I2): the live Flutter client swallows the 503 into zeros**, so the backend's
+      honesty improvement reaches no user in Stage A. Must not be assumed fixed
+- [ ] **F121: `TrackingEnabled` is still unhonoured by `SyncApp`.** Only the `IsDemo` half was
+      closed; a developer who switched tracking off can still force a sync

@@ -3163,3 +3163,50 @@ arithmetic.
 **Also surfaced, not yet acted on:** `TEST_PLAN.md` marks 597 rows ✓. Two were examined this week
 (Q-034, Q-035) and both were false — one has no test, the other's test cannot reach the path it
 claims. The remaining 595 are unsampled.
+
+---
+
+## 2026-12-21 — Test-plan truthfulness (F111–F117)
+
+Plan: `docs/superpowers/plans/2026-12-21-test-plan-truthfulness.md`
+
+`TEST_PLAN.md` marked 597 rows ✓ and the project had been citing them as evidence, including in
+the derivations and in this file. Two rows were found false during the derivation run, so the
+rest were sampled rather than assumed.
+
+| Task | Commit | Result |
+|---|---|---|
+| Audit (whole file) | `c321ad5` | 6 of 20 true. Seed `20261221` |
+| 1 — relabel Bloc rows | `05e83e1`, extended same day | 327 rows → `✓ Bloc` |
+| 2 — charge-type test | `62b9671` | F112 closed; the USAGE branch had never executed |
+| 3 — audit backend | `aa79742` | 31 of 40 true. Seed `20261221003` |
+
+**The two numbers are the finding.** 6/20 across the whole file, 31/40 across the backend half
+once the Bloc rows were separated. The first figure was mostly measuring an app that is not
+deployed; the second is the one that describes the shipped backend, and it is reasonably honest.
+
+**What the relabel cost to get right.** The confirmation step was worth running — `FE` looked like
+a pure model test ("totalSubscriptions calculation") and the live app's whole suite is model
+tests, but those entities are tested inside the *Bloc* app's bloc files as trailing groups.
+Relabelling it was correct and guessing would have been a coin flip.
+
+**And what it got wrong.** The first pass missed `FS` (6 rows) because its prefix list came from
+the audit *sample* rather than from the file's structure: it confirmed five prefixes were Bloc-era
+and never asked whether they were all of them. Same incomplete-enumeration failure the derivations
+hit five times, in a step whose entire purpose was to prevent a bad bulk edit. Corrected the same
+day; the legend records it.
+
+**Task 2's shape is worth copying.** Red first: a `ChargeType` assertion added to the existing
+fixture failed with "expected charge type USAGE, got RECURRING". The production switch was correct
+all along — the fixture named the charge kind in a GID substring while production reads
+`__typename`. Two of the three new tests exist to stop it recurring: one pins what `default:` does
+(F76, and the reason every RECURRING assertion is weak alone — RC-001 would have passed with the
+whole switch deleted), one asserts the GID is *not* read.
+
+**Where the backend ✓ fails:** §11, the queue. All five sampled queue rows failed; 14 of 15
+non-queue rows hold. Either the constant lives in `main.go` and the test passes a different one
+(F116), or the behaviour is in SQL and there is no harness (F115). The second kind cannot be fixed
+by a better assertion.
+
+**Left for a decision, not fixed:** the seven §3.1 OAuth rows describe a flow deleted by `76dc996`
+(F114), and four of six chat modules have no test files (F117).

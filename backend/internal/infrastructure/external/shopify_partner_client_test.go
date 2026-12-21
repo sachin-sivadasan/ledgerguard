@@ -197,9 +197,10 @@ func TestFetchTransactions_Success(t *testing.T) {
 						{
 							"cursor": "cursor1",
 							"node": map[string]interface{}{
-								"id":        "gid://partners/AppSubscriptionSale/12345",
-								"createdAt": "2024-02-15T10:00:00Z",
-								"chargeId":  "charge123",
+								"__typename": "AppSubscriptionSale",
+								"id":         "gid://partners/AppSubscriptionSale/12345",
+								"createdAt":  "2024-02-15T10:00:00Z",
+								"chargeId":   "charge123",
 								"app": map[string]interface{}{
 									"id":   "gid://partners/App/99",
 									"name": "Test App",
@@ -221,9 +222,10 @@ func TestFetchTransactions_Success(t *testing.T) {
 						{
 							"cursor": "cursor2",
 							"node": map[string]interface{}{
-								"id":        "gid://partners/AppUsageSale/67890",
-								"createdAt": "2024-02-16T12:00:00Z",
-								"chargeId":  "charge456",
+								"__typename": "AppUsageSale",
+								"id":         "gid://partners/AppUsageSale/67890",
+								"createdAt":  "2024-02-16T12:00:00Z",
+								"chargeId":   "charge456",
 								"app": map[string]interface{}{
 									"id":   "gid://partners/App/99",
 									"name": "Test App",
@@ -303,6 +305,12 @@ func TestFetchTransactions_Success(t *testing.T) {
 	}
 	if transactions[1].GrossAmountCents != 700 {
 		t.Errorf("expected gross amount 700 cents, got %d", transactions[1].GrossAmountCents)
+	}
+	// The fixture names this node AppUsageSale in its GID; production classifies on
+	// __typename. Until F112 this was never asserted, so the node silently parsed as
+	// RECURRING and the USAGE branch was never executed by any test.
+	if transactions[1].ChargeType != valueobject.ChargeTypeUsage {
+		t.Errorf("expected charge type USAGE, got %s", transactions[1].ChargeType)
 	}
 	if transactions[1].AmountCents() != 550 {
 		t.Errorf("expected net amount 550 cents, got %d", transactions[1].AmountCents())

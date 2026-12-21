@@ -7,8 +7,14 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 )
 
-// RiskEngine handles risk classification for subscriptions
-// This is the authoritative risk classification per CLAUDE.md
+// RiskEngine handles risk classification for subscriptions.
+//
+// It is NOT the authoritative implementation any more — ClassifyRisk delegates to
+// entity.Subscription.RiskFromStatusAndTiming, which is. This type survives for
+// its days-past-due helpers and because CLAUDE.md §13 and several design docs
+// refer to it by name. Its doc comment claimed authority it never had: the
+// ledger rebuild called the entity method, so the engine's answer never reached
+// a persisted value (F118, F127).
 type RiskEngine struct{}
 
 func NewRiskEngine() *RiskEngine {
@@ -51,6 +57,14 @@ func (r *RiskEngine) DaysPastDue(subscription *entity.Subscription, now time.Tim
 	return int(hours / 24)
 }
 
+// RiskStateFromDaysPastDue maps days past due to a risk state, ignoring status.
+//
+// DEPRECATED, and it has no production caller. It is a third copy of the mapping
+// in entity.Subscription.riskFromTiming and it carries PRE-F130 semantics by
+// omission — a caller reaching for it gets FROZEN and UNINSTALLED treated as
+// whatever their timing says, i.e. SAFE for a store charged last week. Given this
+// change exists because two copies diverged unnoticed for months, prefer
+// RiskFromStatusAndTiming and let this one go.
 func (r *RiskEngine) RiskStateFromDaysPastDue(daysPastDue int) valueobject.RiskState {
 	switch {
 	case daysPastDue <= 0:

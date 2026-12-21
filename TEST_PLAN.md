@@ -1585,7 +1585,19 @@ correction.
 | K-004 | Engine and entity agree for every reachable status × four timing positions — a reintroduced second copy fails here | `service.TestRiskEngine_DelegatesToTheEntityForEveryReachableStatus` | ✓ mutation-verified (restoring the engine's own frozen branch fails it) |
 | K-005 | FROZEN takes the worse of status and timing at −5/45/75/200 days | `service.TestRiskEngine_FrozenDoesNotMaskWorseTiming` | ✓ mutation-verified |
 
+| K-006 | PENDING does not mask a stale charge date — a store reinstalled after a year idle is CHURNED, not SAFE | `entity.TestApplyEventStatus_PendingDoesNotMaskAStaleChargeDate` | ✓ mutation-verified (restoring the branch fails it) |
+| K-007 | A FROZEN **event** driven through the real producer reaches the persisted risk state | `processors.TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk` | ✓ mutation-verified — the producer-level join, previously proved for UNINSTALLED only |
+| K-008 | The nightly catch-up enqueues `status_sync`, without which nothing re-applies the event-derived status | `scheduler.TestDailyCatchupScheduler_EnqueuesStatusSync` | ✓ mutation-verified (red at `[transaction_sync event_sync]`) |
+
 **Not covered.** No test exercises the *transition* — what happens to an existing store's
 stored state the first time this classification runs — and nothing records the correction per
 store, so a developer whose Revenue at Risk moves overnight has no per-store trail. An
 unknown status still parses to ACTIVE and is reported healthy (the open half of F131).
+
+Also uncovered, and now filed: the public read model is published before `status_sync` and
+not republished after (F136); `ApplyEventStatus` is skipped entirely for a shop with no
+`ShopifyShopGID`, on a failed event fetch, or when no status-relevant event exists; and
+`webhook_service.go`'s three independent risk policies are untouched by any of these tests
+(F135). K-004 is an invariant test with no oracle — it catches a copy reintroduced *in the
+engine* and nothing else; breaking the shared implementation leaves it green, because both
+sides move together.

@@ -105,9 +105,9 @@ func TestDailyCatchupScheduler_SkipsDemoApps(t *testing.T) {
 			t.Fatalf("the demo app was enqueued for a catch-up sync (%d jobs: %v)", len(enqueuer.enqueued), enqueuer.enqueued)
 		}
 	}
-	// Two job types per app: transaction_sync and event_sync.
-	if len(enqueuer.enqueued) != 2 {
-		t.Errorf("expected 2 jobs for the one real app, got %d", len(enqueuer.enqueued))
+	// Three job types per app: transaction_sync, event_sync and status_sync.
+	if len(enqueuer.enqueued) != 3 {
+		t.Errorf("expected 3 jobs for the one real app, got %d", len(enqueuer.enqueued))
 	}
 }
 
@@ -221,4 +221,51 @@ func TestDailyCatchupScheduler_HonoursTrackingEnabled(t *testing.T) {
 			t.Errorf("the nightly catch-up enqueued an app with tracking switched off (%v)", enqueuer.enqueued)
 		}
 	}
+}
+
+// The nightly catch-up must refresh subscription STATUS, not only transactions
+// and events.
+//
+// Without it the fix in ADR-058 lasts less than a day. The catch-up enqueued
+// transaction_sync and event_sync; neither calls ApplyEventStatus, and
+// TransactionProcessor re-runs the ledger rebuild, which sets status to ACTIVE
+// (the Partner API sends no status on a transaction) and recomputes risk from
+// timing alone — then ReplaceForApp writes `status = EXCLUDED.status,
+// risk_state = EXCLUDED.risk_state` unconditionally.
+//
+// status_sync is the only job whose processor calls ApplyEventStatus, and it was
+// enqueued only by full_sync, which NO scheduler enqueues — only app selection
+// and a manual request. So a FROZEN store corrected at onboarding reverted to
+// SAFE at the next 03:00 UTC and stayed there until a human triggered a full
+// sync (F134).
+func TestDailyCatchupScheduler_EnqueuesStatusSync(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App", TrackingEnabled: true}
+
+	enqueuer := &stubEnqueuerWithTypes{}
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account})
+
+	if got := s.RunOnce(context.Background(), 2); got == 0 {
+		t.Fatal("nothing was enqueued at all")
+	}
+
+	var sawStatus bool
+	for _, jt := range enqueuer.jobTypes {
+		if jt == entity.SyncJobTypeStatusSync {
+			sawStatus = true
+		}
+	}
+	if !sawStatus {
+		t.Errorf("the nightly catch-up enqueued %v — without status_sync nothing re-applies the event-derived status, so the rebuild's timing-only verdict is final", enqueuer.jobTypes)
+	}
+}
+
+// stubEnqueuerWithTypes records the job types, not only the app ids.
+type stubEnqueuerWithTypes struct {
+	jobTypes []string
+}
+
+func (s *stubEnqueuerWithTypes) EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error) {
+	s.jobTypes = append(s.jobTypes, jobType)
+	return &entity.SyncJob{ID: uuid.New(), AppID: appID, JobType: jobType}, nil
 }

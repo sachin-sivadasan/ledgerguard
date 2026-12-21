@@ -174,6 +174,22 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 			} else if job != nil {
 				jobCount++
 			}
+
+			// Enqueue status_sync, which is what re-applies the event-derived
+			// subscription status and the cancel-trap defence.
+			//
+			// Without it the two jobs above undo it nightly: TransactionProcessor
+			// re-runs the ledger rebuild, which sets status to ACTIVE (the Partner
+			// API sends no status on a transaction) and recomputes risk from timing
+			// alone, and ReplaceForApp writes status and risk_state unconditionally.
+			// status_sync was reachable only through full_sync, which no scheduler
+			// enqueues — so a FROZEN store corrected at onboarding reverted to SAFE
+			// at the next 03:00 UTC and stayed there until a human intervened (F134).
+			if job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeStatusSync, lookbackDays); err != nil {
+				logging.FromContext(ctx).Warn("failed to enqueue status_sync for app", zap.String("app_id", app.ID.String()), zap.Error(err))
+			} else if job != nil {
+				jobCount++
+			}
 		}
 	}
 

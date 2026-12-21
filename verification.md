@@ -668,6 +668,22 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       filter on `RiskState == SAFE`, so a FROZEN or UNINSTALLED store leaving SAFE changes them.
       That is the point — they were counting failed payments as healthy revenue — but it is a
       visible change on the next sync
+- [x] **Three review findings fixed in-branch.** PENDING was still masking — the identical
+      bug this change removes from FROZEN, two lines below it, unasserted (deleting the branch
+      left the suite green) and reachable via a reinstall over an old subscription. The
+      nightly catch-up undid the whole fix every night, because `status_sync` was reachable
+      only through `full_sync` and no scheduler enqueues that. And a FROZEN **event** was
+      never driven through a real producer by any test — the join was proved for UNINSTALLED
+      only, by a pre-existing test
+- [x] **"One implementation" was false and is narrowed.** `webhook_service.go` holds three
+      more policies, one mapping FROZEN to TWO_CYCLES_MISSED — and that divergence was
+      **already documented** in `docs/developer/14-webhook-integration.md` before this ADR
+      claimed there was one. Writing an authoritative claim over a known, written-down
+      contradiction is the same defect §13 was just corrected for
+- [ ] **F137: the doc surface was not brought along.** Three documents claim authority over
+      this rule and disagree; `docs/developer/07-risk-engine.md` teaches the fixed 200-day
+      FROZEN bug as intended behaviour; the published API docs give consumers a days-only
+      rule that cannot reproduce it. ~30 files outside the backend mention the states
 - [ ] **No audit trail.** Nothing records a per-store risk-state correction, so the movement
       above has no explanation attached to it
 - [ ] The open half of **F131**: an unknown status parses to ACTIVE and is reported healthy

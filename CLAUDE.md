@@ -287,9 +287,11 @@ backend/internal/chat/
 **Module Tool Naming:** `module__tool_name` (double underscore, OpenAI-compliant)
 
 ### 13. Risk Engine (Authoritative)
-**One implementation:** `entity.Subscription.RiskFromStatusAndTiming`.
-`service.RiskEngine.ClassifyRisk` delegates to it and exists for the name and for
-`ClassifyAll`. Status resolves **before** the days-past-due math, except that FROZEN
+**One implementation in the sync path:** `entity.Subscription.RiskFromStatusAndTiming`.
+`service.RiskEngine.ClassifyRisk` delegates to it. **Not repo-wide** —
+`webhook_service.go` holds three more hand-rolled policies that never call it, one
+mapping FROZEN to TWO_CYCLES_MISSED and so contradicting this rule (F135, documented
+in `docs/developer/14-webhook-integration.md` before it was claimed otherwise). Status resolves **before** the days-past-due math, except that FROZEN
 takes whichever of the two is worse.
 ```go
 func (s *Subscription) RiskFromStatusAndTiming(now time.Time) RiskState {
@@ -328,12 +330,17 @@ func (s *Subscription) riskFromTiming(now time.Time) RiskState {
 > path, which reports it as healthy — so a new status appearing upstream needs
 > `ParseSubscriptionStatus` extended (F131).
 >
-> **Two writers, not one.** The ledger rebuild calls `ClassifyRiskFromTiming` —
+> **Two writers, and the status one does not always run.** The ledger rebuild calls `ClassifyRiskFromTiming` —
 > timing only, correctly, because `AppSubscriptionSale` carries no status field and the
 > rebuild therefore cannot know one (F133). `ApplyEventStatus` then runs **after** the
 > rebuild in both pipelines and writes the full classification; it is the last writer and
-> the value every surface reads. Read handlers use the persisted value and never re-run
-> the engine (RISK-1b). Time math is UTC (no DST).
+> the value every surface reads **where it runs at all**: it is skipped for a shop with
+> no `ShopifyShopGID`, when the event fetch fails, and when the events carry no
+> status-relevant type (the mapper returns `""` — a sixth outcome, not one of the five
+> above). In each of those cases the rebuild's timing-only verdict is what persists. The
+> **public Revenue API read model is published before `status_sync` runs and is not
+> republished after**, so it carries the pre-correction value (F136). Read handlers use
+> the persisted value and never re-run the engine (RISK-1b). Time math is UTC (no DST).
 >
 > **Corrected 2026-12-21 (ADR-058).** This section previously described FROZEN as a plain
 > short-circuit returning `RiskOneCycleMissed`, which masked a worse timing verdict — a

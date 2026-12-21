@@ -1627,9 +1627,14 @@ ADR-056 tried to fix this in the rebuild and was withdrawn: the rebuild cannot k
 subscription's status, because `AppSubscriptionSale` carries no status field (F133). This is
 the same bug, fixed at the layer where status actually arrives.
 
-**Decision.** One implementation —
+**Decision.** One implementation **in the sync path** —
 `entity.Subscription.RiskFromStatusAndTiming` — used by `ApplyEventStatus`, with
-`service.RiskEngine.ClassifyRisk` delegating to it. There were two copies for months; they
+`service.RiskEngine.ClassifyRisk` delegating to it. *(Corrected during review: the first
+draft of this ADR said "one implementation" unqualified. `webhook_service.go` holds three
+more, one mapping FROZEN to TWO_CYCLES_MISSED and so contradicting this rule — and that
+divergence was already written down in `docs/developer/14-webhook-integration.md` before
+this ADR claimed otherwise. Tracked as F135; unifying it changes webhook-driven risk
+states, so it is not done here.)* There were two copies for months; they
 disagreed on every status short-circuit, the rebuild called one and the event pass the other,
 and the divergence survived because nothing compared them. A test now compares the two for
 every reachable status, so a reintroduced copy fails immediately.
@@ -1654,10 +1659,35 @@ churn signal there is. The remaining half of F131 stays open: an unknown status 
 to ACTIVE and is reported healthy, which is a hazard rather than a neutral default, but all
 five reachable values are now enumerated so reaching it means something new appeared upstream.
 
+**Two things review caught that this ADR originally got wrong**, both now fixed in the same
+branch:
+
+- **PENDING was still masking.** The first draft hard-returned SAFE for PENDING,
+  regardless of timing — the identical bug it removes from FROZEN, sitting two lines below
+  it, and nothing asserted it (deleting the branch left the suite green). It is reachable:
+  `RELATIONSHIP_REACTIVATED` with no later charge yields PENDING, so a store that churned,
+  sat idle and reinstalled carried a year-stale charge date and read SAFE. PENDING now has
+  no short-circuit and falls through to timing.
+- **The nightly catch-up undid the fix every night** (F134). It enqueued `transaction_sync`
+  and `event_sync` only; neither applies the event-derived status, and the rebuild they
+  trigger writes `status = "ACTIVE"` and a timing-only verdict unconditionally. `status_sync`
+  was reachable only through `full_sync`, which **no scheduler enqueues**. So the correction
+  survived until 03:00 UTC. The catch-up now enqueues `status_sync` as well.
+
 **Consequence.** Stored risk states change for real apps on the next sync: a FROZEN store
 moves SAFE → ONE_CYCLE_MISSED (or worse if long overdue) and an UNINSTALLED one moves to
 CHURNED. Unlike ADR-056's withdrawn attempt this **does** reach real data, so Active MRR,
 renewal rate, retention, active-customer counts and the public `isPaidCurrentCycle` flag all
 move — `CalculateActiveMRR` filters on `RiskState == SAFE`. The movement is the point: those
 numbers were counting failed payments and uninstalled stores as healthy revenue. Nothing
-records the correction per store, which is F-tracked separately as a missing audit trail.
+records the correction per store — and `subscription_events` already has
+`from_risk_state`/`to_risk_state` columns and a repository, written only by the webhook
+path, so the mechanism exists and the sync path simply does not use it.
+
+**Reach, stated honestly.** `ApplyEventStatus` does not run for a shop with no
+`ShopifyShopGID`, when the event fetch fails, or when the events carry no status-relevant
+type — the mapper returns `""`, a sixth outcome the five-status framing omits. In each case
+the rebuild's timing-only verdict persists. And the **public Revenue API read model is
+published before `status_sync` and never republished after**, so it still carries the
+pre-correction value (F136). "The value every surface reads" is true of the database, not
+yet of that read model.

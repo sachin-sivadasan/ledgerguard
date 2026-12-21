@@ -84,17 +84,27 @@ func (s *Subscription) UpdateFromRecurringCharge(chargeDate time.Time, amountCen
 
 // RiskFromStatusAndTiming is THE risk classification: status first, then timing.
 //
-// One implementation, deliberately. There were two — this method's timing-only
-// sibling and service.RiskEngine.ClassifyRisk — and they disagreed on every
-// status short-circuit, with the rebuild calling one and the event pass calling
-// the other (F118, F127). RiskEngine now delegates here, so there is nothing
-// left to diverge. It lives on the entity because the entity cannot import the
-// service package, and ApplyEventStatus needs it.
+// One implementation ACROSS THE SYNC PATH. There were two — this method's
+// timing-only sibling and service.RiskEngine.ClassifyRisk — and they disagreed on
+// every status short-circuit, with the rebuild calling one and the event pass
+// calling the other (F118, F127). RiskEngine now delegates here.
+//
+// NOT repo-wide, and the difference matters: webhook_service.go holds three more
+// hand-rolled policies that never call this, one of which maps FROZEN to
+// TWO_CYCLES_MISSED and so contradicts the rule below outright. That divergence
+// was already written down in docs/developer/14-webhook-integration.md before
+// this method claimed to be the only one, and it is tracked as F135 rather than
+// fixed here, because unifying it changes webhook-driven risk states.
+//
+// It lives on the entity because the entity cannot import the service package,
+// and ApplyEventStatus needs it.
 //
 // The reachable statuses are exactly what GetLatestSubscriptionStatus emits:
 // ACTIVE, FROZEN, CANCELLED, UNINSTALLED, PENDING. DECLINED is collapsed into
 // FROZEN by that mapper and PAUSED is never produced, so nothing here invents a
 // policy for them.
+//
+// PENDING gets no short-circuit, for the reason given at the default branch.
 //
 // FROZEN is "AT LEAST one cycle missed", not "exactly". Shopify freezes on a
 // failed payment, which is the most actionable row Revenue at Risk can show — but
@@ -111,11 +121,24 @@ func (s *Subscription) RiskFromStatusAndTiming(now time.Time) valueobject.RiskSt
 		return valueobject.RiskStateChurned
 	case status.IsFrozen():
 		return valueobject.RiskStateOneCycleMissed.AtLeast(timing)
-	case status.IsPending():
-		// Installed, no charge yet — a trial, not a risk. Timing is meaningless
-		// here because there is no charge history to be late against.
-		return valueobject.RiskStateSafe
 	default:
+		// ACTIVE and PENDING both fall through to timing, and PENDING deliberately
+		// has no short-circuit of its own.
+		//
+		// It had one — `return RiskStateSafe` — which was the identical masking bug
+		// this function removes from FROZEN, and nothing asserted it. PENDING is
+		// reachable with a badly stale charge date: GetLatestSubscriptionStatus
+		// returns it for RELATIONSHIP_REACTIVATED with no later charge event, so a
+		// store that churned, sat idle and reinstalled lands here carrying the
+		// ExpectedNextChargeDate the rebuild derived from charges a year old. SAFE
+		// would have counted its old BasePriceCents as Active MRR — a store that is
+		// installed and not paying, reported as healthy renewing revenue.
+		//
+		// A subscription row only exists once a RECURRING charge has been seen
+		// (the rebuild returns nil for a domain without one), so PENDING on an
+		// existing row never means "brand new trial" — it means "was paying, is
+		// not now". Timing is exactly the right signal for that, and a genuinely
+		// dateless row still returns SAFE from riskFromTiming.
 		return timing
 	}
 }
@@ -128,9 +151,9 @@ func (s *Subscription) RiskFromStatusAndTiming(now time.Time) valueobject.RiskSt
 // before delegating here for everything else. The ledger rebuild was not, and
 // called this method with no preamble, so a CANCELLED or FROZEN subscription was
 // stored SAFE on the strength of a recent charge — the defect behind F118/F127.
-// The rebuild now calls service.RiskEngine.ClassifyRisk, which CLAUDE.md §13
-// documents and which short-circuits on terminal, frozen and pending status
-// first.
+// The ledger rebuild calls this one deliberately and permanently: it has no
+// status to classify on, because AppSubscriptionSale carries no status field
+// (F133). See the comment at ledger_service.go, which records why.
 //
 // Renamed from ClassifyRisk so that reading the call site tells you which of the
 // two classifications you are getting. An earlier comment here claimed this was
@@ -172,8 +195,11 @@ func (s *Subscription) riskFromTiming(now time.Time) valueobject.RiskState {
 // the subscription when there has been NO recurring charge since that event. If a
 // recurring charge is dated after the terminal event (eventAt), the cancel was a
 // plan-change/stale event and the merchant is still being billed — treat as ACTIVE.
-// For every non-terminal outcome the risk state is recomputed from charge recency
-// (ClassifyRisk), so a status refresh can never leave a stale ACTIVE/CHURNED mix.
+// The risk state is then recomputed for EVERY outcome, terminal included, by the
+// single classifier (RiskFromStatusAndTiming) — status first, then timing — so a
+// status refresh can never leave a stale ACTIVE/CHURNED mix. It used to resolve
+// terminal by hand and hand the rest to timing alone, which is why FROZEN was
+// stored SAFE (F130).
 func (s *Subscription) ApplyEventStatus(newStatus string, eventAt, now time.Time) bool {
 	if newStatus == "" {
 		return false

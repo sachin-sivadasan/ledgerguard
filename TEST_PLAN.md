@@ -5,8 +5,11 @@
 > **6 of 20 randomly sampled ✓ rows are true as stated.** Sample drawn with seed `20261221` over
 > all 597 ✓ rows, no cherry-picking; each row audited against the code by an agent that had to
 > return `file:line` evidence and read the test body, not just match its name. The 95% interval is
-> **15%–52%**, so somewhere between ~90 and ~310 of the 597 are true. Wide, but every point in that
-> range says the same thing: **a ✓ in this file does not mean the behaviour is covered.**
+> **15%–52%**. That interval was computed before the backend half was sampled separately and its
+> *floor* no longer stands: at the backend lower bound of 62%, the 266 backend rows alone yield
+> **≥165** true rows, so the whole-file total cannot be as low as the 15% bound implies. The
+> conclusion is unchanged at every point in the range that survives: **a ✓ in this file does not,
+> on its own, mean the behaviour is covered.**
 >
 > | Verdict | n | What it means |
 > |---|---|---|
@@ -20,10 +23,20 @@
 > and **Q-035** (its test builds a job type that cannot enter the branch it claims).
 >
 > **Three systematic causes, not one bad section:**
-> 1. **The app switch was never recorded.** `frontend-flutter/test/` contains **no page or widget
->    tests at all** — 20 files, all models, parsers and providers. Every `testWidgets` test in the
->    repo lives in the stale Bloc app. Four of the nine DEAD-APP rows describe behaviour that still
->    ships, untested; two describe widgets that no longer exist anywhere.
+> 1. **The app switch was never recorded.** **No test in `frontend-flutter/test/` pumps a real
+>    screen.** Its 20 files are models, parsers and providers plus two using `testWidgets`, and
+>    neither covers a screen: `report_hero_layout_test.dart` rebuilds `LgPage`'s layout chain by
+>    hand and its own comment says it "guards the *pattern*, not any specific screen — removing
+>    `IntrinsicHeight` from a real `_HeroRow` would still regress prod without failing here", and
+>    `widget_test.dart`'s app-renders smoke test ends `}, skip: true` (`:79`) pending Firebase test
+>    mocks, so it never runs. Every `testWidgets` test that pumps a page lives in the stale Bloc
+>    app. Four of the nine DEAD-APP rows describe behaviour that still ships, untested; two
+>    describe widgets that no longer exist anywhere.
+>
+>    *(Corrected 2026-12-21, after review: an earlier version of this banner said "no page or
+>    widget tests at all", which is false — one widget test exists — and called the skipped smoke
+>    test "coverage", which is the exact error this document indicts. It also contradicted itself
+>    thirty lines later. Both found by a review of this PR's own claims.)*
 > 2. **A ✓ was awarded for a test whose *name* matched the row**, without checking that every clause
 >    of the Expected Result is asserted. Several PARTIALs are *unfalsifiable*: the mock's `Update` is
 >    `return nil` with no call counter, or the fixture's data structure makes the claimed invariant
@@ -49,8 +62,9 @@
 >   therefore **327**, not 321.)**
 >   Most of these describe behaviour that **still ships and is untested in the live app**, not dead
 >   code: `RiskSummary` and `NotificationPreferences` both live on in `frontend-flutter/lib/`
->   without tests. The two `testWidgets` files in the live app's suite cover a layout regression
->   and an app-renders smoke test, and correspond to no `FW` row.
+>   without tests. The live suite's two `testWidgets` files are a hand-built layout-pattern guard
+>   and a **skipped** smoke test; neither pumps a real screen and neither corresponds to any `FW`
+>   row.
 > - **`✓`** — the covering test is in the Go backend or `scripts/`. **Audited separately: 31 of 40
 >   randomly sampled backend rows are true** (seed `20261221003`, drawn over all 266, 95% CI
 >   **62%–88%**). The backend half is genuinely better than the whole-file figure above, which was

@@ -197,9 +197,10 @@ func TestFetchTransactions_Success(t *testing.T) {
 						{
 							"cursor": "cursor1",
 							"node": map[string]interface{}{
-								"id":        "gid://partners/AppSubscriptionSale/12345",
-								"createdAt": "2024-02-15T10:00:00Z",
-								"chargeId":  "charge123",
+								"__typename": "AppSubscriptionSale",
+								"id":         "gid://partners/AppSubscriptionSale/12345",
+								"createdAt":  "2024-02-15T10:00:00Z",
+								"chargeId":   "charge123",
 								"app": map[string]interface{}{
 									"id":   "gid://partners/App/99",
 									"name": "Test App",

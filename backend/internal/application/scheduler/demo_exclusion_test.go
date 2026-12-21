@@ -105,10 +105,10 @@ func TestDailyCatchupScheduler_SkipsDemoApps(t *testing.T) {
 			t.Fatalf("the demo app was enqueued for a catch-up sync (%d jobs: %v)", len(enqueuer.enqueued), enqueuer.enqueued)
 		}
 	}
-	// Two job types per app: transaction_sync and event_sync. status_sync is
-	// deliberately absent — see the comment in enqueueAll and F134.
-	if len(enqueuer.enqueued) != 2 {
-		t.Errorf("expected 2 jobs for the one real app, got %d", len(enqueuer.enqueued))
+	// One orchestrated full_sync per app — see TestDailyCatchupScheduler_
+	// EnqueuesOneOrchestratedFullSync and F134 for why it is not a flat set.
+	if len(enqueuer.enqueued) != 1 {
+		t.Errorf("expected 1 job for the one real app, got %d", len(enqueuer.enqueued))
 	}
 }
 
@@ -222,4 +222,52 @@ func TestDailyCatchupScheduler_HonoursTrackingEnabled(t *testing.T) {
 			t.Errorf("the nightly catch-up enqueued an app with tracking switched off (%v)", enqueuer.enqueued)
 		}
 	}
+}
+
+// The nightly catch-up enqueues ONE full_sync per app, not a flat set of jobs.
+//
+// It used to enqueue transaction_sync and event_sync side by side, and nothing
+// re-applied the event-derived subscription status — status_sync was reachable
+// only through full_sync, which no scheduler enqueued. So every night the
+// rebuild wrote status ACTIVE and a timing-only risk verdict, undoing the
+// reconciliation ADR-058 added (F134).
+//
+// Adding status_sync flat was tried and reverted: the lock is keyed on
+// (app_id, sync_type), so transaction_sync and status_sync hold different locks
+// and run concurrently, making the revert intermittent instead of reliable.
+// full_sync already orchestrates the ordering in waves — transaction first, then
+// events/status/stores, then the snapshot once risk is reconciled — which is
+// exactly what the catch-up needs, and it now inherits the lookback window so
+// the nightly run is still a small delta rather than a full history re-fetch.
+func TestDailyCatchupScheduler_EnqueuesOneOrchestratedFullSync(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App", TrackingEnabled: true}
+
+	enqueuer := &stubEnqueuerWithTypes{}
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account})
+
+	if got := s.RunOnce(context.Background(), 2); got == 0 {
+		t.Fatal("nothing was enqueued at all")
+	}
+
+	if len(enqueuer.jobTypes) != 1 || enqueuer.jobTypes[0] != entity.SyncJobTypeFullSync {
+		t.Errorf("enqueued %v, want exactly [%s] — flat jobs cannot order transaction_sync before status_sync",
+			enqueuer.jobTypes, entity.SyncJobTypeFullSync)
+	}
+	// The window must be passed on, or the nightly run becomes a full history fetch.
+	if len(enqueuer.lookbacks) != 1 || enqueuer.lookbacks[0] != 2 {
+		t.Errorf("lookback days %v, want [2]", enqueuer.lookbacks)
+	}
+}
+
+// stubEnqueuerWithTypes records job types and lookback windows.
+type stubEnqueuerWithTypes struct {
+	jobTypes  []string
+	lookbacks []int
+}
+
+func (s *stubEnqueuerWithTypes) EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error) {
+	s.jobTypes = append(s.jobTypes, jobType)
+	s.lookbacks = append(s.lookbacks, lookbackDays)
+	return &entity.SyncJob{ID: uuid.New(), AppID: appID, JobType: jobType}, nil
 }

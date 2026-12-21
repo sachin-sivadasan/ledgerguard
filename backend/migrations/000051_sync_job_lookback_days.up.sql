@@ -1,0 +1,18 @@
+-- sync_jobs.lookback_days — the fetch window a catch-up job was created with.
+--
+-- It existed only on the Redis payload (queue.SyncJobPayload.LookbackDays), not
+-- in this table. RecoveryService rebuilds a payload field-by-field from the row
+-- when re-enqueueing after a crash, a kill, a deploy or a Redis flush — so every
+-- recovery path silently returned the job with lookback_days 0, and
+-- TransactionProcessor treats 0 as SyncHistoryStart: fetch the app's ENTIRE
+-- history from the Partner API.
+--
+-- That is worth a column rather than a comment because the failure is invisible.
+-- A full re-fetch succeeds; it is only slow and quota-expensive, nothing measures
+-- either, and the ledger rebuild is deterministic so the stored result is
+-- identical. A deploy during the 03:00 catch-up window is the common trigger
+-- (F138, ADR-059).
+--
+-- 0 means "no window" — the whole history — which is correct for a manual full
+-- sync and is what every pre-existing row should read as.
+ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS lookback_days INT NOT NULL DEFAULT 0;

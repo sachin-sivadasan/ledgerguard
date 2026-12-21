@@ -140,7 +140,11 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 			ParentJobID:      job.ParentJobID,
 			Priority:         job.Priority,
 			EntityType:       job.EntityType,
-			EnqueuedAt:       time.Now().UTC(),
+			// Carry the window. It is not derivable from anything else on the row, and
+			// without it a recovered catch-up silently becomes a full-history re-fetch:
+			// TransactionProcessor treats 0 as SyncHistoryStart (F138).
+			LookbackDays: job.LookbackDays,
+			EnqueuedAt:   time.Now().UTC(),
 		}
 		if err := Enqueue(ctx, rs.client, payload); err != nil {
 			logging.FromContext(ctx).Error("recovery: failed to re-enqueue pending job",
@@ -255,7 +259,11 @@ func (rs *RecoveryService) reEnqueueJob(ctx context.Context, job *entity.SyncJob
 		ParentJobID:      job.ParentJobID,
 		Priority:         job.Priority,
 		EntityType:       job.EntityType,
-		EnqueuedAt:       time.Now().UTC(),
+		// Carry the window. It is not derivable from anything else on the row, and
+		// without it a recovered catch-up silently becomes a full-history re-fetch:
+		// TransactionProcessor treats 0 as SyncHistoryStart (F138).
+		LookbackDays: job.LookbackDays,
+		EnqueuedAt:   time.Now().UTC(),
 	}
 
 	return Enqueue(ctx, rs.client, payload)

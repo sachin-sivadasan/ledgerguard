@@ -2256,3 +2256,21 @@
 - Three new findings, all from implementation rather than reading: F118 (two `ClassifyRisk` implementations, CLAUDE.md documents the unused one), F119 (`api_subscription_status.app_id` had no FK since migration 13), F120 (`TrackingEnabled` stops only `sync_service` — a real app with tracking off is still synced nightly and still emails).
 
 **Reusable pattern:** **sequence the deletion of a fallback before the filter that is supposed to exclude something from it.** The exclusion test would have passed whether or not the exclusion worked, because the fabrication fired on `SubscriptionCount == 0` and the demo app would have been invented into the total either way. More generally: when a new guard and a dead fallback both touch the same number, remove the fallback first, or the guard's test is measuring the fallback. Second pattern: **a mock that silently lacks a cascade the schema provides will fail an honest assertion** — the right fix was to make the mock emulate `ON DELETE CASCADE`, not to drop the assertion, because the assertion documents what production depends on.
+
+
+---
+
+## Risk classification and sync orchestration (2026-12-21)
+
+**Original:**
+> keep fixing bugs … you decide … if the fix is wrog wjen will you follow up? … can you show me the skeleton of the fix
+
+**Improved:**
+> Work the open findings in the risk/sync area in order of what reaches a customer's numbers. For each: re-diagnose before fixing — establish which code path the real caller actually takes, and prove the test fails for the stated reason before writing the fix. When a fix turns out to be aimed at the wrong layer, withdraw it explicitly in the ADR with the evidence, rather than patching around it. Review every PR in this area before merging; the defect rate here is high enough that a green suite is not evidence.
+
+**Result:**
+- Four ADRs, two correcting the previous one. Shipped: `TrackingEnabled` everywhere, retry-safe migrations, `billingInterval` from Shopify (a single annual charge read **12× high**), one risk classifier with FROZEN at-least-one-cycle, and the nightly catch-up orchestrated rather than flat.
+- Withdrawn: making the ledger rebuild status-aware. `AppSubscriptionSale` has no status field at all, so the rebuild can never know one — a fix that was dead code for every real app, documented as such rather than quietly dropped.
+- Found by checking rather than assuming: the 12× MRR bug surfaced while verifying an unrelated claim against the Partner API schema; `billingInterval` was two lines above where the status field would have been.
+
+**Reusable pattern:** **a guard is worth nothing until you have checked that the real caller takes the path it sits on** — and the check is reading the producer, not the consumer. Three fixes in this sequence were aimed at paths real data never reaches, and all three had tests that passed, because a test written alongside a guard constructs the same impossible input the guard assumes. Second pattern: **when a comment one file away explains why your approach cannot work, you will find it after you ship.** Read the neighbouring mechanism's comments before writing, not during review.

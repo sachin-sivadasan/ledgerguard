@@ -1707,3 +1707,70 @@ the rebuild's timing-only verdict persists. And the **public Revenue API read mo
 published before `status_sync` and never republished after**, so it still carries the
 pre-correction value (F136). "The value every surface reads" is true of the database, not
 yet of that read model.
+
+
+### ADR-059: The nightly catch-up runs one orchestrated full sync, not a flat set of jobs
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F134
+
+**Context.** ADR-058 made `ApplyEventStatus` classify FROZEN correctly, and the nightly
+catch-up undid it every night. The catch-up enqueued `transaction_sync` and `event_sync` side
+by side. Neither applies the event-derived status, and the rebuild they trigger writes
+`status = "ACTIVE"` — the Partner API sends no status on a transaction — plus a timing-only
+risk verdict, which `ReplaceForApp` persists unconditionally. `status_sync`, the only job
+whose processor applies the status, was reachable **only** through `full_sync`, and no
+scheduler enqueues that. A correction made at onboarding was gone by 03:00 UTC.
+
+**Rejected: enqueue `status_sync` flat alongside the other two.** Tried, shipped, reverted
+within the hour. The lock is keyed on `(app_id, sync_type)`, so `transaction_sync` and
+`status_sync` hold different locks and run concurrently across the worker pool — the revert
+becomes *intermittent* rather than reliable, which is harder to diagnose, not better. Ordering
+is exactly why `full_sync_processor` uses waves, and its Wave 2 comment says so. I wrote the
+fix before reading the comment one file away that explains why it cannot work.
+
+**Rejected: build wave ordering into the scheduler.** It would need parent/child jobs,
+completion tracking, progress and failure handling — all of which `full_sync_processor`
+already has. Reimplementing it to avoid reusing it is the wrong trade.
+
+**Decision.** The catch-up enqueues **one `full_sync` per app**, and `full_sync` now
+propagates `LookbackDays` to every child payload. The ordering comes for free, and the
+nightly run stays a small delta rather than re-fetching each app's whole history —
+`transaction_processor` reads the window off the payload and treats its absence as "from the
+beginning".
+
+**A bonus the flat version never had.** `full_sync`'s Wave 3 writes the daily snapshot
+*after* status reconciliation. The flat catch-up let the rebuild write the nightly snapshot
+*before* it, so the dashboard's metrics disagreed with the Subscriptions and Risk pages — the
+RISK-1 convergence problem, which `full_sync` was already solving for manual syncs only.
+
+**Accepted cost — I named the wrong two jobs first, and the real ones are not small.** The
+original version of this paragraph said the additions were `review_sync` (capped at two pages)
+and `store_sync` (new domains only), both of which are genuinely cheap. Review found that the
+expensive two are the ones I did not mention:
+
+- **`status_sync` makes one Partner API call per subscription, uncapped**, and the client
+  limits to 4 req/s *per organisation*. So it takes roughly S/4 seconds: about 4 minutes at a
+  thousand subscriptions, 40 at ten thousand. Apps under one partner org share the bucket, so
+  they cannot speed each other up.
+- **`snapshot_sync` is a full-history job every night**, not a delta: it loads every
+  transaction from `SyncHistoryStart` and replays every historical snapshot.
+
+And `FullSyncWorkers` defaults to **1**, with the parent occupying that worker while merely
+*blocked* in `waitForChildren`, so nothing overlaps across apps. Per-app floor is three poll
+cycles (15s) plus real work, strictly serialised.
+
+**Why that is still acceptable here, and when it stops being.** At this product's current
+size — one developer, a handful of apps, subscription counts in the hundreds — the nightly is
+minutes. It stops being acceptable at roughly tens of apps with thousands of subscriptions
+each, where the serialised total approaches the 24-hour budget. The first mitigation is
+raising `FullSyncWorkers` (children are already serialised by their own per-app locks, so >1
+is safe across distinct apps); the structural one is a catch-up orchestrator that runs only
+transaction → status and skips the other four children. That is deliberately **not** done
+here: it is the design I rejected earlier for the wrong reason, and it should be revisited
+with these numbers rather than on instinct.
+
+**Pre-existing hazards this change makes total rather than partial**, all filed: a duplicate
+or stuck job silently suppresses an app's *entire* nightly rather than one of two narrow jobs
+(F139); `waitForChildren` has no deadline and a wedged parent holds the only full-sync worker
+indefinitely (F140); and `partial_failure` is written by one place and consumed by none
+(F141).

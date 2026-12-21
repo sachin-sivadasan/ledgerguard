@@ -2,6 +2,7 @@ package processors
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -237,6 +238,9 @@ func (m *mockTransactionFetcher) FetchTransactions(_ context.Context, _ string, 
 
 type mockTransactionRepo struct {
 	upserted []*entity.Transaction
+	// findFrom records the `from` bound of the last FindByAppID call, so a test
+	// can assert the WINDOW and not merely that the call happened.
+	findFrom time.Time
 }
 
 func (m *mockTransactionRepo) Upsert(_ context.Context, _ *entity.Transaction) error { return nil }
@@ -244,7 +248,8 @@ func (m *mockTransactionRepo) UpsertBatch(_ context.Context, txs []*entity.Trans
 	m.upserted = append(m.upserted, txs...)
 	return nil
 }
-func (m *mockTransactionRepo) FindByAppID(_ context.Context, _ uuid.UUID, _, _ time.Time) ([]*entity.Transaction, error) {
+func (m *mockTransactionRepo) FindByAppID(_ context.Context, _ uuid.UUID, from, _ time.Time) ([]*entity.Transaction, error) {
+	m.findFrom = from
 	return m.upserted, nil
 }
 func (m *mockTransactionRepo) FindByShopifyGID(_ context.Context, _ string) (*entity.Transaction, error) {
@@ -1143,5 +1148,244 @@ func TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk(t *testing.T) {
 	if got.RiskState != valueobject.RiskStateOneCycleMissed {
 		t.Errorf("risk = %s, want ONE_CYCLE_MISSED — a failed payment reaching the persisted state is the entire point of ADR-058, and CalculateActiveMRR counts SAFE as healthy revenue",
 			got.RiskState)
+	}
+}
+
+// full_sync must pass its lookback window down to every child.
+//
+// This is what lets the nightly catch-up enqueue ONE full_sync instead of two
+// flat jobs and get correct wave ordering for free. Without it, a catch-up
+// full_sync would make every child re-fetch the app's entire history every
+// night — transaction_processor reads LookbackDays from the payload and treats
+// its absence as "from the beginning" (F134).
+func TestFullSyncProcessor_PropagatesLookbackToChildren(t *testing.T) {
+	client, lm, pt := setupRedis(t)
+	syncJobRepo := newMockSyncJobRepo()
+
+	appID, userID, partnerID := uuid.New(), uuid.New(), uuid.New()
+	parentJob := entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeFullSync, 0)
+	syncJobRepo.jobs[parentJob.ID] = parentJob
+
+	const lookback = 2
+	payload := &queue.SyncJobPayload{
+		JobID:            parentJob.ID,
+		AppID:            appID,
+		UserID:           userID,
+		PartnerAccountID: partnerID,
+		JobType:          entity.SyncJobTypeFullSync,
+		LookbackDays:     lookback,
+		EnqueuedAt:       time.Now().UTC(),
+	}
+
+	p := NewFullSyncProcessor(syncJobRepo, client, lm, pt)
+	// Without this the parent polls every 5s, the 2s context expires inside Wave 1,
+	// and the test only ever sees Wave 1's two children — which is how it passed
+	// with the Wave 2 and Wave 3 propagation deleted.
+	p.SetPollInterval(10 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Keep completing children as each wave creates them, so the parent advances
+	// through all three waves instead of blocking on the first.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+				syncJobRepo.completeChildren()
+			}
+		}
+	}()
+
+	err := p.Process(ctx, payload)
+	cancel()
+	<-done
+	if err != nil && ctx.Err() == nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	// Read every child payload back off the queues and check the window survived.
+	seen := 0
+	for _, key := range []string{queue.RegularQueueKey, queue.FullSyncQueueKey} {
+		raw, err := client.LRange(context.Background(), key, 0, -1).Result()
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		for _, item := range raw {
+			var child queue.SyncJobPayload
+			if err := json.Unmarshal([]byte(item), &child); err != nil {
+				t.Fatalf("unmarshal child payload: %v", err)
+			}
+			if child.ParentJobID == nil {
+				continue
+			}
+			seen++
+			if child.LookbackDays != lookback {
+				t.Errorf("child %s has lookback_days %d, want %d — it would re-fetch the app's whole history",
+					child.JobType, child.LookbackDays, lookback)
+			}
+		}
+	}
+	// All six children, not just Wave 1's two: full_sync creates
+	// transaction+review (Wave 1), event+status+store (Wave 2) and snapshot
+	// (Wave 3). Asserting the count is what stops this passing with the Wave 2
+	// and Wave 3 propagation removed.
+	const wantChildren = 6
+	if seen != wantChildren {
+		t.Errorf("observed %d child payloads, want %d — the parent did not reach every wave, so later waves' propagation is unasserted",
+			seen, wantChildren)
+	}
+}
+
+// createdTypes returns the job types created so far, under the lock.
+func (m *mockSyncJobRepo) createdTypes() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.created))
+	for _, j := range m.created {
+		out = append(out, j.JobType)
+	}
+	return out
+}
+
+// full_sync must create status_sync, and transaction_sync must be the child it
+// waits for before Wave 2.
+//
+// This is the load-bearing premise of ADR-059 — "the catch-up can enqueue one
+// full_sync because full_sync already reaches status_sync" — and nothing tested
+// it. Deleting `{SyncJobTypeStatusSync, "subscription"}` from wave2Types left the
+// entire suite green while reinstating F134 in full: the nightly runs, the
+// rebuild writes timing-only risk, and no status reconciliation ever happens.
+//
+// The guarantee used to live where it was at least partly asserted — the
+// scheduler enqueued two named job types. Moving it into a struct-literal table
+// inside this processor moved it somewhere with no assertion at all, which is
+// the shape this series keeps hitting: the caller is tested, the callee is
+// tested, and the join between them is not.
+func TestFullSyncProcessor_CreatesTheChildTypesTheNightlyDependsOn(t *testing.T) {
+	client, lm, pt := setupRedis(t)
+	syncJobRepo := newMockSyncJobRepo()
+
+	appID, userID, partnerID := uuid.New(), uuid.New(), uuid.New()
+	parentJob := entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeFullSync, 0)
+	syncJobRepo.jobs[parentJob.ID] = parentJob
+
+	payload := &queue.SyncJobPayload{
+		JobID:            parentJob.ID,
+		AppID:            appID,
+		UserID:           userID,
+		PartnerAccountID: partnerID,
+		JobType:          entity.SyncJobTypeFullSync,
+		EnqueuedAt:       time.Now().UTC(),
+	}
+
+	p := NewFullSyncProcessor(syncJobRepo, client, lm, pt)
+	p.SetPollInterval(10 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+				syncJobRepo.completeChildren()
+			}
+		}
+	}()
+
+	err := p.Process(ctx, payload)
+	cancel()
+	<-done
+	if err != nil && ctx.Err() == nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	types := syncJobRepo.createdTypes()
+
+	// status_sync is the one the nightly catch-up exists to reach.
+	var hasStatus bool
+	for _, jt := range types {
+		if jt == entity.SyncJobTypeStatusSync {
+			hasStatus = true
+		}
+	}
+	if !hasStatus {
+		t.Errorf("full_sync created %v with no status_sync — the nightly then never reconciles subscription status, which is F134 reinstated", types)
+	}
+
+	// And transaction_sync must be created FIRST, because waitForChildren keys on
+	// wave1JobIDs[0]: reordering that literal would start Wave 2 before the ledger
+	// rebuild, which is the ordering ADR-059 is selling.
+	if len(types) == 0 || types[0] != entity.SyncJobTypeTransactionSync {
+		t.Errorf("first child created is %v, want transaction_sync — Wave 2 would start before the ledger rebuild", types)
+	}
+
+	// The whole set, so a child silently disappearing is caught.
+	want := map[string]bool{
+		entity.SyncJobTypeTransactionSync: false,
+		entity.SyncJobTypeReviewSync:      false,
+		entity.SyncJobTypeEventSync:       false,
+		entity.SyncJobTypeStatusSync:      false,
+		entity.SyncJobTypeStoreSync:       false,
+		entity.SyncJobTypeSnapshotSync:    false,
+	}
+	for _, jt := range types {
+		if _, known := want[jt]; !known {
+			t.Errorf("full_sync created an unexpected child type %q", jt)
+			continue
+		}
+		want[jt] = true
+	}
+	for jt, seen := range want {
+		if !seen {
+			t.Errorf("full_sync did not create a %s child", jt)
+		}
+	}
+}
+
+// The snapshot job must read the app's ENTIRE history regardless of the
+// lookback on its payload.
+//
+// ADR-059 made the nightly catch-up arrive as a full_sync carrying a lookback,
+// and full_sync propagates that to every child — including this one, which must
+// ignore it. Wiring payload.LookbackDays into the transaction fetch would make
+// BackfillHistoricalSnapshots see a two-day window and then
+// ON CONFLICT DO UPDATE every correct historical snapshot with one computed from
+// it: a silent, permanent corruption of the audit trail CLAUDE.md §9 says is
+// never deleted, surfacing weeks later as a cliff in a trend chart.
+//
+// Asserts the `from` VALUE, not just that the call happened — this series has
+// already shipped one guard that checked a call and missed its arguments.
+func TestSnapshotProcessor_IgnoresTheLookbackWindow(t *testing.T) {
+	_, lm, pt := setupRedis(t)
+	appID, userID, partnerID, appRepo, partnerRepo, decryptor := setupProcessorContext(t)
+
+	syncJobRepo := newMockSyncJobRepo()
+	txRepo := &mockTransactionRepo{upserted: []*entity.Transaction{{ID: uuid.New(), AppID: appID}}}
+	ledger := &mockLedgerRebuilder{backfillResult: 5}
+
+	payload := makePayload(appID, userID, partnerID, entity.SyncJobTypeSnapshotSync)
+	// A nightly catch-up window, the shape ADR-059 now puts on this payload.
+	payload.LookbackDays = 2
+	syncJobRepo.jobs[payload.JobID] = entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeSnapshotSync, 0)
+	syncJobRepo.jobs[payload.JobID].ID = payload.JobID
+
+	p := NewSnapshotProcessor(txRepo, appRepo, partnerRepo, decryptor, ledger, syncJobRepo, lm, pt)
+	if err := p.Process(context.Background(), payload); err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	if !txRepo.findFrom.Equal(domainservice.SyncHistoryStart) {
+		t.Errorf("snapshot fetched transactions from %s, want SyncHistoryStart (%s) — a lookback here silently overwrites correct historical snapshots",
+			txRepo.findFrom.Format("2006-01-02"), domainservice.SyncHistoryStart.Format("2006-01-02"))
 	}
 }

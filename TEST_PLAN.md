@@ -37,21 +37,81 @@
 > ### Legend, added 2026-12-21
 >
 > - **`✓ Bloc`** — the covering test is in `frontend/app/`, the Bloc app, which is **not deployed**.
->   Not evidence about `frontend-flutter/`, the app that ships. **321 rows** carry this: FW 200,
->   FB 94, FE 19, FBLOC 5, FD 3. The prefix→app mapping was confirmed before the relabel — fifteen
+>   Not evidence about `frontend-flutter/`, the app that ships. **327 rows** carry this: FW 200,
+>   FB 94, FE 19, FBLOC 5, FS 6, FD 3. The prefix→app mapping was confirmed before the relabel — fifteen
 >   rows sampled across the five prefixes (FBLOC and FD exhaustively), every one resolving to
 >   `frontend/app/test/`, zero to `frontend-flutter/test/`. No prefix is mixed.
+>   **(Extended 2026-12-21, same day: `FS` — 6 rows, `SnackbarService` — was missed by the first
+>   pass, which took its prefix list from the audit sample instead of from this file's structure.
+>   It confirmed those five prefixes were Bloc-era and never asked whether they were all of them.
+>   `SnackbarService` exists only in `frontend/app/`, lib and test both. `FR` and `FU` are also
+>   inside the Flutter block but carry no ✓ at all, so there was nothing to relabel. Total is
+>   therefore **327**, not 321.)**
 >   Most of these describe behaviour that **still ships and is untested in the live app**, not dead
 >   code: `RiskSummary` and `NotificationPreferences` both live on in `frontend-flutter/lib/`
 >   without tests. The two `testWidgets` files in the live app's suite cover a layout regression
 >   and an app-renders smoke test, and correspond to no `FW` row.
-> - **`✓`** — the covering test is in the Go backend or `scripts/`, and the row has **not** been
->   re-verified unless its own section says so. The 15%–52% figure above is the only measurement
->   there is.
+> - **`✓`** — the covering test is in the Go backend or `scripts/`. **Audited separately: 31 of 40
+>   randomly sampled backend rows are true** (seed `20261221003`, drawn over all 266, 95% CI
+>   **62%–88%**). The backend half is genuinely better than the whole-file figure above, which was
+>   dominated by the Bloc rows — but it is **not uniformly** better, and the breakage is
+>   concentrated rather than diffuse. Verdicts: 31 TRUE, 5 PARTIAL, 3 FALSE-no-test, 1
+>   FALSE-unreachable.
+>
+> ### Where the backend ✓ fails — §11, the queue
+>
+> **All five queue rows in the sample came back PARTIAL or FALSE; 14 of the 15 non-queue rows
+> hold.** Two mechanisms, and only one of them is fixable by writing a better assertion:
+>
+> 1. **The constant lives in `main.go` and the test passes a different one.** Q-024 claims "Redis
+>    every 2s, DB every 30s"; those numbers exist only at `cmd/server/main.go:755`, and every test
+>    passes the two intervals *equal* (`0, 0` or `1h, 1h`) — so a bug swapping them would pass.
+>    Q-062 claims "job recovered when TTL expires"; `heartbeatTTL = 20m` is asserted nowhere and
+>    **no test in the repo advances miniredis time**, so TTL expiry is inferred from "key absent",
+>    never exercised. The ✓ was awarded for the mechanism; the row was written about the
+>    configuration.
+> 2. **The behaviour is in SQL and there is no database.** Q-082 and Q-090 are the two outright
+>    FALSEs. `ErrStatusConflict` appears in **no test file at all** — verified independently — and
+>    `recoverStuckJobs`, the periodic path Q-090 describes, is called by no test. Both sit behind
+>    `RowsAffected() == 0` or the periodic loop. These are not assertion failures; they need a DB
+>    harness, the same gap §17.2's UPS-002 and §20's LED-012 already admit as `Pending (no host)`.
+>    **The whole §11.9 block (Q-080…Q-084) rests on this untested code.**
+>
+> ### What holds, and why
+>
+> Every one of the 31 TRUEs is a row whose truth lives *inside* a unit — the risk engine, the
+> metrics engine, `maskToken`, the role middleware, `parseAmounts`, the ledger atomicity guards.
+> Code that takes values and returns values, where a test can assert the actual answer. The
+> failures are all rows whose truth depends on something *outside* it: how `main.go` wires a
+> dependency, what a real provider returns, a constant only production sets, a flow that no longer
+> exists.
+>
+> **The Go mocks are mostly good.** The signature that sank the Flutter half — asserting a status
+> code against a mock whose write is `return nil` with no call counter — is largely **absent**
+> here: `m.created = user`, `upsertBatchTxs = txs`, `subRepo.subscriptions`, real `deleteCalls`
+> and `upsertCalls` counters. That is why the rate is what it is.
+>
+> **Era cuts the opposite way from the Flutter half.** The two rows written alongside their code in
+> December 2026 — MON-005 and LED-010 — are the two best-evidenced rows in the whole sample. The
+> oldest §4 and §5 rows also hold, largely because their Expected Results are modest ("400, bad
+> request"). The era that fails is the §11 hardening batch, where rows were written as a
+> *specification of the fix* and the ✓ marks the fix landing, not a test covering it.
 >
 > **Caution for anyone editing this file:** `FB` IDs are **not unique** — `FB-080`…`FB-091` appear
 > twice, under both `F1.6 AppSelectionBloc` and `F8. NotificationPreferencesBloc Tests`. A match on
 > `| FB-085 |` hits two different scenarios. Key edits on prefix and line, not on the ID.
+>
+> ### Stale rows: §3.1 describes deleted code
+>
+> **All seven OAuth rows (O-001…O-007) still carry a ✓ for a flow that no longer exists.** Commit
+> `76dc996` ("remove dead OAuth flow") deleted it, and `shopify_oauth.go:14-16` now states that
+> *"The Shopify Partner API has no OAuth authorization flow; access tokens are created manually in
+> the Partner Dashboard."* One row was sampled; the other six were not audited but describe the
+> same removed feature. **Left in place deliberately rather than deleted, so the decision is yours
+> and visible.**
+>
+> Also unmeasured and adjacent: four of the six chat modules — `metrics`, `store_health`,
+> `subscriptions`, `earnings` — have **no test files at all**, which bears on §10's rows.
 >
 > **Until a row is re-verified, treat its ✓ as a claim.** Recorded as **F111**. The two solid rows in
 > the sample (`Q-074`, `RST-003`) were both written against real mechanisms — Lua against miniredis,
@@ -863,12 +923,12 @@ go test ./... -race
 
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| FS-001 | showError displays error snackbar | Error icon and message visible | ✓ |
-| FS-002 | showSuccess displays success snackbar | Check icon and message visible | ✓ |
-| FS-003 | showInfo displays info snackbar | Info icon and message visible | ✓ |
-| FS-004 | showWarning displays warning snackbar | Warning icon and message visible | ✓ |
-| FS-005 | hide removes current snackbar | Snackbar dismissed | ✓ |
-| FS-006 | Does nothing when not initialized | No crash, no snackbar | ✓ |
+| FS-001 | showError displays error snackbar | Error icon and message visible | ✓ Bloc |
+| FS-002 | showSuccess displays success snackbar | Check icon and message visible | ✓ Bloc |
+| FS-003 | showInfo displays info snackbar | Info icon and message visible | ✓ Bloc |
+| FS-004 | showWarning displays warning snackbar | Warning icon and message visible | ✓ Bloc |
+| FS-005 | hide removes current snackbar | Snackbar dismissed | ✓ Bloc |
+| FS-006 | Does nothing when not initialized | No crash, no snackbar | ✓ Bloc |
 
 ---
 

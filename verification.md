@@ -501,3 +501,28 @@ Tracks verification points from each implementation plan. Run these after deploy
       of `TEST_PLAN.md`. **Every ✓ in that file is a claim, not evidence** — including the ones
       cited by the derivations and by earlier entries in this file
 - [ ] None of the 33 findings is fixed; F102 and F96 are the two to triage first
+
+## Test-plan truthfulness — Tasks 1-4 (2026-12-21)
+
+- [x] **Task 1:** 327 rows relabelled `✓ Bloc`. Prefix→app mapping confirmed *before* the bulk edit
+      — 15 rows sampled across five prefixes, every one in `frontend/app/test/`, none in
+      `frontend-flutter/test/`, no prefix mixed
+- [x] Task 1 **miss caught and corrected the same day**: `FS` (6 rows) was omitted because the
+      prefix list came from the audit sample rather than the file's structure. `FR`/`FU` are in the
+      Flutter block but carry no ✓, so there was nothing to relabel. Legend records the miss
+- [x] Arithmetic closes: 327 Bloc + 266 backend + 4 re-verified = 597
+- [x] **Task 2:** red first (`expected charge type USAGE, got RECURRING`), fixture fixed, production
+      switch untouched because it was already correct. Three tests: the five real `__typename`
+      values, what `default:` does (F76), and that the GID is *not* the discriminator
+- [x] RC-001–RC-004 re-verified; RC-004's claimed `AppRefund` typename does not exist anywhere
+- [x] **Task 3:** 40 backend rows, seed `20261221003` recorded and the sample printed before
+      anything was read. 31 TRUE, 5 PARTIAL, 3 FALSE-no-test, 1 FALSE-unreachable
+- [x] Both cluster claims verified independently by the controller: `ErrStatusConflict` appears in
+      **zero** test files; `recoverStuckJobs` is called by no test; four chat modules have none
+- [x] `go test ./...` green throughout
+- [ ] **226 backend rows remain unsampled.** The 62–88% interval is the only measurement; no
+      individual row outside the 60 audited has been verified
+- [ ] **§11.9 and the periodic recovery path cannot be tested without a DB harness.** That harness
+      does not exist and is the blocker behind F115, UPS-002 and LED-012
+- [ ] The seven §3.1 OAuth rows are left in place pending a decision (F114)
+

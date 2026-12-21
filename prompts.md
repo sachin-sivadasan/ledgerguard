@@ -2222,3 +2222,20 @@
 
 **Reusable pattern:** a defect register and a comprehension map are different artefacts, and a defect register *converts* — ask of each entry "what mechanism does this live in?" and the groups become questions. But the conversion is not free: two of six were already answered elsewhere and would have been duplicated. Check coverage before writing. Second pattern, learned the hard way three times: **the controller must re-derive a number before relaying it to a writer.** All three corrections writers declined were specifics I passed through unchecked — a stale conclusion, a line number, a denominator that counted test files. The rule the method applies to writers applies to whoever is briefing them.
 
+---
+
+## Test-plan truthfulness (2026-12-21)
+
+**Original:**
+> do #2   …   go   …   carry on
+
+**Improved:**
+> `TEST_PLAN.md` marks 597 rows ✓ and the derivations have been citing them as evidence; two were found false last week. Sample the rest properly — seeded, recorded before the draw, no cherry-picking — and have each row audited against the code by an agent that must return `file:line` and read the test body rather than match its name. Then act on the result: relabel what is only true of the undeployed app, write the one test the audit proves is missing, and measure the backend half separately so the headline number is not dominated by an app nobody ships.
+
+**Result:**
+- Two rates, and the gap between them is the finding: **6/20 whole-file, 31/40 backend-only.** The first was mostly measuring the Bloc app. 327 rows relabelled; the backend ticks turn out to be reasonably honest, with the failures concentrated in one section (§11, the queue) rather than spread.
+- **F112 closed**: the USAGE branch of revenue classification had never been executed by any test, because the fixture named the charge kind in a GID substring while production reads `__typename`. The production code was correct the whole time.
+- **F114–F117** filed: seven rows describing deleted OAuth code, `ErrStatusConflict` tested by nothing, two rows documenting constants no test uses, four chat modules with no tests.
+
+**Reusable pattern:** when a tracking file's credibility is in question, **sample it with a recorded seed before reading any of it, and publish the interval, not just the rate.** A 30% headline and a 78% headline came from the same file; which one you get depends entirely on whether you separate the strata first, and you cannot separate them honestly after you have seen the results. Second pattern, learned by getting it wrong here: **derive the strata from the file's structure, not from your sample.** My relabel missed six rows because its prefix list came from the audit sample — it confirmed five prefixes were right and never asked whether they were all of them, in a step whose only job was to make a bulk edit safe.
+

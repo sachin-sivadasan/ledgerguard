@@ -3210,3 +3210,53 @@ by a better assertion.
 
 **Left for a decision, not fixed:** the seven §3.1 OAuth rows describe a flow deleted by `76dc996`
 (F114), and four of six chat modules have no test files (F117).
+
+## 2026-12-21 — Demo mode as a seeded app (Stage A, backend)
+
+**Branch:** `feat/demo-app-stage-a` · **ADR:** ADR-055 · **Plan:**
+`docs/superpowers/plans/2026-12-21-demo-app-stage-a.md` · **Spec:**
+`docs/superpowers/specs/2026-12-21-demo-app-design.md`
+
+Demo mode stops being code that invents numbers and becomes data. A demo app is an ordinary
+`apps` row flagged `is_demo`, holding real `subscriptions`, `transactions` and
+`daily_metrics_snapshot` rows derived by the **production** ledger rebuild from
+`DemoFixture` — 42 transactions across 8 stores producing MRR 46483 cents, usage 2340, and
+5 SAFE / 1 ONE_CYCLE_MISSED / 1 TWO_CYCLES_MISSED / 1 CHURNED. Every read path queries it
+normally, so the demo app cannot disagree with itself and a developer can drill from a KPI
+into the stores behind it.
+
+| Task | Commit | What |
+|---|---|---|
+| 1 | `66e06b3` | `apps.is_demo` (migration 000050) through five scan paths and the apps response; **plus the FK `api_subscription_status.app_id` never had** |
+| 2 | `0d742f6` | `DemoFixture` — transactions only, dates as offsets from `seededAt` |
+| 3 | `3e89b17` | Deleted `writeMockPeriodMetrics`, `hashString` and `/metrics/latest`'s nine constants (F14, F15, + the uncovered ✅ row) |
+| 4 | `5063023` | `DemoService`, `POST`/`DELETE /api/v1/demo`, and the `IsDemo` guards in both schedulers |
+| 5 | `58faaec` | The eleven app-enumeration sites, each decided |
+| 6 | this | Docs |
+
+**What the implementation changed about the plan.** The plan was reviewed before any code
+was written and the review found four Critical defects, all re-verified against the code:
+`RebuildFromTransactions` writes one snapshot and not a series; Task 2 asserted the wrong
+`ClassifyRisk`; `TrackingEnabled: false` does not stop a sync; and the exclusion enumeration
+was 11 sites, not 7. Three of those sites were absent from the plan and two were outright
+bugs. The amended plan is commit `693e28b`.
+
+**Rulings made during implementation**, beyond the plan:
+
+- `/metrics/latest`'s hardcoded constants were deleted too. Same file, same class, and the
+  MUST_FIX register marks it code-verified with no derivation covering it. Leaving it would
+  mean demo mode stops fabricating while the dashboard behind it keeps doing so.
+- A nil metrics aggregator is now **503**, not zeros. `main.go`'s else branch really does
+  pass nil, and zeros there is a different false statement.
+- Both schedulers took a small port interface for the one method their loop calls, because
+  the guard was otherwise untestable — `DailyCatchupScheduler` held a concrete
+  `*QueueSyncService`.
+
+**Three findings came out of the work** (F118–F120): two divergent `ClassifyRisk`
+implementations with CLAUDE.md §13 documenting the one the rebuild does not call; the
+missing foreign key; and the discovery that `TrackingEnabled` stops only `sync_service`,
+so a real app with tracking disabled is **still** synced nightly and still emails.
+
+**Not done, and deliberately.** Stage B — the 33 client-side demo branches, the 14 mock
+files, the in-app banner, and F17/F18, which are what actually reach paying customers.
+**Stage A must not be released without it.** Nothing in this change ran against a database.

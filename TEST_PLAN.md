@@ -1477,3 +1477,45 @@ tests — this package has no DB harness, which is why the guards exist.
 | SID-008 | Empty incoming set | Every row for the app deleted, as before | Pending (needs a DB) |
 | SID-009 | One surviving store + one new store in the same rebuild | Prune does not take the new one | Pending (needs a DB) |
 
+
+## §21 Demo mode as a seeded app (Stage A, 2026-12-21)
+
+Every row below is a Go unit test that exists and passes. Rows marked **mutation-verified**
+were additionally confirmed by breaking the production code and watching that specific test
+fail for its stated reason. No row here ran against a database.
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| D-001 | Every `SELECT` in `app_repository.go` reads `is_demo` and the `INSERT` writes it — a scan path that forgets the column returns `IsDemo == false` with no error, indistinguishable from a real app | `persistence.TestAppRepositoryReadsIsDemoOnEveryPath` | ✓ mutation-verified (red on all 4 selects + the insert) |
+| D-002 | `GET /apps` emits `is_demo`, and lists the demo app (the switcher must show it) | `handler.TestAppHandler_ListApps_ExposesIsDemo` | ✓ |
+| D-003 | The fixture, run through the production rebuild, yields all four risk states | `service.TestDemoFixture_RebuildYieldsEveryRiskState` | ✓ (5 SAFE / 1 / 1 / 1 over 8 stores) |
+| D-004 | Both `ClassifyRisk` implementations agree on every seeded store, so the demo stays honest whichever one the rebuild calls | `service.TestDemoFixture_BothRiskImplementationsAgree` | ✓ — see F118 |
+| D-005 | Transaction dates are offsets from `seededAt`, not literals: two builds a year apart shift by exactly that delta, and nothing is dated after seeding | `service.TestDemoFixture_TransactionDatesAreRelativeAndNotInTheFuture` | ✓ |
+| D-006 | RECURRING, USAGE and REFUND are all present, each non-recurring row on a domain that also has a recurring charge, and every recurring row sets `BillingInterval` | `service.TestDemoFixture_CoversUsageAndRefundsOnRecurringStores` | ✓ |
+| D-007 | Two builds at the same instant are byte-identical (no `rand`, no `uuid.New`) | `service.TestDemoFixture_IsDeterministic` | ✓ |
+| D-008 | Every fixture row carries the given `app_id` and a non-empty `shopify_gid` | `service.TestDemoFixture_AllRowsBelongToTheGivenApp` | ✓ |
+| D-009 | An app with no snapshots reports zeros, not `100000 * (1 + month*0.05 + …)` | `handler.TestGetMetricsByPeriod_NoSnapshotsReturnsZeros` | ✓ mutation-verified (printed MRR 215000, renewal 0.94, 86 safe while red) |
+| D-010 | An account whose only app has no subscriptions reports zero, not `hash(app.Name)`-seeded figures | `handler.TestGetAggregateMetrics_ZeroSubscriptionsReportsZero` | ✓ mutation-verified (printed MRR 112261, 31 subs while red) |
+| D-011 | `/metrics/latest` reports zeros, not nine hardcoded constants | `handler.TestGetLatestMetrics_NoSnapshotsReturnsZeros` | ✓ mutation-verified (printed 125000 / 45 / 0.92 while red) |
+| D-012 | A nil aggregator is 503, not zeros — "we cannot tell you", not "you have no revenue" | `handler.TestGetMetricsByPeriod_NoAggregatorIsAnError` | ✓ |
+| D-013 | Enabling twice leaves exactly one demo app, with the first seeding's rows gone | `service.TestDemoService_EnableIsIdempotent` | ✓ |
+| D-014 | Re-enabling a year later moves every store's charge dates | `service.TestDemoService_EnableReseedsRatherThanReusing` | ✓ |
+| D-015 | Enable writes a snapshot **series**, not one row — `RebuildFromTransactions` writes one, the series comes from `BackfillHistoricalSnapshots` | `service.TestDemoService_EnableWritesASnapshotSeries` | ✓ |
+| D-016 | Disable removes the app, its children (via the apps cascade, emulated in the mock) and its `api_subscription_status` rows | `service.TestDemoService_DisableRemovesEverythingIncludingTheReadModel` | ✓ |
+| D-017 | A real app in the same account survives enable and disable untouched | `service.TestDemoService_NeverTouchesARealApp` | ✓ |
+| D-018 | A failure mid-seed leaves no demo app — Enable spans four commits and cannot be one transaction | `service.TestDemoService_FailedEnableLeavesNothingBehind` | ✓ |
+| D-019 | Two accounts' demo apps have different partner GIDs, so `FindAllByPartnerAppID` cannot return both | `service.TestDemoService_DemoAppGIDIsPerAccount` | ✓ |
+| D-020 | The seeded app is `is_demo`, name-prefixed `[DEMO] `, and not tracking-enabled | `service.TestDemoService_SeededAppIsMarkedAndNotTracked` | ✓ |
+| D-021 | The catch-up scheduler enqueues **nothing** for a demo app (2 jobs for 1 real app, not 4) | `scheduler.TestDailyCatchupScheduler_SkipsDemoApps` | ✓ mutation-verified (4 jobs when the guard is removed) |
+| D-022 | No daily-summary email is sent for a demo app | `scheduler.TestNotificationScheduler_SkipsDemoApps` | ✓ mutation-verified (sent for `[DEMO] Sample App` when the guard is removed) |
+| D-023 | Aggregate metrics exclude the demo app's MRR **and** drop it from `app_count` | `handler.TestGetAggregateMetrics_ExcludesDemoApps` | ✓ mutation-verified (100999 / app_count 2 while red) |
+| D-024 | A STARTER developer whose only app is the demo app can still add their first real app | `handler.TestSelectApp_DemoAppDoesNotConsumeTheAppLimit` | ✓ mutation-verified (403 "app limit reached" while red) |
+| D-025 | Onboarding reports `has_apps: false` and `next_step: select_app` when the only app is the demo app | `handler.TestOnboardingStatus_DemoAppDoesNotCountAsHavingApps` | ✓ mutation-verified (`next_step: complete` while red) |
+| D-026 | `POST onboarding-complete` is rejected when only a demo app is present | `handler.TestOnboardingComplete_DemoAppDoesNotSatisfyThePrecondition` | ✓ mutation-verified (200 while red) |
+| D-027 | Both demo-toggle endpoints require authentication; a missing partner account is not a 500 | `handler.TestDemoHandler_RequiresAuthentication`, `TestDemoHandler_NoPartnerAccountIsNotAServerError` | ✓ |
+
+**Not covered, and known.** Migration 000050 is unexecuted. Nothing exercises the real
+`ON DELETE CASCADE` — D-016 emulates it in the mock, so a missing cascade in the schema
+would not be caught here. The eleven-site enumeration is reconciled by hand in the commit, not
+by a test: a twelfth caller added later gets no guard. And Stage B is entirely untested
+because it is unwritten — F17 and F18 still reach paying customers.

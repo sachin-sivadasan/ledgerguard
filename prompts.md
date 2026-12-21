@@ -2239,3 +2239,20 @@
 
 **Reusable pattern:** when a tracking file's credibility is in question, **sample it with a recorded seed before reading any of it, and publish the interval, not just the rate.** A 30% headline and a 78% headline came from the same file; which one you get depends entirely on whether you separate the strata first, and you cannot separate them honestly after you have seen the results. Second pattern, learned by getting it wrong here: **derive the strata from the file's structure, not from your sample.** My relabel missed six rows because its prefix list came from the audit sample — it confirmed five prefixes were right and never asked whether they were all of them, in a step whose only job was to make a bulk edit safe.
 
+
+---
+
+## Demo mode as a seeded app — Stage A (2026-12-21)
+
+**Original:**
+> demo mode introduced for merchant understand the app. right? … can we introduce demo mode as second store to the merchant … what about like now they visit settings and enable/diable demo mode … soure is shared or seed? … what about delete the fabrication. when enable on settings we re do the seed? … whats the plan now. show skeletn … yes write the full plan using super powers . then review the plan . then implement. unit test build with assert if possible
+
+**Improved:**
+> Demo mode currently means five code paths that invent numbers at read time, none of them gated, so invented revenue reaches paying customers as fact. Replace it with data: a demo app as an ordinary `apps` row flagged `is_demo`, owned by the developer's own partner account, holding real subscriptions/transactions/snapshots produced by the **production** ledger rebuild from a fixture whose dates are offsets from the seeding instant. The settings toggle seeds on enable (delete-then-reseed, so it is idempotent and never stale) and deletes on disable. Delete the server-side fabrication outright. Write the design, write the plan with superpowers, **have the plan reviewed before writing any code**, then implement task by task — each task's tests written first and watched fail, with the actual fabricated numbers captured from the red run as evidence the defects were real.
+
+**Result:**
+- Six commits. 42 transactions across 8 stores → MRR 46483 cents and all four risk states, every number derived by the same rebuild a real app uses.
+- **The review was worth more than the plan.** It found four Critical defects, and three of them would have shipped: a demo app with one snapshot instead of a series (so every trend line a single point, rendering as flat zeros once the fabrication was gone), a test asserting a `ClassifyRisk` the rebuild does not call, and an exclusion list of 7 where there were 11 — the three missing sites including two outright bugs (onboarding telling a developer who connected nothing that they were done, and a real email about fake stores).
+- Three new findings, all from implementation rather than reading: F118 (two `ClassifyRisk` implementations, CLAUDE.md documents the unused one), F119 (`api_subscription_status.app_id` had no FK since migration 13), F120 (`TrackingEnabled` stops only `sync_service` — a real app with tracking off is still synced nightly and still emails).
+
+**Reusable pattern:** **sequence the deletion of a fallback before the filter that is supposed to exclude something from it.** The exclusion test would have passed whether or not the exclusion worked, because the fabrication fired on `SubscriptionCount == 0` and the demo app would have been invented into the total either way. More generally: when a new guard and a dead fallback both touch the same number, remove the fallback first, or the guard's test is measuring the fallback. Second pattern: **a mock that silently lacks a cascade the schema provides will fail an honest assertion** — the right fix was to make the mock emulate `ON DELETE CASCADE`, not to drop the assertion, because the assertion documents what production depends on.

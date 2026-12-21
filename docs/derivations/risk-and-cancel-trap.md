@@ -2,6 +2,37 @@
 
 Verified against ledgerguard@67c0a95, 2026-12-16.
 
+> **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
+> 000049, which re-keyed subscription identity onto `(app_id, myshopify_domain)`. It leans on
+> three facts that the same branch closed, and in one of the three the step's **conclusion**
+> changes, not only its citation:
+> - **⑭'s last ⚠** — "anything it writes is erased by the next rebuild's DELETE + reinsert
+>   (`ledger-rebuild.md` ⑪)". There is no DELETE + reinsert: the rebuild is one transactional
+>   `ReplaceForApp` (`persistence/subscription_repository.go:105-132`), finding F10 closed.
+>   **The step's conclusion is unchanged** — `risk_state = EXCLUDED.risk_state` is in the
+>   upsert's SET list (`:56`), so a webhook-written risk is still overwritten on the next
+>   rebuild — but by an overwrite, not a deletion. A webhook-written value is still
+>   sync-interval-lived.
+> - **⑭'s HMAC ⚠** — the two cites were off by three lines each. True values, read from the
+>   file: `ValidateHMAC` is `webhook_service.go:113-125` and `RegisterWebhookSecret` is
+>   `:108-110`. Both still have zero callers in the tree, tests included, so the claim itself
+>   stands.
+> - **⑱** — stated as "dormant on two counts" and **one of the two no longer exists.** The
+>   rebuild's `ON DELETE CASCADE` does not fire any more: the FK is still declared
+>   (`migrations/000023_create_subscription_events_table.up.sql:5`) but nothing deletes the
+>   parent row, and a surviving store keeps the `id` its events hang off (F3 fixed, ADR-054).
+>   `subscription_events` is now dormant on **one** count — it has no reachable writer — and
+>   that is a materially different situation: the moment a webhook producer is wired, the
+>   table starts accumulating and keeps what it accumulates.
+> - **⑲** — new finding **F79** (`docs/DERIVATION_FINDINGS.md:210`) falsifies the part of this
+>   step that matters, and ⑲ now carries the consequence; see its own dated note. Short form:
+>   `api_subscription_status` only grows, and since ADR-054 made `shopify_gid` mutable on the
+>   write model, a plan change leaves a permanent row under the retired GID.
+>
+> Everything else holds — the seven rules and which two run, both halves of the cancel trap,
+> the two claims of authority, CLAUDE.md §13 describing dead code, the PAUSED/UNINSTALLED
+> divergence, and the four remaining ways two surfaces can disagree.
+
 **This chain explains how a subscription acquires the `risk_state` every page in the
 product reads, and why that one column has seven possible authors of which two run, two
 functions that both call themselves "the authoritative risk classification per CLAUDE.md",
@@ -240,13 +271,24 @@ wave order that makes reconciliation precede the snapshot
                     unrecorded.
                   ⚠ No producer. PROD_TEST_TRACKER.md:26 records the Webhooks page as
                     "empty (no webhooks)". The route is mounted unauthenticated and the
-                    HMAC check is never performed — ValidateHMAC (webhook_service.go:110)
-                    has no caller and RegisterWebhookSecret (:105) is never called, so the
-                    handler only logs a warning on a missing signature and proceeds
-                    (handler/webhook.go:49-53).
-                  ⚠ Anything it writes is erased by the next rebuild's DELETE + reinsert
-                    (ledger-rebuild.md ⑪), so even with a producer it would be a
-                    sync-interval-lived value.
+                    HMAC check is never performed — ValidateHMAC
+                    (webhook_service.go:113-125) has no caller and RegisterWebhookSecret
+                    (:108-110), the only thing that would populate the secret map it reads,
+                    is never called either, so the handler only logs a warning on a missing
+                    signature and proceeds (handler/webhook.go:49-53).
+                  ⚠ Corrected 2026-12-21: an earlier draft cited these two functions at
+                    :110 and :105. Both were off by three. Read from the file, they are
+                    :113-125 and :108-110 — the values identity-and-keys and finding F81
+                    also carry. The zero-caller claim was right; the lines were not.
+                  ⚠ Anything it writes is overwritten by the next rebuild, which upserts
+                    risk_state = EXCLUDED.risk_state over the whole set
+                    (persistence/subscription_repository.go:56), so even with a producer it
+                    would be a sync-interval-lived value.
+                  ⚠ Corrected 2026-12-21: an earlier draft said "erased by the next
+                    rebuild's DELETE + reinsert (ledger-rebuild.md ⑪)". There is no DELETE
+                    + reinsert since finding F10 closed — the rebuild is one transactional
+                    ReplaceForApp (subscription_repository.go:105-132). The conclusion did
+                    not change, only the mechanism: an overwrite, not a deletion.
 
 ⑮ WANT: a store that reinstalls stops being counted as churned
         └─ need: the install signal clears the state the uninstall left behind
@@ -295,15 +337,30 @@ wave order that makes reconciliation precede the snapshot
 ⑱ WANT: an operator can see WHY a store's state changed, not only what it is now
         └─ need: the transition recorded as a row, since the column only holds the latest
                  value
-           ⟹ ADD (dormant on two counts): subscription_events, carrying
-                  from_risk_state/to_risk_state
+           ⟹ ADD (dormant on ONE count since 2026-12-21, two before it):
+                  subscription_events, carrying from_risk_state/to_risk_state
                   backend/internal/domain/entity/subscription_event.go:12-46
                   written ONLY by WebhookService (webhook_service.go:177-188, :238-249,
                   :306-317, :378-389)
-                  ⚠ Dormant because its only writers are ⑭-⑰, which no producer reaches; and
-                    because the rebuild's ON DELETE CASCADE destroys the table's rows every
-                    sync (ledger-rebuild.md ⑭). docs/designs/05-risk-and-churn.md D6 records
-                    the surfacing gap ("data accrues unused") and not the deletion.
+                  ⚠ Dormant because its only writers are ⑭-⑰, which no producer reaches.
+                    docs/designs/05-risk-and-churn.md D6 records the surfacing gap ("data
+                    accrues unused").
+                  ⚠ Corrected 2026-12-21: this step said "dormant on two counts", the
+                    second being "the rebuild's ON DELETE CASCADE destroys the table's rows
+                    every sync (ledger-rebuild.md ⑭)". That count no longer exists —
+                    finding F3 was fixed by ADR-054 and migration 000049. The FK and its
+                    ON DELETE CASCADE are still declared
+                    (migrations/000023_create_subscription_events_table.up.sql:5), but
+                    nothing deletes the parent row any more: a surviving store keeps the id
+                    its events hang off, because id is held out of the upsert's SET list
+                    (subscription_repository.go:36-37, :45-60). The conclusion changes with
+                    it — the table is now empty only for want of a writer, so wiring a
+                    webhook producer is sufficient to make it accumulate AND to make what it
+                    accumulates survive. Before, a producer alone would not have been enough.
+                  ⚠ A departed store — one whose domain leaves the rebuilt set — still loses
+                    its row and its events to ReplaceForApp's prune
+                    (subscription_repository.go:122-126). Deliberate, and recorded as out of
+                    scope in ADR-054.
                   ⚠ It is read: the subscription detail service and the chat GraphQL
                     schema both expose the transitions
                     (application/service/subscription_detail_service.go:169-170,
@@ -325,6 +382,43 @@ wave order that makes reconciliation precede the snapshot
                   ⚠ Corrected 2026-12-16 (review round 1): an earlier draft said
                     "ACTIVE+CHURNED is excluded". It is not excluded and never was; it is
                     the normal reading of every subscription more than 90 days past due.
+                  ⚠ Corrected 2026-12-21 — THE WANT IS NOT MET, and this step did not say
+                    so. Finding F79 (docs/DERIVATION_FINDINGS.md:210): the read model only
+                    GROWS. rebuildSubscriptionStatuses upserts on (app_id, shopify_gid)
+                    (read_model_builder.go:68-88,
+                    revenue_api/.../subscription_status_repository.go:35, :79) and never
+                    prunes; DeleteByAppID, commented "for rebuild", has zero callers (:249).
+                    Since ADR-054 demoted shopify_gid to a mutable attribute of the write
+                    model, every plan change gives a store a NEW GID and therefore a NEW
+                    read-model row, leaving the old one under the retired GID with its
+                    last-known risk_state, forever. So "carries risk_state through verbatim"
+                    is true of the row it wrote this sync and false of the table.
+                  ⚠ WHO SEES THE STALE ROW — established from the code, because F79's row
+                    does not say and the honest answer is narrower than "consumers see stale
+                    data", and wider than "only a caller using the retired GID":
+                    (a) GetByShopifyGID with the CURRENT GID returns the fresh row — correct,
+                    and this is the documented primary lookup;
+                    (b) GetByShopifyGID with the RETIRED GID returns the stale row, HTTP 200,
+                    no staleness signal (subscription_status_repository.go:123-136,
+                    service at subscription_status_service.go:40-53);
+                    (c) the domain route, GET /v1/subscriptions/status?domain=
+                    (revenue_api/.../router.go:82), can return EITHER. The table's only
+                    unique index is (app_id, shopify_gid) (migration 000045:13-14; migration
+                    000013:28 indexes the domain non-uniquely), so after one plan change two
+                    rows share (app_id, myshopify_domain) — and GetByDomain is a single-row
+                    QueryRow with no ORDER BY over exactly that pair
+                    (subscription_status_repository.go:173-183), taking the first app that
+                    answers (subscription_status_service.go:56-72). Which of the two it
+                    returns is Postgres's choice;
+                    (d) the batch and per-app readers (GetByDomains :186-206, GetByAppID
+                    :209-227) return BOTH rows, so a batch caller sees one store twice with two
+                    different risk_states and no way to tell which is current.
+                    Consequence for this step's WANT: the external consumer does not reliably
+                    see the state the dashboard shows. One of the four read paths is correct
+                    by construction, one is wrong only if the caller holds an old GID, and two
+                    are wrong for any store that has ever changed plan — which is the
+                    population whose state matters most. This is the same asymmetry
+                    identity-and-keys ⑱ records from the key side.
 
 CONSUMER: fifteen HTTP handlers read the persisted risk_state and none recompute it —
           risk, stores, store_health, subscriptions, churn, retention, revenue_at_risk,

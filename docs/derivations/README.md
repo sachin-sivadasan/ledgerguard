@@ -26,6 +26,10 @@ from the code, never from memory, and reviewed before publishing.
 | [reports-layer.md](reports-layer.md) | How a report request becomes rows on a screen: seven different answers to "how many reports are there", the conventions all 21 handlers share that nothing documents, and the reconciliation report that silently drops a month it could not read | `45182e1`, 2026-12-17 |
 | [earnings-and-fees.md](earnings-and-fees.md) | What "Shopify underpaid you" rests on: the Fee Guard derives its expected figure from the fee it is auditing, so it flags an off-tier month and cannot see a consistent overcharge at a legal rate | `7c719e3`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
+| [identity-and-keys.md](identity-and-keys.md) | What identifies a shop, a subscription and a transaction at each level — the keys, the grains, and what happens on the four merchant events that move a key — plan change, rename, reinstall, cancel-then-resubscribe — and the fifth that is not a merchant action at all, an app-row re-creation | `055892d`, 2026-12-20 |
+| [durability-and-recovery.md](durability-and-recovery.md) | Which data is re-derivable from Shopify and which is not, what preserves the rest, and how anyone would find out it had stopped — including why "not re-derivable" is the wrong verdict on the one table the runbook writes off | `54b5c85`, 2026-12-21 |
+| [sync-truthfulness.md](sync-truthfulness.md) | What "completed" means, what a partial failure looks like from outside, and who finds out — seven ways a sync ends, three causes of a row stuck in `processing`, and the one the recovery sweeps cannot reach | `1a50d01`, 2026-12-21 |
+| [free-to-paid.md](free-to-paid.md) | What a plan tier is, what it gates, and what happens when payment stops — seven gates, of which paying can move one, and that one never executes | `53197c3`, 2026-12-21 |
 
 ### The observability decision trail
 
@@ -63,3 +67,32 @@ When you touch a subsystem that has a derivation, re-read the chain and ask whet
 step's ADD is still the real one. **Add a dated line rather than silently rewriting** —
 the history of why a part changed is often the most useful thing in the file. If a
 correction changes what the document concludes, say so in the header.
+
+## Where to start
+
+Read these four in order if you are new to the system. They are the path one unit of work takes.
+Steps 2 and 3 hand off explicitly, in the documents' own words; 1 and 4 are framing rather than a
+declared dependency — `sync-pipeline.md` does not name auth as a prerequisite, and
+`freshness-and-refresh.md` declares its one dependency as `demo-mode.md`, not `ledger-rebuild.md`.
+
+1. **[auth-and-tenancy.md](auth-and-tenancy.md)** — who is asking, and which app's money they may
+   see. Everything else assumes this resolved.
+2. **[sync-pipeline.md](sync-pipeline.md)** — one click to a finished sync: the machinery.
+   **[sync-truthfulness.md](sync-truthfulness.md)** is its companion: whether the "completed" it
+   reports afterwards is earned.
+3. **[ledger-rebuild.md](ledger-rebuild.md)** — raw charges become subscriptions and snapshots.
+   Read its supersession note first; **[identity-and-keys.md](identity-and-keys.md)** carries the
+   part that changed.
+4. **[freshness-and-refresh.md](freshness-and-refresh.md)** — how old the number on screen is.
+
+The rest answer specific questions and can be read on their own.
+
+## The second batch (2026-12-20/21)
+
+`identity-and-keys`, `durability-and-recovery`, `sync-truthfulness` and `free-to-paid` came from
+reframing [`../MUST_FIX_FINDINGS.md`](../MUST_FIX_FINDINGS.md) — the first, rejected must-have list
+— from "what is broken" into "what question does this answer". Each was written by one agent and
+verified line-by-line by a different one; the corrections are recorded as dated notes in the steps,
+and `progress.md` holds the ledger, including two controller errors and three corrections a writer
+declined with evidence. They added 33 findings, taking `../DERIVATION_FINDINGS.md` from 77 to 110.
+

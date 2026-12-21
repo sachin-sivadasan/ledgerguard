@@ -2,6 +2,91 @@
 
 Verified against ledgerguard@9ae472e, 2026-12-16.
 
+> **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
+> 000049. Steps **⑨, ⑪, ⑫, ⑬ and ⑭, and the whole centrepiece** ("How many subscriptions does
+> this app have?") describe a system that no longer exists:
+> - **⑨** — the storage key is now `(app_id, myshopify_domain)`, not the Shopify GID, which
+>   Shopify re-mints on every plan change. See `identity-and-keys.md` ⑨–⑩.
+> - **⑪** — `DeleteByAppID` then an upsert loop is now one transactional `ReplaceForApp`
+>   (upsert, then prune by domain). F10 closed.
+> - **⑫** — transactions were globally keyed on `shopify_gid`; migration 000048 fixed that, so
+>   this step's ⚠ is no longer live. F4 closed.
+> - **⑬** — its ⚠ says "every sync changes both" the row's uuid and `created_at`. False for a
+>   surviving row: both are held out of the upsert's SET list. ⑩'s need-line is weakened the
+>   same way, though its ADD stands.
+> - **⑭** — the cascade that destroyed `subscription_events` is closed. F3 fixed.
+> - **The centrepiece** — all four of its grain points now coincide, so the collapse mechanism
+>   it describes cannot occur. Its "90 rows" figure is history, not a current symptom.
+>
+> Also: ⑧'s need says "the domain is permanent". It is not, and the first version of this note
+> replaced that with "it survives the four key-moving events" — **wrong in the same direction,
+> corrected 2026-12-21.** The domain survives **three** of the four: a plan change, an
+> uninstall-then-reinstall, and a cancel-then-resubscribe all leave `myshopify_domain`
+> untouched (Shopify re-mints the AppSubscription GID at each, which is the asymmetry ⑧ is
+> reaching for). The one it does **not** survive is a **shop rename**, which is the whole
+> reason `identity-and-keys.md` ⑫ exists: Shopify issues a new `myshopifyDomain`, the stored
+> transactions keep the old one until a sync re-fetches them, and the rebuild then groups one
+> store under two domains — so the subscription **splits into two rows** until a human
+> triggers a full sync. The same rename changes `stable_domain_key` (⑧'s own ADD, derived from
+> the domain) and orphans the `shops` row. See `identity-and-keys.md` ⑫ (`:160-168`) and its
+> *"The four events that move a key"* table, which gives the per-table consequence of each.
+> A fifth event — an app row deleted and re-created — is not a merchant action and moves
+> `app_id` itself; that table's note below it covers it.
+>
+> **Also superseded, and further from this note than a reader will look.** The steps above are
+> not the whole of it:
+> - **⑰'s second ⚠ (`:420-424`)** — "today's row is counted on the storage grain and every
+>   earlier row on the derivation grain" is dissolved with the centrepiece: the two grains now
+>   coincide, so there is no grain divergence for ADR-045's "the trend line's last point may
+>   sit slightly above/below the headline" to be. The symptom may still be real, but its cause
+>   is the other two differences between writes 2 and 3 — the revenue window (midnight vs now)
+>   and whether statuses were reconciled — not the grain.
+> - **⑰'s third ⚠ (`:425-430`)** — same dissolution, narrower. The nightly catch-up does still
+>   overwrite today's reconciled row with ⑮'s, and that row is still **all-time-revenue and
+>   unreconciled**; it is no longer a **per-domain** variant of a per-GID row, because both are
+>   per-domain. Two of the three adjectives survive.
+> - **⑧'s ⚠ (`:260-261`)**, "its only live use is as ⑨'s fallback" — *judged, 2026-12-21: the
+>   fact survives and the phrasing does not.* `stable_domain_key` is still the fallback **value**
+>   for `ShopifyGID` when a charge carries no `chargeId` (`ledger_service.go:251-254`), and
+>   `shopify_gid` is still a column in the upsert's SET list — so there is something to fall
+>   back into. But ⑨'s GID is no longer a **key**, so "⑨'s fallback" now reads as "the fallback
+>   storage key", which is exactly the error `identity-and-keys.md` ⑮ records itself for having
+>   borrowed from this step. Read it as: the fallback value for a mutable attribute nothing
+>   keys on. Nothing reads the column itself (`identity-and-keys.md:311`, still true).
+> - **Detail toggle "What the rebuild throws away on every run" (`:719-741`)** — superseded in
+>   full. All three of its "three things die with each `DeleteByAppID`" are what this branch
+>   closed: `subscription_events` survive (F3), `subscriptions.id` survives, and
+>   `subscriptions.created_at` survives — all three because `id` and `created_at` are held out
+>   of the upsert's SET list and there is no `DeleteByAppID` in the path. Only the `plan_name`
+>   paragraph still holds.
+> - **Detail toggle "⑪ — what a reader sees mid-rebuild" (`:570-610`)** — superseded in full.
+>   `ReplaceForApp` opens a transaction (`subscription_repository.go:105-132`, `pool.Begin` at
+>   `:106`), so "the transactional boundary is one statement", the 3001-boundary arithmetic,
+>   the partial-set reads and "`pool.Begin` appears exactly twice in the whole backend" are all
+>   false. `docs/designs/06-sync-pipeline.md`'s D3 ("wrap in a txn?") is answered, and the
+>   `PlanLabelRepository.ReplaceAll` counter-example is now the pattern rather than the
+>   contrast.
+> - **Detail toggle "⑮ ⑯ ⑰ — today's snapshot row has three authors" (`:612-662`)** — partly.
+>   The three writers, their three revenue windows, the last-writer-wins and the recorded-and-
+>   wrong ADR-032 premise all stand. One sentence does not: the catch-up no longer "replaces a
+>   reconciled, trailing-30-day, **per-GID** row with an unreconciled, all-time-revenue,
+>   **per-domain** one" — both rows are per-domain.
+> - **Detail toggle "Where the reasons were looked for…" (`:543-568`)** — its closing paragraph
+>   only. `docs/developer/06-ledger-rebuild-engine.md:118`'s gotcha, *"subscription UUIDs change
+>   on every sync"*, is now false for a surviving row, and the paragraph's point — that
+>   `subscription_events` is the warning's own case, one table away — no longer bites. The FK
+>   and its `ON DELETE CASCADE` are still in the schema (`migrations/000023:5`); nothing deletes
+>   the parent row any more, so the cascade no longer fires on a sync.
+> - **The reusable core, piece 1 (`:748-751`)** — "subscriptions are deleted and rebuilt" is no
+>   longer what happens; they are upserted and pruned in one transaction. The *lesson* (the raw
+>   stream is the system of record, the derived entity is a cache) is unaffected. Pieces 5 and 6
+>   are both now fixed in this repository rather than open, which is the better reason to keep
+>   them.
+>
+> Everything else in this chain — the ten inference rules, what "price" means, the three
+> snapshot writers and their windows, the backfill's shape, the two meanings of MRR, the four
+> dead carrier fields — still holds, and `durability-and-recovery.md` extends the snapshot half.
+
 **This chain explains how a flat stream of Shopify Partner API transactions becomes the
 `subscriptions` table and the `daily_metrics_snapshot` series that every number in the
 product is read from — and why ten separate inference rules about Shopify's data sit
@@ -482,7 +567,13 @@ table holding exactly such a foreign key, with `ON DELETE CASCADE` — the warni
 case, one table away, and nobody connected the two.
 </details>
 
-<details><summary>⑪ — what a reader sees mid-rebuild</summary>
+<details><summary>⑪ — what a reader sees mid-rebuild (superseded)</summary>
+
+*Superseded 2026-12-21, kept for the history.* `ReplaceForApp` now wraps the whole swap in
+one transaction (`subscription_repository.go:105-132`, `pool.Begin` at `:106`), so none of
+the window below exists any more and the `pool.Begin`-appears-twice count is stale. What
+follows is what the code did at 9ae472e, and why `docs/designs/06-sync-pipeline.md`'s D3 was
+the backfill's highest-priority open question until finding F10 closed it.
 
 `RebuildFromTransactions` issues `DELETE FROM subscriptions WHERE app_id = $1` and then runs
 `Upsert` once per subscription in a plain `for` loop (`ledger_service.go:103-115`). Each
@@ -531,6 +622,11 @@ Within one full sync, `daily_metrics_snapshot` for today is written three times:
 3. **Wave 3**, `RefreshTodaySnapshot` (`:435`). Subscriptions: **re-read from the table**,
    after `status_sync` reconciled them. Revenue: a **trailing 30 days ending now**,
    deliberately including intraday activity (`:427-429`).
+
+*Corrected 2026-12-21:* the per-GID/per-domain contrast drawn in the paragraph beginning
+"That last point is the live consequence" below is dissolved — both rows are now per-domain.
+The reconciliation and revenue-window differences between the three writes are unaffected,
+and they are the whole of the finding.
 
 Each `Upsert` is a full `DO UPDATE` of every metric column
 (`daily_metrics_snapshot_repository.go:30-41`), so the last writer wins outright — writes 1
@@ -620,9 +716,14 @@ historical row's risk bucketing is the ⑦ inference applied to that day. This i
 no step corrects for any earlier day.
 </details>
 
-<details><summary>What the rebuild throws away on every run</summary>
+<details><summary>What the rebuild throws away on every run (superseded)</summary>
 
-Three things die with each `DeleteByAppID` and are not restored by the re-insert:
+*Superseded 2026-12-21, kept for the history.* All three items below are what ADR-054 and
+migration 000049 closed: there is no `DeleteByAppID` in the rebuild path, and `id` and
+`created_at` are held out of the upsert's SET list, so a surviving store keeps both and its
+`subscription_events` with them (F3). Only the `plan_name` paragraph at the end still holds.
+
+Three things died with each `DeleteByAppID` and were not restored by the re-insert:
 
 - **`subscription_events`** — the whole lifecycle audit trail, by `ON DELETE CASCADE` (⑭).
   Unrecorded anywhere.

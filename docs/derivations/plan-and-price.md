@@ -2,6 +2,15 @@
 
 Verified against ledgerguard@039e96b, 2026-12-17.
 
+> **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
+> *"What MRR means — the system disagrees with itself"* — resolves across this chain and
+> `ledger-rebuild.md`, not in a document of its own. The disagreement is recorded as F16 (base
+> price is the last charge amount, so a prorated upgrade becomes the plan price MRR sums),
+> F14/F15 (fabricated KPIs for real apps), and F24 (snapshots count per domain while storage
+> keyed per GID — closed by migration 000049). `free-to-paid.md` answers the adjacent question
+> this one is often mistaken for: what a *LedgerSpear* plan tier means, as opposed to a
+> merchant's Shopify plan.
+
 **This chain explains what the words "plan" and "price" denote in LedgerGuard, given that
 the Shopify Partner API carries no plan name at all: every plan the product shows is
 synthesised from a billing interval and a last-charged amount, and every price it shows is
@@ -538,7 +547,14 @@ call starts at `:244`. The drift is harmless here and is the usual fate of a lin
 
 <details><summary>⑦ ⑩ — what a resync does to an override, and what it does not</summary>
 
-The rebuild destroys subscriptions (`DeleteByAppID`, ledger-rebuild ⑪) and re-mints ids.
+The rebuild replaces an app's subscription set (`ReplaceForApp`, ledger-rebuild ⑪ as superseded
+— see that file's head note) and, since migration 000049, a surviving store **keeps** its id.
+
+*Corrected 2026-12-21:* an earlier draft said "the rebuild destroys subscriptions
+(`DeleteByAppID`) and re-mints ids". Both halves were closed this week — F10 made the swap one
+transaction, and ADR-054 re-keyed identity to the domain so `id` and `created_at` are held out of
+the upsert's SET list (`identity-and-keys.md` ⑨–⑩). The conclusion below is unaffected: it rests on
+`app_plan_labels` being untouched by the rebuild, not on what the rebuild does to subscriptions.
 `app_plan_labels` is untouched by it: nothing in `ledger_service.go` or the sync processors
 references the table, and its only foreign key is to `apps(id)` (migration 000046:7), which
 the rebuild does not delete. So:

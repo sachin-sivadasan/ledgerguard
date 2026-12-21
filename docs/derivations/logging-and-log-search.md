@@ -296,7 +296,7 @@ Genuinely request-associated lines with no correlation.
 5. **Functions that never had a ctx — plus two that had one and threw it away.**
    13 genuine ctx-less `zap.L()` sites outside `main.go`: `writeSSE`
    (`internal/chat/handler.go:343-346`), `ValidateHMAC`
-   (`internal/application/service/webhook_service.go:110-113`), worker-pool shutdown
+   (`internal/application/service/webhook_service.go:113-125`), worker-pool shutdown
    (`internal/infrastructure/queue/worker.go:77`), the Shopify Partner and Mixpanel
    clients (4 each), and the dropped-audit-row error at
    `internal/revenue_api/infrastructure/persistence/audit_log_repository.go:83`, which

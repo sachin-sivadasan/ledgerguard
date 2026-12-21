@@ -481,3 +481,20 @@ Tracks verification points from each implementation plan. Run these after deploy
 - [ ] **Still nothing ran against a database.** Both constraint changes and the new SQL are
       unexecuted
 
+
+## Tier 2 derivations — 4 documents (2026-12-20/21)
+
+- [x] Four documents written and committed: `identity-and-keys`, `durability-and-recovery`,
+      `sync-truthfulness`, `free-to-paid` (20 / 18 / 16 / 21 steps)
+- [x] Each verified by a **different** fresh agent that opened every `file:line`; every review
+      found real defects, four for four
+- [x] Mechanical form check re-run by the controller on all four after corrections — WANT/need/ADD
+      equal and equal to the step count in every case; no markdown inside any slab
+- [x] 33 findings filed as F78–F110, each marked in its step with `⚠ FINDING:`
+- [x] `MUST_FIX_FINDINGS.md` annotated with where each of its six groups ended up
+- [x] `ledger-rebuild.md` given a supersession note naming the five steps and the centrepiece that
+      ADR-054 and migrations 48/49 made obsolete
+- [x] `README.md` given a reading path, not just an index
+- [ ] **`TEST_PLAN.md`'s 597 ✓ rows are unsampled.** Two were checked this week and both were
+      false. Every ✓ should be treated as an unverified claim until a sample says otherwise
+- [ ] None of the 33 findings is fixed; F102 and F96 are the two to triage first

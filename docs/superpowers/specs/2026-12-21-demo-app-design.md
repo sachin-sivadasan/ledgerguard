@@ -70,9 +70,20 @@ shippable:
 - **Stage B (frontend, ~1–2 days):** the banner, removal of the demo branch from 33 providers,
   deletion of 14 mock files, and the two client fabrication sites.
 
-**This plan covers Stage A only.** Stage B is a second plan, because after Stage A the product
-is already honest — the backend stops inventing numbers — and because Stage B's size deserves
-its own review rather than being folded in.
+**This plan covers Stage A only**, because Stage B's size deserves its own review rather than
+being folded in.
+
+**Correction, 2026-12-21, after a plan review:** an earlier version of this paragraph said that
+after Stage A "the product is already honest". **That is false**, and it was the justification
+for deferring Stage B, so it mattered. F17 and F18 are client-side and untouched by Stage A: the
+AI chat still answers questions about the developer's own revenue from hardcoded strings with no
+demo gate, and the API Keys page still mints `lg_live_` keys that do not exist. Both reach a
+paying customer.
+
+Worse, Stage A *without* Stage B regresses one thing: Stage B carries the banner, so between the
+stages a demo app is an unlabelled real app in the switcher full of plausible rows — directly
+against goal 4. **Stage A therefore ships a minimum server-sourced marker (`is_demo` in the apps
+response and a `[DEMO]` name prefix) and must not be released to users without Stage B.**
 
 ## Approaches
 

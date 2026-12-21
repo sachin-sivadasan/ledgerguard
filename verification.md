@@ -643,3 +643,31 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
 - [ ] **An existing store mis-stored as MONTHLY corrects itself on the next rebuild**, which
       moves its MRR with nothing recording the correction. Same shape as the gap noted for
       ADR-056's withdrawn change
+
+
+## One risk classifier — ADR-058 (2026-12-21)
+
+- [x] Fixed at the layer where status actually arrives, not the one ADR-056 aimed at. The
+      failing test named exactly one status: FROZEN, stored SAFE
+- [x] **No product decision was needed after all.** `GetLatestSubscriptionStatus` emits five
+      values; `DECLINED` is already folded into FROZEN and `PAUSED` is never produced, and the
+      mapper's own comments already fix the semantics. The question I was about to ask
+      dissolved on reading it
+- [x] My own third test caught that copying the engine literally would have been wrong: its
+      frozen short-circuit masks a worse timing verdict, so a store frozen 200 days read as
+      merely at risk. Fixed in both, with `RiskState.AtLeast` making it expressible
+- [x] Engine now delegates; one implementation. Mutation-verified by giving it back its own
+      frozen branch — the comparison test caught it immediately
+- [x] `UNINSTALLED` enumerated as terminal; it was produced upstream and coerced to ACTIVE
+- [x] CLAUDE.md §13 rewritten with a dated correction: it documented the masking form, omitted
+      UNINSTALLED, claimed PAUSED falls through to days-past-due (it does not), and said the
+      classification is computed "once per sync", which was never true
+- [x] `go test ./...` green, `gofmt` clean
+- [ ] **This one DOES move real numbers**, unlike ADR-056's withdrawn attempt. Active MRR,
+      renewal rate, retention, active-customer counts and the public `isPaidCurrentCycle` all
+      filter on `RiskState == SAFE`, so a FROZEN or UNINSTALLED store leaving SAFE changes them.
+      That is the point — they were counting failed payments as healthy revenue — but it is a
+      visible change on the next sync
+- [ ] **No audit trail.** Nothing records a per-store risk-state correction, so the movement
+      above has no explanation attached to it
+- [ ] The open half of **F131**: an unknown status parses to ACTIVE and is reported healthy

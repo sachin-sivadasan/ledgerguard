@@ -21,6 +21,32 @@ func (r RiskState) IsValid() bool {
 	return false
 }
 
+// Severity orders the states from healthiest to worst, so a rule can say "at
+// least this bad" without masking something worse. Risk states are otherwise
+// unordered strings, which is why the frozen short-circuit originally
+// overwrote a worse timing verdict.
+func (r RiskState) Severity() int {
+	switch r {
+	case RiskStateSafe:
+		return 0
+	case RiskStateOneCycleMissed:
+		return 1
+	case RiskStateTwoCyclesMissed:
+		return 2
+	case RiskStateChurned:
+		return 3
+	}
+	return 0
+}
+
+// AtLeast returns whichever of the two states is worse.
+func (r RiskState) AtLeast(other RiskState) RiskState {
+	if other.Severity() > r.Severity() {
+		return other
+	}
+	return r
+}
+
 // IsAtRisk returns true if the subscription is at risk of churning
 func (r RiskState) IsAtRisk() bool {
 	return r == RiskStateOneCycleMissed || r == RiskStateTwoCyclesMissed

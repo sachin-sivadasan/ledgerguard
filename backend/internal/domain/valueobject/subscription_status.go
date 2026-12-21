@@ -14,6 +14,12 @@ const (
 	SubscriptionStatusExpired SubscriptionStatus = "EXPIRED"
 	// SubscriptionStatusPending - The subscription is pending activation
 	SubscriptionStatusPending SubscriptionStatus = "PENDING"
+	// SubscriptionStatusUninstalled - The app was uninstalled, or Shopify
+	// deactivated the relationship (store closed/frozen). Produced by
+	// GetLatestSubscriptionStatus and written to subscriptions.status, but absent
+	// from this enum until F131 — so ParseSubscriptionStatus coerced it to ACTIVE
+	// and an uninstalled store classified as healthy.
+	SubscriptionStatusUninstalled SubscriptionStatus = "UNINSTALLED"
 )
 
 // String returns the string representation
@@ -23,7 +29,9 @@ func (s SubscriptionStatus) String() string {
 
 // IsTerminal returns true if the subscription has ended
 func (s SubscriptionStatus) IsTerminal() bool {
-	return s == SubscriptionStatusCancelled || s == SubscriptionStatusExpired
+	return s == SubscriptionStatusCancelled ||
+		s == SubscriptionStatusExpired ||
+		s == SubscriptionStatusUninstalled
 }
 
 // IsActive returns true if the subscription is active
@@ -54,7 +62,15 @@ func ParseSubscriptionStatus(s string) SubscriptionStatus {
 		return SubscriptionStatusExpired
 	case "PENDING":
 		return SubscriptionStatusPending
+	case "UNINSTALLED":
+		return SubscriptionStatusUninstalled
 	default:
-		return SubscriptionStatusActive // Default to ACTIVE for unknown
+		// Unknown input is treated as ACTIVE, which makes the timing path decide.
+		// That is a real hazard, not a neutral default: a status this switch does
+		// not know is reported as healthy. The reachable set from
+		// GetLatestSubscriptionStatus is ACTIVE/FROZEN/CANCELLED/UNINSTALLED/PENDING
+		// and all five are now enumerated, so reaching this line means a NEW status
+		// appeared upstream and the switch needs extending (F131).
+		return SubscriptionStatusActive
 	}
 }

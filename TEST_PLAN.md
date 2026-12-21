@@ -1573,3 +1573,19 @@ the field for a given API version — only a live call can. No test covers what 
 *existing* store's stored interval on the first rebuild after this change: a store previously
 mis-stored as MONTHLY corrects itself, which silently moves its MRR, and nothing records the
 correction.
+
+
+## §24 One risk classifier (ADR-058, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| K-001 | `ApplyEventStatus` resolves all five reachable statuses, with timing alone calling every one of them SAFE | `entity.TestApplyEventStatus_ResolvesEveryReachableStatus` | ✓ mutation-verified — FROZEN was the one failure, stored SAFE |
+| K-002 | The cancel trap still overrides a terminal event that active billing has outlived | `entity.TestApplyEventStatus_CancelTrapStillOverridesATerminalEvent` | ✓ |
+| K-003 | A store frozen 170 days past due is CHURNED, not softened back to ONE_CYCLE_MISSED | `entity.TestApplyEventStatus_FrozenAndLongPastDueIsStillChurned` | ✓ |
+| K-004 | Engine and entity agree for every reachable status × four timing positions — a reintroduced second copy fails here | `service.TestRiskEngine_DelegatesToTheEntityForEveryReachableStatus` | ✓ mutation-verified (restoring the engine's own frozen branch fails it) |
+| K-005 | FROZEN takes the worse of status and timing at −5/45/75/200 days | `service.TestRiskEngine_FrozenDoesNotMaskWorseTiming` | ✓ mutation-verified |
+
+**Not covered.** No test exercises the *transition* — what happens to an existing store's
+stored state the first time this classification runs — and nothing records the correction per
+store, so a developer whose Revenue at Risk moves overnight has no per-store trail. An
+unknown status still parses to ACTIVE and is reported healthy (the open half of F131).

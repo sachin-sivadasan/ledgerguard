@@ -82,6 +82,44 @@ func (s *Subscription) UpdateFromRecurringCharge(chargeDate time.Time, amountCen
 	s.UpdatedAt = time.Now().UTC()
 }
 
+// RiskFromStatusAndTiming is THE risk classification: status first, then timing.
+//
+// One implementation, deliberately. There were two — this method's timing-only
+// sibling and service.RiskEngine.ClassifyRisk — and they disagreed on every
+// status short-circuit, with the rebuild calling one and the event pass calling
+// the other (F118, F127). RiskEngine now delegates here, so there is nothing
+// left to diverge. It lives on the entity because the entity cannot import the
+// service package, and ApplyEventStatus needs it.
+//
+// The reachable statuses are exactly what GetLatestSubscriptionStatus emits:
+// ACTIVE, FROZEN, CANCELLED, UNINSTALLED, PENDING. DECLINED is collapsed into
+// FROZEN by that mapper and PAUSED is never produced, so nothing here invents a
+// policy for them.
+//
+// FROZEN is "AT LEAST one cycle missed", not "exactly". Shopify freezes on a
+// failed payment, which is the most actionable row Revenue at Risk can show — but
+// a store frozen two hundred days ago is gone, not recoverable, and the earlier
+// short-circuit form returned ONE_CYCLE_MISSED for it, masking the worse timing
+// verdict. CLAUDE.md §13 documented that masking form; it is corrected there.
+func (s *Subscription) RiskFromStatusAndTiming(now time.Time) valueobject.RiskState {
+	timing := s.riskFromTiming(now)
+	status := valueobject.ParseSubscriptionStatus(s.Status)
+
+	switch {
+	case status.IsTerminal():
+		// CANCELLED, EXPIRED, UNINSTALLED. Already gone; timing cannot soften it.
+		return valueobject.RiskStateChurned
+	case status.IsFrozen():
+		return valueobject.RiskStateOneCycleMissed.AtLeast(timing)
+	case status.IsPending():
+		// Installed, no charge yet — a trial, not a risk. Timing is meaningless
+		// here because there is no charge history to be late against.
+		return valueobject.RiskStateSafe
+	default:
+		return timing
+	}
+}
+
 // ClassifyRiskFromTiming sets the risk state from charge TIMING ALONE — days
 // past due, and nothing else. It does not look at Status.
 //
@@ -98,37 +136,32 @@ func (s *Subscription) UpdateFromRecurringCharge(chargeDate time.Time, amountCen
 // two classifications you are getting. An earlier comment here claimed this was
 // "the authoritative risk classification per CLAUDE.md", which was never true.
 func (s *Subscription) ClassifyRiskFromTiming(now time.Time) {
-	// Active status with recent charge is always safe
-	if s.Status == "ACTIVE" && s.ExpectedNextChargeDate != nil {
-		if now.Before(*s.ExpectedNextChargeDate) || now.Equal(*s.ExpectedNextChargeDate) {
-			s.RiskState = valueobject.RiskStateSafe
-			return
-		}
-	}
+	s.RiskState = s.riskFromTiming(now)
+	s.UpdatedAt = now
+}
 
-	// If no expected charge date, can't classify
+// riskFromTiming maps days past due to a risk state and reads nothing else.
+// Pure, so both public classifications share exactly one copy of the mapping.
+func (s *Subscription) riskFromTiming(now time.Time) valueobject.RiskState {
+	// No charge date means nothing to be late against.
 	if s.ExpectedNextChargeDate == nil {
-		s.RiskState = valueobject.RiskStateSafe
-		return
+		return valueobject.RiskStateSafe
 	}
 
-	// Calculate days past due
 	daysPastDue := int(now.Sub(*s.ExpectedNextChargeDate).Hours() / 24)
 
 	switch {
-	case daysPastDue <= 0:
-		s.RiskState = valueobject.RiskStateSafe
 	case daysPastDue <= 30:
-		s.RiskState = valueobject.RiskStateSafe // Grace period
+		// Includes everything not yet due. A 30-day grace period absorbs
+		// Shopify's own retry window.
+		return valueobject.RiskStateSafe
 	case daysPastDue <= 60:
-		s.RiskState = valueobject.RiskStateOneCycleMissed
+		return valueobject.RiskStateOneCycleMissed
 	case daysPastDue <= 90:
-		s.RiskState = valueobject.RiskStateTwoCyclesMissed
+		return valueobject.RiskStateTwoCyclesMissed
 	default:
-		s.RiskState = valueobject.RiskStateChurned
+		return valueobject.RiskStateChurned
 	}
-
-	s.UpdatedAt = time.Now().UTC()
 }
 
 // ApplyEventStatus reconciles an event-derived status (from the Partner API app
@@ -164,12 +197,12 @@ func (s *Subscription) ApplyEventStatus(newStatus string, eventAt, now time.Time
 	}
 
 	oldRisk := s.RiskState
-	if terminal {
-		s.RiskState = valueobject.RiskStateChurned
-	} else {
-		// Re-derive risk from status + charge recency (fixes stale ACTIVE/CHURNED).
-		s.ClassifyRiskFromTiming(now)
-	}
+	// One classification for every status, including FROZEN and PENDING. This
+	// used to resolve `terminal` by hand and hand everything else to the
+	// timing-only path, which has no notion of frozen — so a store whose card had
+	// just failed was stored SAFE, and this is the LAST writer of risk_state in a
+	// sync, so that was the value every surface read (F130).
+	s.RiskState = s.RiskFromStatusAndTiming(now)
 	if s.RiskState != oldRisk {
 		changed = true
 	}

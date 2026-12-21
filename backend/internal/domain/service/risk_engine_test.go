@@ -528,3 +528,61 @@ func TestRiskEngine_ClassifyRisk_UnknownStatus(t *testing.T) {
 		t.Errorf("Unknown status with future charge should be SAFE, got %s", result)
 	}
 }
+
+// The engine and the entity must give the same answer for every reachable
+// status — because the engine delegates, there is one implementation, and this
+// test is what would catch a second copy reappearing.
+//
+// Two copies existed for months and disagreed on every status short-circuit; the
+// rebuild called one and the event pass called the other, and the divergence
+// survived because nothing compared them (F118, F127, F130).
+func TestRiskEngine_DelegatesToTheEntityForEveryReachableStatus(t *testing.T) {
+	engine := NewRiskEngine()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// The complete set GetLatestSubscriptionStatus can emit, plus an unknown.
+	statuses := []string{"ACTIVE", "FROZEN", "CANCELLED", "UNINSTALLED", "PENDING", "SOMETHING_NEW"}
+	// Recent, mildly late, very late, and no date at all.
+	offsets := []int{27, -45, -200}
+
+	for _, status := range statuses {
+		for _, offset := range offsets {
+			next := now.AddDate(0, 0, offset)
+			sub := &entity.Subscription{Status: status, ExpectedNextChargeDate: &next}
+
+			if got, want := engine.ClassifyRisk(sub, now), sub.RiskFromStatusAndTiming(now); got != want {
+				t.Errorf("status %s, next charge %+d days: engine says %s, entity says %s — a second copy of the mapping has reappeared",
+					status, offset, got, want)
+			}
+		}
+
+		noDate := &entity.Subscription{Status: status}
+		if got, want := engine.ClassifyRisk(noDate, now), noDate.RiskFromStatusAndTiming(now); got != want {
+			t.Errorf("status %s, no charge date: engine says %s, entity says %s", status, got, want)
+		}
+	}
+}
+
+// FROZEN is "at least one cycle missed", so a long-frozen store is churned
+// rather than being softened back to ONE_CYCLE_MISSED by the status
+// short-circuit. CLAUDE.md §13 documented the masking form.
+func TestRiskEngine_FrozenDoesNotMaskWorseTiming(t *testing.T) {
+	engine := NewRiskEngine()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		daysPastDue int
+		want        valueobject.RiskState
+	}{
+		{-5, valueobject.RiskStateOneCycleMissed},  // not yet due, but frozen
+		{45, valueobject.RiskStateOneCycleMissed},  // frozen and one cycle late
+		{75, valueobject.RiskStateTwoCyclesMissed}, // timing is worse
+		{200, valueobject.RiskStateChurned},        // gone
+	} {
+		next := now.AddDate(0, 0, -tc.daysPastDue)
+		sub := &entity.Subscription{Status: "FROZEN", ExpectedNextChargeDate: &next}
+		if got := engine.ClassifyRisk(sub, now); got != tc.want {
+			t.Errorf("frozen, %d days past due: %s, want %s", tc.daysPastDue, got, tc.want)
+		}
+	}
+}

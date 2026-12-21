@@ -1609,3 +1609,55 @@ killed one change found a live money bug in the next field down.
 text, not merely on the struct. A GraphQL response carries only what the query asked for, so
 a struct tag alone is decorative — the same trap that left `isDemo` on the chat schema for a
 day while no module's query selected it.
+
+
+### ADR-058: One risk classifier, and FROZEN is at least one cycle missed
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Closes:** F118, F127, F130, and the
+reachable half of F131
+
+**Context.** `ApplyEventStatus` is the **last writer** of `risk_state` in a sync — it runs
+after the ledger rebuild in both pipelines, and read handlers use the persisted value by
+design (RISK-1b). It resolved terminal statuses itself and handed everything else to the
+timing-only classifier, which has no notion of FROZEN. So a store whose card had just
+failed was stored **SAFE**, and that was the value every surface read. Verified by running
+the entity: `ApplyEventStatus("FROZEN")` → `risk=SAFE`.
+
+ADR-056 tried to fix this in the rebuild and was withdrawn: the rebuild cannot know a
+subscription's status, because `AppSubscriptionSale` carries no status field (F133). This is
+the same bug, fixed at the layer where status actually arrives.
+
+**Decision.** One implementation —
+`entity.Subscription.RiskFromStatusAndTiming` — used by `ApplyEventStatus`, with
+`service.RiskEngine.ClassifyRisk` delegating to it. There were two copies for months; they
+disagreed on every status short-circuit, the rebuild called one and the event pass the other,
+and the divergence survived because nothing compared them. A test now compares the two for
+every reachable status, so a reintroduced copy fails immediately.
+
+**FROZEN is "at least ONE_CYCLE_MISSED", not "exactly".** Shopify freezes on a failed
+payment, which is the most actionable row Revenue at Risk can show. But the plain
+short-circuit form — which CLAUDE.md §13 documented — returned ONE_CYCLE_MISSED for a store
+frozen two hundred days ago, masking the worse timing verdict. `RiskState` gained `Severity`
+and `AtLeast` so this is expressible rather than a comment.
+
+**No new policy was invented, which is why this needed no product decision.**
+`GetLatestSubscriptionStatus` emits exactly five values — ACTIVE, FROZEN, CANCELLED,
+UNINSTALLED, PENDING. `DECLINED` is already collapsed into FROZEN by that mapper and `PAUSED`
+is never produced at all. The mapper's own comments already fix the semantics: FROZEN is "a
+recoverable payment issue, not terminal churn" and PENDING is "trial or pending". The
+classifier just stopped disagreeing with them.
+
+**`UNINSTALLED` is now a terminal status.** It is produced by the event mapper and written to
+`subscriptions.status`, but was absent from `ParseSubscriptionStatus`, which coerces unknown
+input to ACTIVE — so an uninstalled store classified as healthy. Uninstall is the most common
+churn signal there is. The remaining half of F131 stays open: an unknown status still parses
+to ACTIVE and is reported healthy, which is a hazard rather than a neutral default, but all
+five reachable values are now enumerated so reaching it means something new appeared upstream.
+
+**Consequence.** Stored risk states change for real apps on the next sync: a FROZEN store
+moves SAFE → ONE_CYCLE_MISSED (or worse if long overdue) and an UNINSTALLED one moves to
+CHURNED. Unlike ADR-056's withdrawn attempt this **does** reach real data, so Active MRR,
+renewal rate, retention, active-customer counts and the public `isPaidCurrentCycle` flag all
+move — `CalculateActiveMRR` filters on `RiskState == SAFE`. The movement is the point: those
+numbers were counting failed payments and uninstalled stores as healthy revenue. Nothing
+records the correction per store, which is F-tracked separately as a missing audit trail.

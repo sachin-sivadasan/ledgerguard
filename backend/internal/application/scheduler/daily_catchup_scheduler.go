@@ -4,17 +4,24 @@ import (
 	"context"
 	"time"
 
-	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
+	"github.com/google/uuid"
+
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"go.uber.org/zap"
 )
 
+// catchupEnqueuer is the one QueueSyncService method this loop uses, as a port
+// so the loop's app filter can be tested. *service.QueueSyncService satisfies it.
+type catchupEnqueuer interface {
+	EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error)
+}
+
 // DailyCatchupScheduler syncs the last N days of transactions and events
 // to fill gaps caused by missed webhooks or downtime.
 type DailyCatchupScheduler struct {
-	queueSyncSvc  *service.QueueSyncService
+	queueSyncSvc  catchupEnqueuer
 	appRepo       repository.AppRepository
 	partnerRepo   repository.PartnerAccountRepository
 	targetHour    int // UTC hour to run (default 3)
@@ -27,7 +34,7 @@ type DailyCatchupScheduler struct {
 
 // NewDailyCatchupScheduler creates a new DailyCatchupScheduler.
 func NewDailyCatchupScheduler(
-	queueSyncSvc *service.QueueSyncService,
+	queueSyncSvc catchupEnqueuer,
 	appRepo repository.AppRepository,
 	partnerRepo repository.PartnerAccountRepository,
 ) *DailyCatchupScheduler {
@@ -134,6 +141,18 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 		}
 
 		for _, app := range apps {
+			// A demo app has no Shopify app behind it, so a catch-up sync would
+			// fetch nothing, rebuild its ledger against a stale seededAt and re-age
+			// every store a day further past due -- so the demo decays nightly.
+			//
+			// TrackingEnabled is false on a demo app and is NOT enough: only
+			// sync_service honours that flag, while this loop enumerates every app
+			// the account has. The flag is also user-flippable, so IsDemo is the
+			// guard that belongs here.
+			if app.IsDemo {
+				continue
+			}
+
 			// Enqueue transaction_sync with lookback
 			if job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeTransactionSync, lookbackDays); err != nil {
 				logging.FromContext(ctx).Warn("failed to enqueue transaction_sync for app", zap.String("app_id", app.ID.String()), zap.Error(err))

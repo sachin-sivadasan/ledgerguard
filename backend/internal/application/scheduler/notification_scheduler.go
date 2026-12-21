@@ -5,15 +5,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"go.uber.org/zap"
 )
 
+// dailySummarySender is the one NotificationService method this scheduler uses,
+// as a port so the per-app filter can be tested.
+// *service.NotificationService satisfies it.
+type dailySummarySender interface {
+	SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snapshot *entity.DailyMetricsSnapshot) error
+}
+
 // NotificationScheduler handles scheduled daily summary notifications
 type NotificationScheduler struct {
-	notificationSvc *service.NotificationService
+	notificationSvc dailySummarySender
 	prefsRepo       repository.NotificationPreferencesRepository
 	snapshotRepo    repository.DailyMetricsSnapshotRepository
 	appRepo         repository.AppRepository
@@ -26,7 +33,7 @@ type NotificationScheduler struct {
 
 // NewNotificationScheduler creates a new NotificationScheduler
 func NewNotificationScheduler(
-	notificationSvc *service.NotificationService,
+	notificationSvc dailySummarySender,
 	prefsRepo repository.NotificationPreferencesRepository,
 	snapshotRepo repository.DailyMetricsSnapshotRepository,
 	appRepo repository.AppRepository,
@@ -136,6 +143,13 @@ func (s *NotificationScheduler) sendDailySummaryToUser(ctx context.Context, user
 	logging.FromContext(ctx).Info("user apps found, sending summaries", zap.String("user_id", userID.String()), zap.Int("count", len(apps)))
 
 	for _, app := range apps {
+		// Never email a developer about their sample data. This loop sends one
+		// daily summary PER APP, so an unguarded demo app means a real email
+		// reporting fake stores' MRR as the developer's own.
+		if app.IsDemo {
+			continue
+		}
+
 		snapshot, err := s.snapshotRepo.FindLatestByAppID(ctx, app.ID)
 		if err != nil {
 			logging.FromContext(ctx).Warn("no snapshot for app, skipping", zap.String("app_name", app.Name), zap.String("app_id", app.ID.String()), zap.Error(err))

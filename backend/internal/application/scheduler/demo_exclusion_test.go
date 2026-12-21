@@ -105,7 +105,8 @@ func TestDailyCatchupScheduler_SkipsDemoApps(t *testing.T) {
 			t.Fatalf("the demo app was enqueued for a catch-up sync (%d jobs: %v)", len(enqueuer.enqueued), enqueuer.enqueued)
 		}
 	}
-	// Two job types per app: transaction_sync and event_sync.
+	// Two job types per app: transaction_sync and event_sync. status_sync is
+	// deliberately absent — see the comment in enqueueAll and F134.
 	if len(enqueuer.enqueued) != 2 {
 		t.Errorf("expected 2 jobs for the one real app, got %d", len(enqueuer.enqueued))
 	}

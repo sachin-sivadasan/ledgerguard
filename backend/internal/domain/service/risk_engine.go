@@ -7,58 +7,44 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 )
 
-// RiskEngine handles risk classification for subscriptions
-// This is the authoritative risk classification per CLAUDE.md
+// RiskEngine handles risk classification for subscriptions.
+//
+// It is NOT the authoritative implementation any more — ClassifyRisk delegates to
+// entity.Subscription.RiskFromStatusAndTiming, which is. This type survives for
+// its days-past-due helpers and because CLAUDE.md §13 and several design docs
+// refer to it by name. Its doc comment claimed authority it never had: the
+// ledger rebuild called the entity method, so the engine's answer never reached
+// a persisted value (F118, F127).
 type RiskEngine struct{}
 
 func NewRiskEngine() *RiskEngine {
 	return &RiskEngine{}
 }
 
-// ClassifyRisk determines the risk state based on subscription status and payment history
+// ClassifyRisk determines the risk state from status and payment history.
+//
+// Delegates to entity.Subscription.RiskFromStatusAndTiming, which is the single
+// implementation. This used to hold a second copy of the mapping, and the two
+// disagreed on every status short-circuit while the rebuild called one and the
+// event pass called the other (F118, F127, F130). The engine survives as the
+// name CLAUDE.md §13 refers to and as the home for ClassifyAll and the
+// summary/days-past-due helpers below.
+//
 // Risk States:
-//   - SAFE: Active subscription with current payment or ≤30 days past due (grace period)
-//   - ONE_CYCLE_MISSED: 31-60 days past due, or FROZEN status
+//   - SAFE: not yet due, within the 30-day grace period, or PENDING (installed,
+//     no charge yet)
+//   - ONE_CYCLE_MISSED: 31-60 days past due, or FROZEN (a failed payment)
 //   - TWO_CYCLES_MISSED: 61-90 days past due
-//   - CHURNED: >90 days past due, or CANCELLED/EXPIRED status
+//   - CHURNED: >90 days past due, or CANCELLED/EXPIRED/UNINSTALLED
+//
+// FROZEN is "at least ONE_CYCLE_MISSED": a store frozen long enough to be past
+// the churn threshold is churned, not merely at risk.
 func (r *RiskEngine) ClassifyRisk(subscription *entity.Subscription, now time.Time) valueobject.RiskState {
-	status := valueobject.ParseSubscriptionStatus(subscription.Status)
-
-	// Terminal statuses (CANCELLED, EXPIRED) are always churned
-	if status.IsTerminal() {
-		return valueobject.RiskStateChurned
-	}
-
-	// Frozen status indicates payment failure - treat as at risk
-	if status.IsFrozen() {
-		return valueobject.RiskStateOneCycleMissed
-	}
-
-	// Pending status - not yet active, treat as safe for now
-	if status.IsPending() {
-		return valueobject.RiskStateSafe
-	}
-
-	// For ACTIVE status, check payment timing
-	// If expected charge date is in the future or today, subscription is safe
-	if status.IsActive() && subscription.ExpectedNextChargeDate != nil {
-		if now.Before(*subscription.ExpectedNextChargeDate) || now.Equal(*subscription.ExpectedNextChargeDate) {
-			return valueobject.RiskStateSafe
-		}
-	}
-
-	// If no expected charge date, can't classify - default to safe
-	if subscription.ExpectedNextChargeDate == nil {
-		return valueobject.RiskStateSafe
-	}
-
-	// Calculate days past due
-	daysPastDue := r.DaysPastDue(subscription, now)
-
-	return r.RiskStateFromDaysPastDue(daysPastDue)
+	return subscription.RiskFromStatusAndTiming(now)
 }
 
-// DaysPastDue calculates the number of days past the expected charge date
+// DaysPastDue returns whole days since the expected next charge date, or 0 when
+// that date is unknown or still in the future.
 func (r *RiskEngine) DaysPastDue(subscription *entity.Subscription, now time.Time) int {
 	if subscription.ExpectedNextChargeDate == nil {
 		return 0
@@ -71,7 +57,14 @@ func (r *RiskEngine) DaysPastDue(subscription *entity.Subscription, now time.Tim
 	return int(hours / 24)
 }
 
-// RiskStateFromDaysPastDue converts days past due to a risk state
+// RiskStateFromDaysPastDue maps days past due to a risk state, ignoring status.
+//
+// DEPRECATED, and it has no production caller. It is a third copy of the mapping
+// in entity.Subscription.riskFromTiming and it carries PRE-F130 semantics by
+// omission — a caller reaching for it gets FROZEN and UNINSTALLED treated as
+// whatever their timing says, i.e. SAFE for a store charged last week. Given this
+// change exists because two copies diverged unnoticed for months, prefer
+// RiskFromStatusAndTiming and let this one go.
 func (r *RiskEngine) RiskStateFromDaysPastDue(daysPastDue int) valueobject.RiskState {
 	switch {
 	case daysPastDue <= 0:

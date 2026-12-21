@@ -1573,3 +1573,30 @@ the field for a given API version — only a live call can. No test covers what 
 *existing* store's stored interval on the first rebuild after this change: a store previously
 mis-stored as MONTHLY corrects itself, which silently moves its MRR, and nothing records the
 correction.
+
+
+## §24 One risk classifier (ADR-058, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| K-001 | `ApplyEventStatus` resolves all five reachable statuses, with timing alone calling every one of them SAFE | `entity.TestApplyEventStatus_ResolvesEveryReachableStatus` | ✓ mutation-verified — FROZEN was the one failure, stored SAFE |
+| K-002 | The cancel trap still overrides a terminal event that active billing has outlived | `entity.TestApplyEventStatus_CancelTrapStillOverridesATerminalEvent` | ✓ |
+| K-003 | A store frozen 170 days past due is CHURNED, not softened back to ONE_CYCLE_MISSED | `entity.TestApplyEventStatus_FrozenAndLongPastDueIsStillChurned` | ✓ |
+| K-004 | Engine and entity agree for every reachable status × four timing positions — a reintroduced second copy fails here | `service.TestRiskEngine_DelegatesToTheEntityForEveryReachableStatus` | ✓ mutation-verified (restoring the engine's own frozen branch fails it) |
+| K-005 | FROZEN takes the worse of status and timing at −5/45/75/200 days | `service.TestRiskEngine_FrozenDoesNotMaskWorseTiming` | ✓ mutation-verified |
+
+| K-006 | PENDING does not mask a stale charge date — a store reinstalled after a year idle is CHURNED, not SAFE | `entity.TestApplyEventStatus_PendingDoesNotMaskAStaleChargeDate` | ✓ mutation-verified (restoring the branch fails it) |
+| K-007 | A FROZEN **event** driven through the real producer reaches the persisted risk state | `processors.TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk` | ✓ mutation-verified — the producer-level join, previously proved for UNINSTALLED only |
+
+**Not covered.** No test exercises the *transition* — what happens to an existing store's
+stored state the first time this classification runs — and nothing records the correction per
+store, so a developer whose Revenue at Risk moves overnight has no per-store trail. An
+unknown status still parses to ACTIVE and is reported healthy (the open half of F131).
+
+Also uncovered, and now filed: the public read model is published before `status_sync` and
+not republished after (F136); the nightly catch-up still reverts the correction at 03:00 UTC (F134 — an attempted fix was reverted as racy, see the ADR); `ApplyEventStatus` is skipped entirely for a shop with no
+`ShopifyShopGID`, on a failed event fetch, or when no status-relevant event exists; and
+`webhook_service.go`'s three independent risk policies are untouched by any of these tests
+(F135). K-004 is an invariant test with no oracle — it catches a copy reintroduced *in the
+engine* and nothing else; breaking the shared implementation leaves it green, because both
+sides move together.

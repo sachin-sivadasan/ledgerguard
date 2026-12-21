@@ -643,3 +643,54 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
 - [ ] **An existing store mis-stored as MONTHLY corrects itself on the next rebuild**, which
       moves its MRR with nothing recording the correction. Same shape as the gap noted for
       ADR-056's withdrawn change
+
+
+## One risk classifier — ADR-058 (2026-12-21)
+
+- [x] Fixed at the layer where status actually arrives, not the one ADR-056 aimed at. The
+      failing test named exactly one status: FROZEN, stored SAFE
+- [x] **No product decision was needed after all.** `GetLatestSubscriptionStatus` emits five
+      values; `DECLINED` is already folded into FROZEN and `PAUSED` is never produced, and the
+      mapper's own comments already fix the semantics. The question I was about to ask
+      dissolved on reading it
+- [x] My own third test caught that copying the engine literally would have been wrong: its
+      frozen short-circuit masks a worse timing verdict, so a store frozen 200 days read as
+      merely at risk. Fixed in both, with `RiskState.AtLeast` making it expressible
+- [x] Engine now delegates; one implementation. Mutation-verified by giving it back its own
+      frozen branch — the comparison test caught it immediately
+- [x] `UNINSTALLED` enumerated as terminal; it was produced upstream and coerced to ACTIVE
+- [x] CLAUDE.md §13 rewritten with a dated correction: it documented the masking form, omitted
+      UNINSTALLED, claimed PAUSED falls through to days-past-due (it does not), and said the
+      classification is computed "once per sync", which was never true
+- [x] `go test ./...` green, `gofmt` clean
+- [ ] **This one DOES move real numbers**, unlike ADR-056's withdrawn attempt. Active MRR,
+      renewal rate, retention, active-customer counts and the public `isPaidCurrentCycle` all
+      filter on `RiskState == SAFE`, so a FROZEN or UNINSTALLED store leaving SAFE changes them.
+      That is the point — they were counting failed payments as healthy revenue — but it is a
+      visible change on the next sync
+- [x] **Three review findings fixed in-branch.** PENDING was still masking — the identical
+      bug this change removes from FROZEN, two lines below it, unasserted (deleting the branch
+      left the suite green) and reachable via a reinstall over an old subscription. The
+      nightly catch-up undoes the whole fix every night, which is **not** closed here — see
+      below. And a FROZEN **event** was
+      never driven through a real producer by any test — the join was proved for UNINSTALLED
+      only, by a pre-existing test
+- [x] **"One implementation" was false and is narrowed.** `webhook_service.go` holds three
+      more policies, one mapping FROZEN to TWO_CYCLES_MISSED — and that divergence was
+      **already documented** in `docs/developer/14-webhook-integration.md` before this ADR
+      claimed there was one. Writing an authoritative claim over a known, written-down
+      contradiction is the same defect §13 was just corrected for
+- [ ] **F134 is open, and my attempted fix was reverted.** Enqueueing `status_sync` flat
+      alongside the other two does not work: the lock is keyed on `(app_id, sync_type)`, so
+      it runs concurrently with `transaction_sync` and the revert becomes intermittent rather
+      than reliable — worse, not better. `full_sync` uses waves for exactly this reason.
+      Enqueueing a catch-up `full_sync` would order correctly but drops the lookback, so
+      every app would re-fetch its full history nightly. **Corrections therefore hold only
+      until the next 03:00 UTC.** Third guess avoided deliberately; the fix gets its own change
+- [ ] **F137: the doc surface was not brought along.** Three documents claim authority over
+      this rule and disagree; `docs/developer/07-risk-engine.md` teaches the fixed 200-day
+      FROZEN bug as intended behaviour; the published API docs give consumers a days-only
+      rule that cannot reproduce it. ~30 files outside the backend mention the states
+- [ ] **No audit trail.** Nothing records a per-store risk-state correction, so the movement
+      above has no explanation attached to it
+- [ ] The open half of **F131**: an unknown status parses to ACTIVE and is reported healthy

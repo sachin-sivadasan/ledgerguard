@@ -168,6 +168,26 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 				jobCount++
 			}
 
+			// NOT enqueued here: status_sync, which is what re-applies the
+			// event-derived subscription status and the cancel-trap defence. Its
+			// absence means the two jobs below undo that reconciliation nightly
+			// (F134) — the rebuild writes status ACTIVE and a timing-only risk
+			// verdict, unconditionally.
+			//
+			// Adding it flat, alongside the other two, does NOT fix it and was tried:
+			// the lock is keyed on (app_id, sync_type), so transaction_sync and
+			// status_sync hold different locks and run concurrently across the worker
+			// pool. Ordering is why full_sync_processor uses waves — read its Wave 2
+			// comment. A flat enqueue converts a reliable nightly revert into an
+			// intermittent one, which is worse.
+			//
+			// Enqueueing a catch-up full_sync instead would order correctly but drops
+			// the lookback: NewChildSyncJob does not carry LookbackDays, and
+			// transaction_processor reads it from the payload, so every app would
+			// re-fetch its entire history every night. The fix needs either wave
+			// support in this loop or lookback propagation into full_sync's children,
+			// and is tracked as F134 rather than guessed at here.
+
 			// Enqueue event_sync with lookback
 			if job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeEventSync, lookbackDays); err != nil {
 				logging.FromContext(ctx).Warn("failed to enqueue event_sync for app", zap.String("app_id", app.ID.String()), zap.Error(err))

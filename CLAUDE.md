@@ -287,46 +287,67 @@ backend/internal/chat/
 **Module Tool Naming:** `module__tool_name` (double underscore, OpenAI-compliant)
 
 ### 13. Risk Engine (Authoritative)
-Mirrors `internal/domain/service/risk_engine.go` (`ClassifyRisk`). Status is checked
-**before** the days-past-due math; the order below is significant.
+**One implementation in the sync path:** `entity.Subscription.RiskFromStatusAndTiming`.
+`service.RiskEngine.ClassifyRisk` delegates to it. **Not repo-wide** —
+`webhook_service.go` holds three more hand-rolled policies that never call it, one
+mapping FROZEN to TWO_CYCLES_MISSED and so contradicting this rule (F135, documented
+in `docs/developer/14-webhook-integration.md` before it was claimed otherwise). Status resolves **before** the days-past-due math, except that FROZEN
+takes whichever of the two is worse.
 ```go
-func ClassifyRisk(sub *Subscription, now time.Time) RiskState {
-    status := ParseSubscriptionStatus(sub.Status)
+func (s *Subscription) RiskFromStatusAndTiming(now time.Time) RiskState {
+    timing := s.riskFromTiming(now)                  // days-past-due only
+    status := ParseSubscriptionStatus(s.Status)
 
-    // 1. Status short-circuits (checked before timing)
-    if status.IsTerminal() {           // CANCELLED, EXPIRED
-        return RiskChurned
-    }
-    if status.IsFrozen() {             // payment failure
-        return RiskOneCycleMissed
-    }
-    if status.IsPending() {            // not yet active
-        return RiskSafe
-    }
-    // ACTIVE with a future/today charge date is safe
-    if status.IsActive() && sub.ExpectedNextChargeDate != nil &&
-        !now.After(*sub.ExpectedNextChargeDate) {
-        return RiskSafe
-    }
-    // No charge date → can't classify → default safe (defensive)
-    if sub.ExpectedNextChargeDate == nil {
-        return RiskSafe
-    }
-
-    // 2. Days-past-due mapping (UTC; int(hours/24), 0 if future)
-    daysPastDue := int(now.Sub(*sub.ExpectedNextChargeDate).Hours() / 24)
     switch {
-    case daysPastDue <= 30: return RiskSafe            // grace period
+    case status.IsTerminal():   // CANCELLED, EXPIRED, UNINSTALLED
+        return RiskChurned
+    case status.IsFrozen():     // payment failure — AT LEAST one cycle missed
+        return RiskOneCycleMissed.AtLeast(timing)
+    case status.IsPending():    // installed, no charge yet — a trial
+        return RiskSafe
+    default:
+        return timing
+    }
+}
+
+func (s *Subscription) riskFromTiming(now time.Time) RiskState {
+    if s.ExpectedNextChargeDate == nil {
+        return RiskSafe                              // nothing to be late against
+    }
+    daysPastDue := int(now.Sub(*s.ExpectedNextChargeDate).Hours() / 24)
+    switch {
+    case daysPastDue <= 30: return RiskSafe          // includes "not yet due"
     case daysPastDue <= 60: return RiskOneCycleMissed
-    case daysPastDue <= 90: return RiskTwoCycleMissed
+    case daysPastDue <= 90: return RiskTwoCyclesMissed
     default:                return RiskChurned
     }
 }
 ```
-> Notes: computed **once per sync** (ledger rebuild) and **persisted** on the
-> subscription; read handlers use the persisted value, never re-run the engine
-> (RISK-1b) so surfaces stay convergent. Time math is UTC (no DST). PAUSED and any
-> non-enumerated status fall through to the days-past-due path. See
+> **Reachable statuses are exactly five** — `ACTIVE`, `FROZEN`, `CANCELLED`,
+> `UNINSTALLED`, `PENDING` — being everything `GetLatestSubscriptionStatus` emits.
+> `DECLINED` is collapsed into `FROZEN` by that mapper and `PAUSED` is never produced,
+> so neither has a policy here. An unknown status parses to ACTIVE and takes the timing
+> path, which reports it as healthy — so a new status appearing upstream needs
+> `ParseSubscriptionStatus` extended (F131).
+>
+> **Two writers, and the status one does not always run.** The ledger rebuild calls `ClassifyRiskFromTiming` —
+> timing only, correctly, because `AppSubscriptionSale` carries no status field and the
+> rebuild therefore cannot know one (F133). `ApplyEventStatus` then runs **after** the
+> rebuild in both pipelines and writes the full classification; it is the last writer and
+> the value every surface reads **where it runs at all**: it is skipped for a shop with
+> no `ShopifyShopGID`, when the event fetch fails, and when the events carry no
+> status-relevant type (the mapper returns `""` — a sixth outcome, not one of the five
+> above). In each of those cases the rebuild's timing-only verdict is what persists. The
+> **public Revenue API read model is published before `status_sync` runs and is not
+> republished after**, so it carries the pre-correction value (F136). Read handlers use
+> the persisted value and never re-run the engine (RISK-1b). Time math is UTC (no DST).
+>
+> **Corrected 2026-12-21 (ADR-058).** This section previously described FROZEN as a plain
+> short-circuit returning `RiskOneCycleMissed`, which masked a worse timing verdict — a
+> store frozen 200 days was reported merely at risk. It also omitted `UNINSTALLED` from
+> the terminal set and claimed `PAUSED` falls through to days-past-due, which it does not:
+> unknown statuses parse to ACTIVE. And it described the classification as computed "once
+> per sync (ledger rebuild)", which was never true — see Two writers above. See
 > `docs/designs/05-risk-and-churn.md`.
 
 ---

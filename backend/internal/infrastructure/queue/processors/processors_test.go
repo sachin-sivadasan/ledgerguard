@@ -1080,3 +1080,68 @@ func (m *mockAppRepo) UpdateInstallCount(ctx context.Context, appID uuid.UUID, c
 	}
 	return nil
 }
+
+// A FROZEN event, driven through the real producer to the persisted risk state.
+//
+// This is the join the whole of ADR-058 rests on and the layer the previous
+// attempt at this bug (ADR-056, withdrawn) got wrong by fixing a path real data
+// never takes. StatusProcessor is one of only two production writers of
+// risk_state from status, and before this test its single case fed
+// RELATIONSHIP_UNINSTALLED — so the producer→entity join was proved for terminal
+// statuses only, which were the ones that already worked.
+//
+// The subscription is charged recently and its next charge is in the future, so
+// the timing path alone returns SAFE: only the status resolution can produce
+// ONE_CYCLE_MISSED here. That is exactly the shape that was being stored as
+// healthy revenue (F130).
+func TestStatusProcessor_FrozenEventMakesASubscriptionAtRisk(t *testing.T) {
+	_, lm, pt := setupRedis(t)
+	appID, userID, partnerID, appRepo, partnerRepo, decryptor := setupProcessorContext(t)
+
+	now := time.Now().UTC()
+	lastCharge := now.AddDate(0, 0, -3)
+	nextCharge := now.AddDate(0, 0, 27)
+
+	syncJobRepo := newMockSyncJobRepo()
+	subRepo := &mockSubRepo{
+		subs: []*entity.Subscription{{
+			ID:                      uuid.New(),
+			AppID:                   appID,
+			ShopifyShopGID:          "gid://shopify/Shop/1",
+			Status:                  "ACTIVE",
+			RiskState:               valueobject.RiskStateSafe,
+			BasePriceCents:          4900,
+			BillingInterval:         valueobject.BillingIntervalMonthly,
+			LastRecurringChargeDate: &lastCharge,
+			ExpectedNextChargeDate:  &nextCharge,
+		}},
+	}
+	// SUBSCRIPTION_CHARGE_FROZEN is what Shopify emits when it cannot take the
+	// payment; GetLatestSubscriptionStatus maps it (and DECLINED) to "FROZEN".
+	eventFetcher := &mockEventFetcher{
+		events: []external.AppEvent{
+			{Type: "SUBSCRIPTION_CHARGE_FROZEN", OccurredAt: now.Add(-1 * time.Hour)},
+		},
+	}
+
+	payload := makePayload(appID, userID, partnerID, entity.SyncJobTypeStatusSync)
+	syncJobRepo.jobs[payload.JobID] = entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeStatusSync, 0)
+	syncJobRepo.jobs[payload.JobID].ID = payload.JobID
+
+	p := NewStatusProcessor(eventFetcher, subRepo, appRepo, partnerRepo, decryptor, syncJobRepo, lm, pt)
+	if err := p.Process(context.Background(), payload); err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	if len(subRepo.upserted) == 0 {
+		t.Fatal("expected the subscription to be written back")
+	}
+	got := subRepo.upserted[0]
+	if got.Status != "FROZEN" {
+		t.Errorf("status = %q, want FROZEN", got.Status)
+	}
+	if got.RiskState != valueobject.RiskStateOneCycleMissed {
+		t.Errorf("risk = %s, want ONE_CYCLE_MISSED — a failed payment reaching the persisted state is the entire point of ADR-058, and CalculateActiveMRR counts SAFE as healthy revenue",
+			got.RiskState)
+	}
+}

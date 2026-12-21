@@ -14,9 +14,12 @@ This chain depends on two facts established elsewhere and does not re-derive the
 From [`plan-and-price.md`](plan-and-price.md) ⑱: every money amount is converted at the
 ingestion boundary by `int64(dollars * 100)` after a `%f` parse, which **truncates** —
 `"19.99"` → 1998, `"0.29"` → 28 — at three sites, one of which is `ShopifyFeeCents`. From
-[`reports-layer.md`](reports-layer.md) ⑥, ⑫, ㉔: the shared report plumbing (auth, app
-resolution, `?months=`, the `rowsTotal` paging idiom, CSV) and the fact that Payout History
-cannot populate. This document covers the arithmetic those two leave out.
+[`reports-layer.md`](reports-layer.md) ⑥ (auth and app resolution), ⑩ (`?months=`), ⑯ (the
+`rowsTotal` paging idiom), ⑫ (CSV) and ㉔ (why Payout History cannot populate) — the shared report
+plumbing. This document covers the arithmetic those leave out.
+
+*Corrected 2026-12-21:* an earlier draft credited ⑥, ⑫ and ㉔ with all five, so two of the claims
+pointed at steps that do not make them.
 
 ```
 ① WANT: a partner sees how much of each charge Shopify kept, as Shopify reports it —

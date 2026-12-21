@@ -21,9 +21,9 @@ document and should be re-verified before work starts.
 > |---|---|---|
 > | 1 | Durability | [`derivations/durability-and-recovery.md`](derivations/durability-and-recovery.md) — and the backup it says is missing now exists in `scripts/backup/`, uninstalled (F9) |
 > | 2 | Transaction identity | [`derivations/identity-and-keys.md`](derivations/identity-and-keys.md) — the defect itself fixed by migrations 000048/000049 and ADR-054 (F4, F3) |
-> | 3 | What MRR means | A cross-reference on `plan-and-price.md` and `ledger-rebuild.md`, not its own document — the disagreement is F16, F14/F15 and F24 |
+> | 3 | What MRR means | A cross-reference on [`derivations/plan-and-price.md`](derivations/plan-and-price.md), not its own document — the disagreement is F16, F14/F15 and F24. (An earlier version of this row also claimed a note on `ledger-rebuild.md`; that file's note is about subscription identity, not MRR.) |
 > | 4 | Sync truthfulness | [`derivations/sync-truthfulness.md`](derivations/sync-truthfulness.md) |
-> | 5 | Invented numbers presented as fact | [`derivations/demo-mode.md`](derivations/demo-mode.md), written in the first batch |
+> | 5 | Invented numbers presented as fact | Split three ways, and **one row is covered by nothing**: the AI-chat figures and `writeMockPeriodMetrics` are in [`derivations/demo-mode.md`](derivations/demo-mode.md); Payout History / `EarningsStatusPaidOut` is in [`derivations/earnings-and-fees.md`](derivations/earnings-and-fees.md) and `reports-layer.md`, not `demo-mode.md`; **`/metrics/latest` returning hardcoded constants (`active_mrr_cents: 125000`, `TODO: Calculate real metrics`) appears in no derivation at all** — a ✅-verified row with no document |
 > | 6 | The path from free to paid | [`derivations/free-to-paid.md`](derivations/free-to-paid.md) |
 >
 > Status of the items themselves lives in [`DERIVATION_FINDINGS.md`](DERIVATION_FINDINGS.md), which

@@ -16,7 +16,7 @@ Origin list: `docs/MUST_FIX_FINDINGS.md` (the first, rejected must-have list, re
 ## Notes
 
 - A fresh agent writes each one; a DIFFERENT fresh agent verifies it. Never the same agent.
-- Findings go to `docs/DERIVATION_FINDINGS.md` as they are found (next free id: F78).
+- Findings go to `docs/DERIVATION_FINDINGS.md` as they are found (next free id: F111 — F78–F110 were filed by this batch).
 - Task 1 is expected to contradict existing code and docs: identity is currently answered in
   three places that disagree (ADR-048 transactions, ADR-054 subscriptions, F74 webhooks).
 

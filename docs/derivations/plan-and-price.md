@@ -547,7 +547,14 @@ call starts at `:244`. The drift is harmless here and is the usual fate of a lin
 
 <details><summary>⑦ ⑩ — what a resync does to an override, and what it does not</summary>
 
-The rebuild destroys subscriptions (`DeleteByAppID`, ledger-rebuild ⑪) and re-mints ids.
+The rebuild replaces an app's subscription set (`ReplaceForApp`, ledger-rebuild ⑪ as superseded
+— see that file's head note) and, since migration 000049, a surviving store **keeps** its id.
+
+*Corrected 2026-12-21:* an earlier draft said "the rebuild destroys subscriptions
+(`DeleteByAppID`) and re-mints ids". Both halves were closed this week — F10 made the swap one
+transaction, and ADR-054 re-keyed identity to the domain so `id` and `created_at` are held out of
+the upsert's SET list (`identity-and-keys.md` ⑨–⑩). The conclusion below is unaffected: it rests on
+`app_plan_labels` being untouched by the rebuild, not on what the rebuild does to subscriptions.
 `app_plan_labels` is untouched by it: nothing in `ledger_service.go` or the sync processors
 references the table, and its only foreign key is to `apps(id)` (migration 000046:7), which
 the rebuild does not delete. So:

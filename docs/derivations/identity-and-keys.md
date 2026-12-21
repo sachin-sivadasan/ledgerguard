@@ -589,8 +589,14 @@ Strip the Shopify names out and the shape anyone could lift is:
 - **Who may read a given app's data.** Resolution points, denial codes and the admin gate
   are [`auth-and-tenancy.md`](auth-and-tenancy.md); ④ cites it and stops.
 - **How transactions become subscriptions.** The ten inference rules, the price, the risk
-  state and the snapshots are [`ledger-rebuild.md`](ledger-rebuild.md) ①–⑰. This chain
-  supersedes that document's ⑨, ⑪, ⑫, ⑬, ⑭ and its centrepiece, all of which predate ADR-054
+  state and the snapshots are [`ledger-rebuild.md`](ledger-rebuild.md) ①–⑱. This chain
+  supersedes that document's ⑨, ⑪, ⑫, ⑬, ⑭ and its centrepiece — and, as its own head note now
+  records in full, ⑰'s second and third hazards, ⑧'s hazard, four Detail toggles and the first
+  piece of its reusable core. **Read `ledger-rebuild.md`'s head note rather than this list**: it is
+  maintained there. (*Corrected 2026-12-21:* this list named five steps and the centrepiece, which
+  was incomplete in the same way that note was before a cross-document review extended it. The
+  biggest omission was the toggle on what a reader sees mid-rebuild, whose whole argument rests on
+  the rebuild not being transactional.) All of it predates ADR-054
   and migrations 000048/000049; it does not restate the rest. ⑬ is the subtle one: its ⚠ says
   "every sync changes both" the row's uuid and its `created_at`, which ⑭ here makes false for
   a surviving row — ADR-054's Consequences flag exactly that. ⑩'s ADD still stands, but its

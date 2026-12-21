@@ -170,6 +170,9 @@ func (s *UsageStatusService) getUserApps(ctx context.Context, userID uuid.UUID) 
 		return nil, err
 	}
 
+	// Demo apps are excluded: this is the PUBLIC Revenue API, and a paying
+	// consumer integrating against it must never be handed seeded sample
+	// stores as the developer's real subscription data.
 	apps, err := s.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
 	if err != nil {
 		return nil, err

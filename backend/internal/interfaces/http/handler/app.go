@@ -166,6 +166,12 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusInternalServerError, "failed to check app count")
 				return
 			}
+			// The demo app does not consume the plan's allowance. A FREE or STARTER
+			// developer gets one app, and if the sample took it, turning demo mode on
+			// to evaluate the product would lock them out of connecting the real app
+			// they came to track — reported as "app limit reached", which gives them
+			// no way to work out why.
+			existingApps = entity.ExcludeDemoApps(existingApps)
 			if len(existingApps) >= maxApps {
 				writeJSONError(w, http.StatusForbidden,
 					fmt.Sprintf("app limit reached: %s plan allows %d app(s)", org.PlanTier, maxApps))
@@ -238,7 +244,11 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get apps
+	// Get apps — INCLUDING any demo app. This is the app switcher, so the demo app
+	// has to appear here or the developer cannot select it at all. It is marked by
+	// is_demo in the response below, which is what the client keys its labelling
+	// off; every other enumeration of a developer's apps excludes it
+	// (entity.ExcludeDemoApps).
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to fetch apps", zap.String("partner_account_id", partnerAccount.ID.String()), zap.Error(err))

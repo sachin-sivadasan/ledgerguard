@@ -420,6 +420,13 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// This is the developer's "all apps" number — the one they would quote to an
+	// investor or check against their bank. A seeded demo app's revenue in it is
+	// the same defect as the fabrication this handler used to produce, arriving
+	// by a different route. AppCount below is len(apps), so filtering here keeps
+	// the count and the list agreeing.
+	apps = entity.ExcludeDemoApps(apps)
+
 	if len(apps) == 0 {
 		// Return empty aggregate
 		w.Header().Set("Content-Type", "application/json")

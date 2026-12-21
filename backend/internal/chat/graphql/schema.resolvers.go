@@ -353,6 +353,10 @@ func (r *queryResolver) Apps(ctx context.Context) ([]*App, error) {
 
 	var apps []*entity.App
 	for accountID := range accountIDs {
+		// INCLUDES demo apps, mirroring handler.ListApps: this is the switcher's
+		// GraphQL equivalent, so the demo app must be selectable. Recorded
+		// explicitly rather than left to omission — every other enumeration of a
+		// developer's apps calls entity.ExcludeDemoApps.
 		found, err := r.AppRepo.FindByPartnerAccountID(ctx, accountID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query apps: %w", err)

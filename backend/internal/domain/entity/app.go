@@ -53,3 +53,29 @@ func (a *App) SetRevenueShareTier(tier valueobject.RevenueShareTier) {
 func (a *App) CalculateFeeBreakdown(grossAmountCents int64, taxRate float64) valueobject.FeeBreakdown {
 	return a.RevenueShareTier.CalculateFeeBreakdown(grossAmountCents, taxRate)
 }
+
+// ExcludeDemoApps returns the apps that are not seeded demo apps.
+//
+// A demo app is an ordinary row in the apps table, so every surface that
+// enumerates a developer's apps sees it — eleven call sites do. Most of them
+// must not: a demo app in a cross-app aggregate corrupts the number a developer
+// checks against their bank; in the plan's app limit it locks a FREE developer
+// out of connecting their first real app; in onboarding's "has apps" test it
+// tells someone who has connected nothing that they are done; in the public
+// Revenue API it serves sample stores to a paying API consumer; and in either
+// scheduler it gets the demo re-aged nightly and the developer emailed about
+// fake stores.
+//
+// The two that must INCLUDE demo apps are the app switcher (handler.ListApps and
+// its GraphQL mirror), which is where the developer picks the demo app at all.
+// They call neither this nor anything else — the decision is recorded at those
+// sites.
+func ExcludeDemoApps(apps []*App) []*App {
+	out := make([]*App, 0, len(apps))
+	for _, app := range apps {
+		if app != nil && !app.IsDemo {
+			out = append(out, app)
+		}
+	}
+	return out
+}

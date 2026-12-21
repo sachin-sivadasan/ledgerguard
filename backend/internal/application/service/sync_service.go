@@ -270,6 +270,9 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 // SyncAllApps synchronizes transactions for all apps of a partner account
 func (s *SyncService) SyncAllApps(ctx context.Context, partnerAccountID uuid.UUID) ([]*SyncResult, error) {
 	// Get all apps for the partner account
+	// Already safe via TrackingEnabled below, but the guard must not rest on a
+	// flag the user can flip: there is no Shopify app behind a demo row, so a sync
+	// would fetch nothing and rebuild its ledger against a stale seeding instant.
 	apps, err := s.appRepo.FindByPartnerAccountID(ctx, partnerAccountID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find apps: %w", err)
@@ -278,7 +281,7 @@ func (s *SyncService) SyncAllApps(ctx context.Context, partnerAccountID uuid.UUI
 	var results []*SyncResult
 
 	for _, app := range apps {
-		if !app.TrackingEnabled {
+		if !app.TrackingEnabled || app.IsDemo {
 			continue
 		}
 

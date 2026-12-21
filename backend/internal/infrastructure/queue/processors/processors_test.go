@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1387,5 +1388,66 @@ func TestSnapshotProcessor_IgnoresTheLookbackWindow(t *testing.T) {
 	if !txRepo.findFrom.Equal(domainservice.SyncHistoryStart) {
 		t.Errorf("snapshot fetched transactions from %s, want SyncHistoryStart (%s) — a lookback here silently overwrites correct historical snapshots",
 			txRepo.findFrom.Format("2006-01-02"), domainservice.SyncHistoryStart.Format("2006-01-02"))
+	}
+}
+
+// A child that never reaches a terminal state must not block the parent forever.
+//
+// waitForChildren's only exits were all-children-terminal, the cancellation
+// flag, and the worker-pool context — which is cancelled at process shutdown.
+// There was no wall-clock bound. Meanwhile the heartbeat loop keeps renewing the
+// parent's lock, and recoverStuckJobs gates on a MISSING heartbeat, so a
+// blocked-but-alive parent is never reclaimed either.
+//
+// Since ADR-059 the nightly arrives as one full_sync per app on a queue served
+// by a single worker by default, so one wedged app held that worker for the
+// process's lifetime and stopped every other app's nightly. A never-terminal
+// child is reachable: if MarkStarted fails, the worker releases the lock and
+// returns without MarkFailed and without re-enqueueing, leaving the row pending
+// and absent from Redis (F140).
+func TestFullSyncProcessor_WaitForChildrenGivesUp(t *testing.T) {
+	client, lm, pt := setupRedis(t)
+	syncJobRepo := newMockSyncJobRepo()
+
+	appID, userID, partnerID := uuid.New(), uuid.New(), uuid.New()
+	parentJob := entity.NewSyncJob(appID, userID, partnerID, entity.SyncJobTypeFullSync, 0)
+	syncJobRepo.jobs[parentJob.ID] = parentJob
+
+	payload := &queue.SyncJobPayload{
+		JobID:            parentJob.ID,
+		AppID:            appID,
+		UserID:           userID,
+		PartnerAccountID: partnerID,
+		JobType:          entity.SyncJobTypeFullSync,
+		EnqueuedAt:       time.Now().UTC(),
+	}
+
+	p := NewFullSyncProcessor(syncJobRepo, client, lm, pt)
+	p.SetPollInterval(5 * time.Millisecond)
+	p.SetChildTimeout(150 * time.Millisecond)
+
+	// No goroutine completes the children, so they stay pending forever. The
+	// context is generous: if the parent only stops because the context expired,
+	// this test would pass without any deadline at all.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	err := p.Process(ctx, payload)
+	elapsed := time.Since(start)
+
+	if ctx.Err() != nil {
+		t.Fatal("the parent only stopped because the test context expired — there is no deadline")
+	}
+	if err == nil {
+		t.Error("Process returned nil with children that never completed; a wedged app must report failure, not success")
+	}
+	if elapsed > 3*time.Second {
+		t.Errorf("parent waited %v before giving up; the deadline is not being honoured", elapsed)
+	}
+	// And it must say which children it was still waiting for, or a 3am failure
+	// leaves nothing to diagnose from.
+	if err != nil && !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("error %q does not identify the wait as a timeout", err)
 	}
 }

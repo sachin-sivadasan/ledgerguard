@@ -1626,3 +1626,21 @@ apps. F139–F141.
 on every run (`childPollInterval` 5s against a 2s context), so Wave 2 and Wave 3 propagation
 were unasserted and could be deleted with the suite green. The poll interval is now injectable
 and the test asserts all six.
+
+
+## §26 Full-sync wait deadline (ADR-060, 2026-12-21)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| W-001 | A child that never reaches a terminal state causes the parent to fail within the deadline, rather than holding its worker until the process restarts — and the error identifies the wait as a timeout | `processors.TestFullSyncProcessor_WaitForChildrenGivesUp` | ✓ mutation-verified (pushing the deadline out fails it with "there is no deadline", after the full 10s context) |
+
+The test uses a **generous** context (10s) against a short injected deadline (150ms), and
+fails explicitly if the parent only stopped because the context expired. Without that the test
+would pass with no deadline at all — the context would have ended the wait and the assertion
+could not tell which mechanism did it.
+
+**Not covered.** The never-terminal child is simulated by simply never completing the
+children; nothing exercises the real path that produces one (`MarkStarted` failing without
+`MarkFailed` or a re-enqueue), and nothing covers the uncapped `reEnqueueWithBackoff`. There
+is also no test that the timeout's error reaches anywhere a human would see it — there is no
+alerting on any of this.

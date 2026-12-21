@@ -1774,3 +1774,38 @@ or stuck job silently suppresses an app's *entire* nightly rather than one of tw
 (F139); `waitForChildren` has no deadline and a wedged parent holds the only full-sync worker
 indefinitely (F140); and `partial_failure` is written by one place and consumed by none
 (F141).
+
+
+### ADR-060: A full sync gives up on its children rather than holding a worker forever
+
+**Date:** 2026-12-21 · **Status:** Accepted · **Partly closes:** F140
+
+**Context.** `waitForChildren` had no wall-clock bound. Its only exits were
+all-children-terminal, the cancellation flag, and the worker-pool context — which is cancelled
+at process shutdown. The heartbeat loop keeps renewing a blocked parent's lock and
+`recoverStuckJobs` gates on a *missing* heartbeat, so a blocked-but-alive parent was never
+reclaimed. Two of its error paths were silent: `FindByParentJobID`'s error was a bare
+`continue`, so a sustained database fault polled forever emitting nothing, and
+`IsCancelled`'s error was discarded, so a Redis fault read as "not cancelled" and a cancelled
+parent kept waiting.
+
+ADR-059 made this urgent rather than theoretical. The nightly is now one `full_sync` per app
+on a queue served by **one** worker by default, with the parent occupying that worker while
+merely blocked — so a single wedged app stopped *every* app's nightly until someone restarted
+the process, with no log line anywhere.
+
+**Decision.** A wave gets **two hours**, after which the parent fails and names the children
+it was still waiting for, with their job types and statuses. Deliberately generous: a large
+app's `status_sync` makes one Partner API call per subscription against a 4 req/s per-org
+limit and can legitimately take tens of minutes. This is a stuck-detector, not a performance
+budget. Both swallowed errors now log — the lookup failure at Warn on each retry, with the
+last one attached to the timeout error so a database fault is visible in the failure rather
+than inferred from its absence.
+
+**What this does not fix, and should not be read as fixing.** The reachable never-terminal
+child remains: if `MarkStarted` fails, the worker releases the lock and returns without
+`MarkFailed` and without re-enqueueing, leaving the row `pending` and absent from Redis.
+`reEnqueueWithBackoff` is still uncapped. And the timeout turns an indefinite wedge into a
+two-hour one plus a failed job — which is the right trade for a nightly, but the underlying
+job can still fail every night without anything escalating, because there is no alerting on
+any of this. F140 stays open for those.

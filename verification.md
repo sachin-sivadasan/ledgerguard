@@ -715,3 +715,25 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
       and its existing tests; nothing asserts that a `status_sync` correction survives a
       concurrent `transaction_sync`, which is the exact failure the reverted fix would have
       produced. That needs a worker-pool harness
+
+
+## Full-sync wait deadline — ADR-060 (2026-12-21)
+
+- [x] Test red first, and red for the *right* reason: mutating the deadline out produced
+      "the parent only stopped because the test context expired — there is no deadline" after
+      the full 10 seconds. The first mutation attempt (deleting the branch) only produced a
+      compile error, which proves nothing — re-run by extending the deadline instead
+- [x] The test's context is deliberately 60× the injected deadline, and it fails if the
+      context is what ended the wait. Otherwise it would pass with no deadline at all
+- [x] Two silent error paths now log: `FindByParentJobID` (was a bare `continue`, so a
+      sustained DB fault polled forever emitting nothing) and `IsCancelled` (whose error read
+      as "not cancelled", so a cancelled parent kept waiting)
+- [x] Timeout is 2h, not minutes: `status_sync` makes one Partner API call per subscription
+      against a 4 req/s per-org limit, so tens of minutes is legitimate for a large app. A
+      stuck-detector, not a performance budget
+- [ ] **F140 stays open.** The reachable never-terminal child is untouched — `MarkStarted`
+      failing leaves the row `pending` and absent from Redis with no `MarkFailed` and no
+      re-enqueue — and `reEnqueueWithBackoff` is still uncapped
+- [ ] **A two-hour wedge is still a wedge.** This converts "blocked until restart" into
+      "blocked two hours, then a failed job", which is the right trade for a nightly, but with
+      no alerting the job can fail every night and nothing escalates

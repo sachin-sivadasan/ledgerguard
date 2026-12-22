@@ -70,30 +70,20 @@ class InsightsProvider extends ChangeNotifier {
 
   List<ChatMessage> get messages => _messages;
 
-  void sendMessage(String text) {
-    _messages.add(ChatMessage(text: text, isUser: true));
-    notifyListeners();
+  /// Deliberately absent: sendMessage and _generateResponse.
+  ///
+  /// They returned hardcoded financial claims about the reader's own account,
+  /// keyed on keywords in the question and delayed 800ms to look like thinking:
+  /// "Your current MRR is trending upward at approximately $5,800", "You have 12
+  /// subscriptions at risk: 8 with one missed cycle, 4 with two". There was NO
+  /// demo gate — every user who typed "mrr" got that, whatever their real
+  /// numbers were (F17).
+  ///
+  /// The real chat backend exists: POST /api/v1/chat streams tool calls and
+  /// responses over SSE, with six registered modules behind an internal GraphQL
+  /// schema. Nothing in this app has ever called it. Until something does, the
+  /// input is disabled and says so, because a disabled box that explains itself
+  /// is honest and a confident wrong number is not.
+  bool get chatAvailable => false;
 
-    Future.delayed(const Duration(milliseconds: 800), () {
-      _messages.add(ChatMessage(
-        text: _generateResponse(text),
-        isUser: false,
-      ));
-      notifyListeners();
-    });
-  }
-
-  String _generateResponse(String query) {
-    final q = query.toLowerCase();
-    if (q.contains('mrr') || q.contains('revenue')) {
-      return 'Your current MRR is trending upward at approximately \$5,800. The primary growth driver is InventorySync Pro, contributing 45% of total recurring revenue.';
-    }
-    if (q.contains('churn') || q.contains('risk')) {
-      return 'You have 12 subscriptions at risk: 8 with one missed cycle, 4 with two missed cycles. The re-engagement email sequence has a 42% recovery rate — I recommend starting there.';
-    }
-    if (q.contains('forecast')) {
-      return 'Based on current trends, your expected MRR next month is \$5,980 (range: \$5,083–\$6,877). The optimistic scenario assumes 2 new Enterprise subscribers.';
-    }
-    return 'I can help you analyze your revenue data, track churn risk, review forecasts, and identify growth opportunities. What would you like to know?';
-  }
 }

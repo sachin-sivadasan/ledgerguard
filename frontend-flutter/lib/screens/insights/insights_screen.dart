@@ -164,6 +164,42 @@ class _ChatSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The chat backend exists (POST /api/v1/chat, SSE, six tool modules) and
+    // nothing in this app calls it yet. Until something does, say that — the
+    // previous version answered every question with hardcoded figures about the
+    // reader's own revenue, ungated, to every user (F17).
+    if (!provider.chatAvailable) {
+      return LgCard(
+        title: 'Ask about your revenue',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: LgSpacing.s500),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.chat_bubble_outline,
+                      size: 18, color: LgColors.textSecondary),
+                  const SizedBox(width: LgSpacing.s300),
+                  Text(
+                    'Not available yet',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: LgSpacing.s300),
+              Text(
+                'Asking questions about your revenue is still being built. '
+                'The insights above are generated from your own synced data — '
+                'use those in the meantime.',
+                style: TextStyle(fontSize: 13, color: LgColors.textSecondary),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return LgCard(
       title: 'Ask about your revenue',
       child: SizedBox(
@@ -196,7 +232,7 @@ class _ChatSection extends StatelessWidget {
               ),
             ),
             const SizedBox(height: LgSpacing.s200),
-            _ChatInput(onSend: provider.sendMessage),
+            _ChatInput(onSend: (_) {}),
           ],
         ),
       ),

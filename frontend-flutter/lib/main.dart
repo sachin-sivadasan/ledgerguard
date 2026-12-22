@@ -50,6 +50,7 @@ import 'providers/transaction_provider.dart';
 import 'providers/uninstall_context_provider.dart';
 import 'providers/organization_provider.dart';
 import 'providers/webhook_provider.dart';
+import 'services/api_key_service.dart';
 import 'services/app_service.dart';
 import 'services/churn_service.dart';
 import 'services/cohorts_service.dart';
@@ -281,7 +282,8 @@ void main() async {
         ChangeNotifierProvider.value(value: earningsProvider),
         ChangeNotifierProvider.value(value: earningsReportProvider),
         ChangeNotifierProvider.value(value: appsProvider),
-        ChangeNotifierProvider(create: (_) => ApiKeyProvider()),
+        ChangeNotifierProvider(
+            create: (_) => ApiKeyProvider(ApiKeyService(apiClient))),
         ChangeNotifierProvider.value(value: insightsProvider),
         ChangeNotifierProvider(
           create: (_) => SyncStatusProvider(syncStatusService),

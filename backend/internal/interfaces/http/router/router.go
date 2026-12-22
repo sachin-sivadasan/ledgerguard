@@ -247,6 +247,14 @@ func New(cfg Config) *chi.Mux {
 					r.Get("/{appID}/subscriptions/price-stats", cfg.SubscriptionHandler.PriceStats)
 					r.Get("/{appID}/subscriptions", cfg.SubscriptionHandler.List)
 					r.Get("/{appID}/subscriptions/{subscriptionID}", cfg.SubscriptionHandler.GetByID)
+					// Registered at last. Both handlers and SubscriptionDetailService
+					// were written and tested, and nothing routed them — so the
+					// client invented a payment history and a risk timeline for real
+					// stores instead (F144). Neither handler authorized, because
+					// unwired code gets no authorization review; both now resolve the
+					// app and assert the subscription belongs to it, like GetByID.
+					r.Get("/{appID}/subscriptions/{subscriptionID}/history", cfg.SubscriptionHandler.GetPaymentHistory)
+					r.Get("/{appID}/subscriptions/{subscriptionID}/risk-timeline", cfg.SubscriptionHandler.GetRiskTimeline)
 				}
 
 				// Earnings timeline routes

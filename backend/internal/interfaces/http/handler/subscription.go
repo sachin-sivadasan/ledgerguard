@@ -384,20 +384,40 @@ func (h *SubscriptionHandler) GetDetail(w http.ResponseWriter, r *http.Request) 
 }
 
 // GetPaymentHistory returns payment history for a subscription
-// GET /api/v1/subscriptions/{id}/history
+// GET /api/v1/apps/{appID}/subscriptions/{subscriptionID}/history
 // Query params: limit (optional, default 50)
 func (h *SubscriptionHandler) GetPaymentHistory(w http.ResponseWriter, r *http.Request) {
-	user := middleware.UserFromContext(r.Context())
-	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+	// Authorize before touching the data, exactly as GetByID does.
+	//
+	// These handlers were written and never routed (F144), so this was missing
+	// and nothing noticed: they parsed a subscription UUID straight off the URL
+	// and handed it to the detail service, which scopes by the AppID it reads
+	// off the subscription itself — self-consistent, and no authorization at
+	// all. Any authenticated developer holding any subscription UUID could have
+	// read another account's payment history. Unwired code does not get the
+	// authorization review that wired code gets (F145).
+	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
+	if lookupErr != nil {
+		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
-	// Parse subscription ID
-	idStr := chi.URLParam(r, "id")
-	subscriptionID, err := uuid.Parse(idStr)
+	subIDStr := chi.URLParam(r, "subscriptionID")
+	subscriptionID, err := uuid.Parse(subIDStr)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		return
+	}
+
+	subscription, err := h.subscriptionRepo.FindByID(r.Context(), subscriptionID)
+	if err != nil || subscription == nil {
+		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		return
+	}
+	// 404, not 403: saying "it exists but is not yours" confirms another
+	// tenant's subscription exists.
+	if subscription.AppID != app.ID {
+		writeJSONError(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
@@ -430,19 +450,39 @@ func (h *SubscriptionHandler) GetPaymentHistory(w http.ResponseWriter, r *http.R
 }
 
 // GetRiskTimeline returns risk state change history for a subscription
-// GET /api/v1/subscriptions/{id}/risk-timeline
+// GET /api/v1/apps/{appID}/subscriptions/{subscriptionID}/risk-timeline
 func (h *SubscriptionHandler) GetRiskTimeline(w http.ResponseWriter, r *http.Request) {
-	user := middleware.UserFromContext(r.Context())
-	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+	// Authorize before touching the data, exactly as GetByID does.
+	//
+	// These handlers were written and never routed (F144), so this was missing
+	// and nothing noticed: they parsed a subscription UUID straight off the URL
+	// and handed it to the detail service, which scopes by the AppID it reads
+	// off the subscription itself — self-consistent, and no authorization at
+	// all. Any authenticated developer holding any subscription UUID could have
+	// read another account's payment history. Unwired code does not get the
+	// authorization review that wired code gets (F145).
+	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
+	if lookupErr != nil {
+		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
-	// Parse subscription ID
-	idStr := chi.URLParam(r, "id")
-	subscriptionID, err := uuid.Parse(idStr)
+	subIDStr := chi.URLParam(r, "subscriptionID")
+	subscriptionID, err := uuid.Parse(subIDStr)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		return
+	}
+
+	subscription, err := h.subscriptionRepo.FindByID(r.Context(), subscriptionID)
+	if err != nil || subscription == nil {
+		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		return
+	}
+	// 404, not 403: saying "it exists but is not yours" confirms another
+	// tenant's subscription exists.
+	if subscription.AppID != app.ID {
+		writeJSONError(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 

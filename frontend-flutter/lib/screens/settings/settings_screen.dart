@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
-import '../../core/demo_mode_coordinator.dart';
 import '../../providers/apps_provider.dart';
+import '../../services/demo_service.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/organization_provider.dart';
 import '../../providers/settings_provider.dart';
@@ -44,16 +44,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'Developer',
             child: SwitchListTile(
               title: const Text('Demo Mode'),
-              subtitle: const Text('Enable sample data to preview features without a Shopify connection'),
+              subtitle: const Text(
+                  'Adds a sample app with example data, so you can see how the '
+                  'reports work. Your own apps are unaffected.'),
               value: appsProvider.demoMode,
-              onChanged: (v) async {
-                final coordinator = context.read<DemoModeCoordinator>();
-                if (v) {
-                  coordinator.setDemoMode(true);
-                } else {
-                  await coordinator.switchToLiveMode();
-                }
-              },
+              // Disabled mid-flight: the switch reflects the server, and the
+              // server has not answered yet.
+              onChanged: appsProvider.isTogglingDemo
+                  ? null
+                  : (v) async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final demoService = context.read<DemoService>();
+                      final ok = await appsProvider.setDemoModeOnServer(
+                          v, demoService);
+                      if (!ok) {
+                        messenger.showSnackBar(SnackBar(
+                          content: Text(appsProvider.error ??
+                              'Could not change demo mode.'),
+                        ));
+                      }
+                    },
             ),
           ),
           const SizedBox(height: LgSpacing.s600),

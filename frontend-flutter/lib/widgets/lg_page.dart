@@ -5,6 +5,7 @@ import '../providers/apps_provider.dart';
 import '../providers/sync_status_provider.dart';
 import '../theme/app_breakpoints.dart';
 import '../theme/app_colors.dart';
+import 'lg_demo_banner.dart';
 import '../theme/app_spacing.dart';
 
 class LgPageAction {
@@ -79,6 +80,10 @@ class LgPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Above the title, on every screen, whenever the app being viewed
+              // is the seeded sample. Placed here rather than per-screen so a
+              // new report cannot forget it (ADR-055, Stage B2).
+              if (appsProvider.selectedAppIsDemo) const LgDemoBanner(),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

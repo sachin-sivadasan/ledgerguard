@@ -4,17 +4,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../core/dashboard_registry.dart';
-import '../mock_data/mock_analytics.dart';
-import '../mock_data/mock_events.dart';
-import '../mock_data/mock_insights.dart';
-import '../mock_data/mock_subscriptions.dart';
 import '../models/analytics_model.dart';
-import '../models/event_model.dart';
-import '../models/insight_model.dart';
-import '../models/subscription_model.dart';
 import '../services/metrics_service.dart';
 import '../services/user_preferences_service.dart';
-import '../widgets/lg_risk_badge.dart';
 
 enum DashboardTimeRange { thisWeek, thisMonth, lastMonth, threeMonths }
 
@@ -22,7 +14,6 @@ class DashboardProvider extends ChangeNotifier {
   final MetricsService _metricsService;
   final UserPreferencesService? _prefsService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   String? _error;
   bool _isServiceUnavailable = false;
@@ -44,7 +35,6 @@ class DashboardProvider extends ChangeNotifier {
 
   DashboardProvider(this._metricsService, [this._prefsService]);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   String? get error => _error;
   bool get isServiceUnavailable => _isServiceUnavailable;
@@ -70,15 +60,11 @@ class DashboardProvider extends ChangeNotifier {
     _prefsService?.saveDashboardPreferences(kpis, widgets);
   }
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadMetrics(appId);
     }
   }
@@ -89,7 +75,7 @@ class DashboardProvider extends ChangeNotifier {
     notifyListeners();
     // Live KPIs are period-scoped on the backend, so re-fetch just /metrics for the new
     // window — the 12-month trend and the forecast don't depend on the chip.
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadMetrics(_selectedAppId!, refreshTrendForecast: false);
     }
   }
@@ -122,8 +108,7 @@ class DashboardProvider extends ChangeNotifier {
 
   Future<void> loadMetrics(String appId,
       {bool refreshTrendForecast = true}) async {
-    debugPrint('[DashboardProvider] loadMetrics called – appId=$appId demoMode=$_demoMode isLoading=$_isLoading');
-    if (_demoMode) return;
+    debugPrint('[DashboardProvider] loadMetrics called – appId=$appId isLoading=$_isLoading');
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -195,52 +180,27 @@ class DashboardProvider extends ChangeNotifier {
     super.dispose();
   }
 
-  DateTime get _activityCutoff {
-    final now = DateTime.now();
-    return switch (_timeRange) {
-      DashboardTimeRange.thisWeek => now.subtract(const Duration(days: 7)),
-      DashboardTimeRange.thisMonth => DateTime(now.year, now.month, 1),
-      DashboardTimeRange.lastMonth => DateTime(now.year, now.month - 1, 1),
-      DashboardTimeRange.threeMonths => DateTime(now.year, now.month - 2, 1),
-    };
-  }
 
-  List<Subscription> get _filteredSubscriptions {
-    if (_selectedAppId == null) return mockSubscriptions;
-    return mockSubscriptions.where((s) => s.appId == _selectedAppId).toList();
-  }
 
   // KPIs
   int get mrrCents {
-    if (!_demoMode) return _metrics?.mrrCents ?? 0;
-    return _filteredSubscriptions
-        .where((s) => s.riskState == RiskState.safe)
-        .fold<int>(0, (sum, s) => sum + s.priceCents);
+    return _metrics?.mrrCents ?? 0;
   }
 
   String get mrrFormatted => _money.format(mrrCents / 100);
 
   double get renewalRate {
-    if (!_demoMode) return _metrics?.renewalRate ?? 0;
-    final subs = _filteredSubscriptions;
-    final total = subs.length;
-    final safe = subs.where((s) => s.riskState == RiskState.safe).length;
-    return total > 0 ? safe / total * 100 : 0;
+    return _metrics?.renewalRate ?? 0;
   }
 
   int get revenueAtRiskCents {
-    if (!_demoMode) return _metrics?.revenueAtRiskCents ?? 0;
-    return _filteredSubscriptions
-        .where((s) =>
-            s.riskState != RiskState.safe && s.riskState != RiskState.churned)
-        .fold<int>(0, (sum, s) => sum + s.priceCents);
+    return _metrics?.revenueAtRiskCents ?? 0;
   }
 
   String get revenueAtRiskFormatted => _money.format(revenueAtRiskCents / 100);
 
   int get usageRevenueCents {
-    if (!_demoMode) return _metrics?.usageRevenueCents ?? 0;
-    return mockRevenueMix.usageCents;
+    return _metrics?.usageRevenueCents ?? 0;
   }
 
   String get usageRevenueFormatted => _money.format(usageRevenueCents / 100);
@@ -249,25 +209,7 @@ class DashboardProvider extends ChangeNotifier {
       _money.format((mrrCents + usageRevenueCents) / 100);
 
   Map<String, int> get activity {
-    if (!_demoMode) return {};
-    final cutoff = _activityCutoff;
-    final types = {
-      'Installs': EventType.appInstall,
-      'Uninstalls': EventType.appUninstall,
-      'Churns': EventType.subscriptionCancelled,
-      'Bill. Failures': EventType.billingFailure,
-      'Upgrades': EventType.planUpgrade,
-      'Downgrades': EventType.planDowngrade,
-    };
-    return {
-      for (final entry in types.entries)
-        entry.key: mockEvents
-            .where((e) =>
-                e.type == entry.value &&
-                e.date.isAfter(cutoff) &&
-                (_selectedAppId == null || e.appId == _selectedAppId))
-            .length,
-    };
+    return {};
   }
 
   String get activityTitle => switch (_timeRange) {
@@ -278,48 +220,40 @@ class DashboardProvider extends ChangeNotifier {
       };
 
   List<MrrSnapshot> get mrrTrend {
-    if (!_demoMode) return _liveMrrTrend;
-    return mockMrrSnapshots;
+    return _liveMrrTrend;
   }
 
   RiskDistribution get riskDistribution {
-    if (!_demoMode) {
-      return _metrics?.riskDistribution ??
-          const RiskDistribution(
-              safe: 0, oneCycle: 0, twoCycle: 0, churned: 0);
-    }
-    return mockRiskDistribution;
+    return _metrics?.riskDistribution ??
+        const RiskDistribution(
+            safe: 0, oneCycle: 0, twoCycle: 0, churned: 0);
+  
   }
 
   RevenueMix get revenueMix {
-    if (!_demoMode) {
-      return _metrics?.revenueMix ??
-          const RevenueMix(
-              recurringCents: 0, usageCents: 0, oneTimeCents: 0);
-    }
-    return mockRevenueMix;
+    return _metrics?.revenueMix ??
+        const RevenueMix(
+            recurringCents: 0, usageCents: 0, oneTimeCents: 0);
+  
   }
 
   /// Next-period forecast: the first real forecast point when live (else the demo mock).
   /// Null in live mode when the backend can't forecast yet (too few snapshots).
   ForecastPoint? get nextMonthForecast {
-    if (_demoMode) return mockForecast.first;
     return _liveForecast?.points.isNotEmpty == true
         ? _liveForecast!.points.first
         : null;
   }
 
   /// Explains why the forecast is unavailable in live mode (e.g. insufficient snapshots).
-  String? get forecastError => _demoMode ? null : _forecastError;
-
-  List<AiInsight> get recentAlerts => mockInsights.take(3).toList();
+  String? get forecastError => _forecastError;
 
   /// Real period-over-period trend for a KPI card: a signed "%" label + whether it's a
   /// GOOD move (green). Null when there's no live delta (demo mode or a KPI without one) —
   /// the card then shows no badge rather than a stale hardcoded one. Risk is inverted: a
   /// drop is good.
   ({String label, bool positive})? kpiTrend(String kpiId) {
-    if (_demoMode || _metrics == null) return null;
+    if (_metrics == null) return null;
     final m = _metrics!;
     final (double? pct, bool upIsGood) = switch (kpiId) {
       'active_mrr' => (m.mrrDeltaPct, true),

@@ -7,7 +7,6 @@ class InstallsProvider extends ChangeNotifier {
   final InstallsService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -30,29 +29,18 @@ class InstallsProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
   InstallsReport? get report => _report;
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -121,42 +109,4 @@ class InstallsProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  InstallsReport _mockReport() {
-    final base = DateTime(2026, 7, 1);
-    return InstallsReport(
-      installs: 62,
-      uninstalls: 18,
-      net: 44,
-      eventsTotal: 3,
-      lifecycle: const InstallLifecycle(
-        active: 240,
-        installed: 318,
-        uninstalled: 62,
-        reactivated: 14,
-        deactivated: 16,
-      ),
-      conversion: const InstallConversion(installs: 318, paid: 76, rate: 0.239),
-      trend: List.generate(10, (i) {
-        return InstallTrendPoint(
-          date: base.add(Duration(days: i * 3)),
-          installs: 5 + (i % 4) + (i ~/ 3),
-          uninstalls: 1 + (i % 2),
-        );
-      }),
-      events: [
-        InstallEvent(
-            domain: 'acme-widgets.myshopify.com',
-            event: 'Install',
-            date: '2026-07-24'),
-        InstallEvent(
-            domain: 'blue-ocean-store.myshopify.com',
-            event: 'Uninstall',
-            date: '2026-07-23'),
-        InstallEvent(
-            domain: 'quick-commerce.myshopify.com',
-            event: 'Install',
-            date: '2026-07-22'),
-      ],
-    );
-  }
 }

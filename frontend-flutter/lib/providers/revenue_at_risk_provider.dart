@@ -2,13 +2,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../core/date_range.dart';
 import '../services/revenue_at_risk_service.dart';
-import '../widgets/lg_risk_badge.dart';
 
 class RevenueAtRiskProvider extends ChangeNotifier {
   final RevenueAtRiskService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -32,27 +30,16 @@ class RevenueAtRiskProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -121,56 +108,4 @@ class RevenueAtRiskProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  RevenueAtRiskReport _mockReport() {
-    final now = DateTime.now();
-    return RevenueAtRiskReport(
-      currency: 'USD',
-      totalAtRiskCents: 18420,
-      recoverableCents: 9840,
-      oneCycleCents: 12000,
-      twoCycleCents: 6420,
-      oneCycleCount: 8,
-      twoCycleCount: 4,
-      storesTotal: 3,
-      trend: List.generate(
-        8,
-        (i) => RevenueAtRiskTrendPoint(
-          date: now.subtract(Duration(days: (7 - i) * 4)),
-          atRiskCents: 15000 + i * 480,
-        ),
-      ),
-      stores: [
-        RevenueAtRiskStore(
-          domain: 'acme-widgets.myshopify.com',
-          shopName: 'Acme Widgets',
-          mrrCents: 4900,
-          riskState: RiskState.twoCycleMissed,
-          daysLate: 47,
-          expectedChargeDate: now.subtract(const Duration(days: 47)),
-          planName: 'Pro',
-          recoverableCents: 1225,
-        ),
-        RevenueAtRiskStore(
-          domain: 'blue-ocean-store.myshopify.com',
-          shopName: 'Blue Ocean',
-          mrrCents: 3900,
-          riskState: RiskState.oneCycleMissed,
-          daysLate: 22,
-          expectedChargeDate: now.subtract(const Duration(days: 22)),
-          planName: 'Pro',
-          recoverableCents: 2340,
-        ),
-        RevenueAtRiskStore(
-          domain: 'quick-commerce.myshopify.com',
-          shopName: 'Quick Commerce',
-          mrrCents: 2900,
-          riskState: RiskState.oneCycleMissed,
-          daysLate: 18,
-          expectedChargeDate: now.subtract(const Duration(days: 18)),
-          planName: 'Starter',
-          recoverableCents: 1740,
-        ),
-      ],
-    );
-  }
 }

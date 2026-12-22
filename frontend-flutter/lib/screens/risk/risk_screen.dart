@@ -54,7 +54,7 @@ class _RiskScreenState extends State<RiskScreen>
       );
     }
 
-    if (provider.isLoading && !provider.demoMode) {
+    if (provider.isLoading) {
       return LgPage(
         title: 'Risk Breakdown',
         child: const Center(child: CircularProgressIndicator()),
@@ -181,14 +181,6 @@ class _RiskScreenState extends State<RiskScreen>
                   children: [
                     Text(pb.description, style: theme.textTheme.bodySmall),
                     const SizedBox(height: LgSpacing.s300),
-                    Row(
-                      children: [
-                        Icon(Icons.check_circle, size: 16, color: LgColors.success),
-                        const SizedBox(width: LgSpacing.s100),
-                        Text('${(pb.successRate * 100).toStringAsFixed(0)}% success rate',
-                            style: theme.textTheme.bodyMedium),
-                      ],
-                    ),
                     const SizedBox(height: LgSpacing.s300),
                     ...pb.steps.asMap().entries.map((entry) {
                       return Padding(

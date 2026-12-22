@@ -1,8 +1,5 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_analytics.dart';
-import '../mock_data/mock_apps.dart';
-import '../mock_data/mock_subscriptions.dart';
 import '../models/analytics_model.dart';
 import '../services/earnings_service.dart';
 import '../services/metrics_service.dart';
@@ -11,7 +8,6 @@ class AnalyticsProvider extends ChangeNotifier {
   final MetricsService _metricsService;
   final EarningsService? _earningsService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   String? _error;
   int _selectedTab = 0;
@@ -38,16 +34,11 @@ class AnalyticsProvider extends ChangeNotifier {
   ForecastResult? get forecastResult => _forecastResult;
   String? get forecastError => _forecastError;
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   String? get error => _error;
   int get selectedTab => _selectedTab;
   String? get selectedAppId => _selectedAppId;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   void setTab(int tab) {
     _selectedTab = tab;
@@ -57,13 +48,12 @@ class AnalyticsProvider extends ChangeNotifier {
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadAnalytics(appId);
     }
   }
 
   Future<void> loadAnalytics(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -150,7 +140,7 @@ class AnalyticsProvider extends ChangeNotifier {
   void setForecastModel(String model) {
     _forecastModel = model;
     notifyListeners();
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       _loadForecast(_selectedAppId!);
     }
   }
@@ -163,7 +153,7 @@ class AnalyticsProvider extends ChangeNotifier {
     _snapshotDate = date;
     _snapshotMetrics = null;
     notifyListeners();
-    if (date != null && _selectedAppId != null && !_demoMode) {
+    if (date != null && _selectedAppId != null) {
       final metrics = await _metricsService.fetchSnapshotForDate(
           _selectedAppId!, date,
           cancelToken: _cancelToken);
@@ -174,45 +164,37 @@ class AnalyticsProvider extends ChangeNotifier {
 
   // Revenue tab
   RevenueConcentration? get revenueConcentration {
-    if (_demoMode) return null;
-    return _revenueConcentration;
+        return _revenueConcentration;
   }
 
   List<MrrSnapshot> get mrrSnapshots {
-    if (!_demoMode) {
-      // Prefer dedicated trend API (weekly granularity, cleaner chart)
-      if (_liveMrrTrend != null && _liveMrrTrend!.isNotEmpty) {
-        return _liveMrrTrend!;
-      }
-      return _liveMetrics?.mrrTrend ?? [];
+    // Prefer dedicated trend API (weekly granularity, cleaner chart)
+    if (_liveMrrTrend != null && _liveMrrTrend!.isNotEmpty) {
+      return _liveMrrTrend!;
     }
-    return mockMrrSnapshots;
+    return _liveMetrics?.mrrTrend ?? [];
+  
   }
 
   List<MrrMovement> get mrrMovements {
-    if (!_demoMode) return _liveMrrMovements ?? [];
-    return mockMrrMovements;
+    return _liveMrrMovements ?? [];
   }
 
   RevenueMix get revenueMix {
-    if (!_demoMode) {
-      return _liveMetrics?.revenueMix ??
-          const RevenueMix(
-              recurringCents: 0, usageCents: 0, oneTimeCents: 0);
-    }
-    return mockRevenueMix;
+    return _liveMetrics?.revenueMix ??
+        const RevenueMix(
+            recurringCents: 0, usageCents: 0, oneTimeCents: 0);
+  
   }
 
   // Forecasting tab
   List<ForecastPoint> get forecast {
-    if (!_demoMode) return _liveForecast ?? [];
-    return mockForecast;
+    return _liveForecast ?? [];
   }
 
   // Profit tab
   List<ExpenseBreakdown> get expenses {
-    if (!_demoMode) return _liveExpenses ?? [];
-    return mockExpenses;
+    return _liveExpenses ?? [];
   }
 
   double get avgProfitMargin {
@@ -224,25 +206,12 @@ class AnalyticsProvider extends ChangeNotifier {
 
   // Cohorts tab
   List<CohortData> get cohorts {
-    if (!_demoMode) return _liveCohorts ?? [];
-    return mockCohorts;
+    return _liveCohorts ?? [];
   }
 
   // Multi-app tab
   List<AppComparison> get apps {
-    if (!_demoMode) return _liveApps ?? [];
+    return _liveApps ?? [];
     // Convert mock ShopifyApps to AppComparison for demo mode
-    return mockApps.map((app) {
-      final mrr = mockSubscriptions
-          .where((s) => s.appId == app.id)
-          .fold<int>(0, (sum, s) => sum + s.priceCents);
-      final subs = mockSubscriptions.where((s) => s.appId == app.id).length;
-      return AppComparison(
-        id: app.id,
-        name: app.name,
-        mrrCents: mrr,
-        subscriptionCount: subs,
-      );
-    }).toList();
   }
 }

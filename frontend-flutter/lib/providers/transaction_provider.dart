@@ -1,13 +1,11 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_transactions.dart';
 import '../models/transaction_model.dart';
 import '../services/transaction_service.dart';
 
 class TransactionProvider extends ChangeNotifier {
   final TransactionService _transactionService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String? _error;
@@ -27,7 +25,6 @@ class TransactionProvider extends ChangeNotifier {
 
   TransactionProvider(this._transactionService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
   String? get error => _error;
@@ -38,13 +35,8 @@ class TransactionProvider extends ChangeNotifier {
   int get totalCount => _totalCount;
   int get currentPage => _currentPage;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   Future<void> loadTransactions(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -85,7 +77,7 @@ class TransactionProvider extends ChangeNotifier {
   }
 
   Future<void> loadMore() async {
-    if (_demoMode || _isLoadingMore || !hasMore || _selectedAppId == null) {
+    if (_isLoadingMore || !hasMore || _selectedAppId == null) {
       return;
     }
     _isLoadingMore = true;
@@ -111,16 +103,10 @@ class TransactionProvider extends ChangeNotifier {
 
   List<Transaction> get transactions {
     var list =
-        _demoMode ? mockTransactions.toList() : _liveTransactions.toList();
+        _liveTransactions.toList();
 
     // Live data is already type-filtered server-side; only filter client-side in demo mode.
-    if (_typeFilter != null && _demoMode) {
-      list = list.where((t) => t.chargeType == _typeFilter).toList();
-    }
     // Only filter by app in demo mode — live data is already fetched per-app
-    if (_selectedAppId != null && _demoMode) {
-      list = list.where((t) => t.appId == _selectedAppId).toList();
-    }
     if (_storeFilter != null) {
       list = list
           .where((t) => t.shopDomain.contains(_storeFilter!))
@@ -137,7 +123,7 @@ class TransactionProvider extends ChangeNotifier {
   // active (store isn't sent to the server, so the aggregate would ignore it and
   // disagree with the narrowed list).
   bool get _useServerTotals =>
-      !_demoMode && _summary != null && _storeFilter == null;
+      _summary != null && _storeFilter == null;
   int get totalGrossCents => _useServerTotals
       ? _summary!.grossCents
       : transactions.fold<int>(0, (sum, t) => sum + t.grossAmountCents);
@@ -150,7 +136,7 @@ class TransactionProvider extends ChangeNotifier {
 
   void setTypeFilter(ChargeType? type) {
     _typeFilter = type;
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadTransactions(_selectedAppId!);
     }
     notifyListeners();
@@ -159,7 +145,7 @@ class TransactionProvider extends ChangeNotifier {
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadTransactions(appId);
     }
   }
@@ -172,7 +158,7 @@ class TransactionProvider extends ChangeNotifier {
   void clearFilters() {
     _typeFilter = null;
     _storeFilter = null;
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadTransactions(_selectedAppId!);
     }
     notifyListeners();

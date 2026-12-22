@@ -1,13 +1,12 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_earnings.dart';
+import '../core/revenue_share_tiers.dart';
 import '../models/earning_model.dart';
 import '../services/earnings_service.dart';
 
 class EarningsProvider extends ChangeNotifier {
   final EarningsService _earningsService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   String? _error;
   String? _selectedAppId;
@@ -21,25 +20,20 @@ class EarningsProvider extends ChangeNotifier {
 
   EarningsProvider(this._earningsService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   String? get error => _error;
   String? get selectedAppId => _selectedAppId;
-  FeeSummary? get feeSummary => _demoMode ? null : _liveFeeSummary;
+  FeeSummary? get feeSummary => _liveFeeSummary;
   EarningsStatus? get earningsStatus =>
-      _demoMode ? null : _liveEarningsStatus;
+      _liveEarningsStatus;
   FeeBreakdownResponse? get feeBreakdownResponse =>
-      _demoMode ? null : _liveFeeBreakdown;
+      _liveFeeBreakdown;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadEarnings(appId);
       loadTiers();
       loadFeeSummary(appId);
@@ -48,7 +42,6 @@ class EarningsProvider extends ChangeNotifier {
   }
 
   Future<void> loadEarnings(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -68,33 +61,29 @@ class EarningsProvider extends ChangeNotifier {
   }
 
   Future<void> loadTiers() async {
-    if (_demoMode) return;
     _liveTiers = await _earningsService.fetchTiers();
     notifyListeners();
   }
 
   Future<void> loadFeeSummary(String appId) async {
-    if (_demoMode) return;
     _liveFeeSummary = await _earningsService.fetchFeeSummary(appId);
     notifyListeners();
   }
 
   Future<void> loadEarningsStatus(String appId) async {
-    if (_demoMode) return;
     _liveEarningsStatus =
         await _earningsService.fetchEarningsStatus(appId);
     notifyListeners();
   }
 
   Future<void> loadFeeBreakdown(String appId, int amountCents) async {
-    if (_demoMode) return;
     _liveFeeBreakdown =
         await _earningsService.fetchFeeBreakdown(appId, amountCents);
     notifyListeners();
   }
 
   List<EarningPeriod> get _allPeriods =>
-      _demoMode ? mockEarningPeriods : _liveEarnings;
+      _liveEarnings;
 
   List<EarningPeriod> get periods =>
       List.of(_allPeriods)
@@ -105,7 +94,7 @@ class EarningsProvider extends ChangeNotifier {
     // states (pending + available + paid out), sourced from the earnings-status
     // summary. The per-period list only carries net-per-date, so summing it by
     // status under-reports (paid-out is not yet populated → would read $0).
-    if (!_demoMode && _liveEarningsStatus != null) {
+    if (_liveEarningsStatus != null) {
       final s = _liveEarningsStatus!;
       final cents = s.pendingCents + s.availableCents + s.paidOutCents;
       return '\$${(cents / 100).toStringAsFixed(2)}';
@@ -117,7 +106,7 @@ class EarningsProvider extends ChangeNotifier {
   }
 
   String get pendingAmount {
-    if (!_demoMode && _liveEarningsStatus != null) {
+    if (_liveEarningsStatus != null) {
       return _liveEarningsStatus!.pendingFormatted;
     }
     final cents = _allPeriods
@@ -127,7 +116,7 @@ class EarningsProvider extends ChangeNotifier {
   }
 
   String get availableAmount {
-    if (!_demoMode && _liveEarningsStatus != null) {
+    if (_liveEarningsStatus != null) {
       return _liveEarningsStatus!.availableFormatted;
     }
     final cents = _allPeriods
@@ -153,10 +142,10 @@ class EarningsProvider extends ChangeNotifier {
   }
 
   List<RevenueShareTier> get tiers {
-    if (!_demoMode && _liveTiers != null && _liveTiers!.isNotEmpty) {
+    if (_liveTiers != null && _liveTiers!.isNotEmpty) {
       return _liveTiers!;
     }
-    return mockRevenueShareTiers;
+    return shopifyRevenueShareTiers;
   }
 
   RevenueShareTier get currentTier =>

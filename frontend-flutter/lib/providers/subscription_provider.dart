@@ -2,9 +2,6 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_payment_history.dart';
-import '../mock_data/mock_risk_timeline.dart';
-import '../mock_data/mock_subscriptions.dart';
 import '../models/payment_history_model.dart';
 import '../models/risk_timeline_model.dart';
 import '../models/subscription_model.dart';
@@ -15,7 +12,6 @@ import '../widgets/lg_status_badge.dart';
 class SubscriptionProvider extends ChangeNotifier {
   final SubscriptionService _subscriptionService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String? _error;
@@ -39,7 +35,6 @@ class SubscriptionProvider extends ChangeNotifier {
 
   SubscriptionProvider(this._subscriptionService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
   String? get error => _error;
@@ -51,13 +46,8 @@ class SubscriptionProvider extends ChangeNotifier {
   bool get hasMore => _currentPage < _totalPages;
   int get totalCount => _totalCount;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   Future<void> loadSubscriptions(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     final token = _cancelToken = CancelToken();
     _isLoading = true;
@@ -108,7 +98,7 @@ class SubscriptionProvider extends ChangeNotifier {
   }
 
   Future<void> loadMore() async {
-    if (_demoMode || _isLoadingMore || !hasMore || _selectedAppId == null) {
+    if (_isLoadingMore || !hasMore || _selectedAppId == null) {
       return;
     }
     _isLoadingMore = true;
@@ -139,39 +129,17 @@ class SubscriptionProvider extends ChangeNotifier {
   }
 
   List<Subscription> get _allSubscriptions =>
-      _demoMode ? mockSubscriptions : _liveSubscriptions;
+      _liveSubscriptions;
 
   List<Subscription> get subscriptions {
     var list = _allSubscriptions.toList();
 
     // Only filter by app in demo mode — live data is already fetched per-app
-    if (_selectedAppId != null && _demoMode) {
-      list = list.where((s) => s.appId == _selectedAppId).toList();
-    }
 
     // Client-side search only in demo mode — live mode uses server-side search
-    if (_searchQuery.isNotEmpty && _demoMode) {
-      final q = _searchQuery.toLowerCase();
-      list = list
-          .where((s) =>
-              s.shopDomain.toLowerCase().contains(q) ||
-              s.planName.toLowerCase().contains(q))
-          .toList();
-    }
 
     // Live mode filters server-side (see loadSubscriptions); only demo mode filters
     // the local mock list here.
-    if (_demoMode) {
-      if (_statusFilter != null) {
-        list = list.where((s) => s.status == _statusFilter).toList();
-      }
-      if (_riskFilter != null) {
-        list = list.where((s) => s.riskState == _riskFilter).toList();
-      }
-      if (_planFilter != null) {
-        list = list.where((s) => s.planName == _planFilter).toList();
-      }
-    }
 
     return list;
   }
@@ -196,56 +164,45 @@ class SubscriptionProvider extends ChangeNotifier {
     }
   }
 
-  List<PaymentHistoryEntry> getPaymentHistory(String subscriptionId) {
-    return generatePaymentHistory(subscriptionId);
-  }
+  /// Empty until the endpoint is routed.
+  ///
+  /// This returned `generatePaymentHistory(subscriptionId)` — a fabricated
+  /// ledger for a REAL store, rendered unconditionally on the detail screen
+  /// with no demo gate, so every developer saw invented charges for a customer
+  /// they could name. A payment history is exactly the kind of thing someone
+  /// acts on.
+  ///
+  /// The backend already has it: SubscriptionDetailService.GetPaymentHistory
+  /// and SubscriptionHandler.GetPaymentHistory both exist and are tested. They
+  /// are simply not registered in the router (F144). Showing nothing is the
+  /// honest state until they are.
+  List<PaymentHistoryEntry> getPaymentHistory(String subscriptionId) => const [];
 
-  List<RiskTimelineEntry> getRiskTimeline(String subscriptionId) {
-    return generateRiskTimeline(subscriptionId);
-  }
+  /// Empty until the endpoint is routed — see [getPaymentHistory]. The backend
+  /// has SubscriptionDetailService.GetRiskTimeline and the handler for it; only
+  /// the route is missing (F144).
+  List<RiskTimelineEntry> getRiskTimeline(String subscriptionId) => const [];
 
-  List<Subscription> get _appFilteredSubs {
-    if (_selectedAppId == null || !_demoMode) return _allSubscriptions;
-    return _allSubscriptions.where((s) => s.appId == _selectedAppId).toList();
-  }
 
   // KPI counts: live mode uses the server-side summary (all subscriptions); demo mode
   // computes from the local mock list. This keeps the cards accurate regardless of how
   // many pages are loaded. (Live "active" = SAFE risk_state, matching the server's
   // SAFE/at-risk/churned partition of the total.)
-  int get activeCount => _demoMode
-      ? _appFilteredSubs
-          .where((s) => s.status == SubscriptionStatus.active)
-          .length
-      : (_summary?.activeCount ?? 0);
+  int get activeCount => (_summary?.activeCount ?? 0);
 
-  int get atRiskCount => _demoMode
-      ? _appFilteredSubs
-          .where((s) =>
-              s.riskState == RiskState.oneCycleMissed ||
-              s.riskState == RiskState.twoCycleMissed)
-          .length
-      : (_summary?.atRiskCount ?? 0);
+  int get atRiskCount => (_summary?.atRiskCount ?? 0);
 
-  int get churnedCount => _demoMode
-      ? _appFilteredSubs.where((s) => s.riskState == RiskState.churned).length
-      : (_summary?.churnedCount ?? 0);
+  int get churnedCount => (_summary?.churnedCount ?? 0);
 
   String get avgPrice {
-    if (!_demoMode) {
-      return '\$${((_summary?.avgPriceCents ?? 0) / 100).toStringAsFixed(2)}';
-    }
-    final subs = _appFilteredSubs;
-    if (subs.isEmpty) return '\$0.00';
-    final avg =
-        subs.fold<int>(0, (sum, s) => sum + s.priceCents) / subs.length;
-    return '\$${(avg / 100).toStringAsFixed(2)}';
+    return '\$${((_summary?.avgPriceCents ?? 0) / 100).toStringAsFixed(2)}';
+  
   }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadSubscriptions(appId);
     }
   }
@@ -253,7 +210,7 @@ class SubscriptionProvider extends ChangeNotifier {
   void setSearch(String query) {
     _searchQuery = query;
     notifyListeners();
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       _searchDebounce?.cancel();
       _searchDebounce = Timer(const Duration(milliseconds: 300), () {
         loadSubscriptions(_selectedAppId!);
@@ -291,7 +248,7 @@ class SubscriptionProvider extends ChangeNotifier {
   // Live mode re-queries the server with the active filters (server-side filtering over
   // ALL subscriptions, not just the loaded page). Demo mode filters the local list.
   void _reloadForFilterChange() {
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadSubscriptions(_selectedAppId!);
     }
   }

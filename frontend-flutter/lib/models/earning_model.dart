@@ -124,6 +124,12 @@ class FeeBreakdownResponse {
 class TierFeeBreakdown {
   final String tierName;
   final double ratePct;
+
+  /// Whether this is the account's tier. The SERVER decides — it arrives as
+  /// `is_current_tier`, or is derived from the tier name the server reports.
+  /// Defaults false so the static Shopify schedule cannot claim a tier the
+  /// account may not be on (F143).
+  final bool isCurrentTier;
   final int shopifyFeeCents;
   final int processingFeeCents;
   final int netCents;
@@ -131,6 +137,7 @@ class TierFeeBreakdown {
   const TierFeeBreakdown({
     required this.tierName,
     required this.ratePct,
+    this.isCurrentTier = false,
     required this.shopifyFeeCents,
     required this.processingFeeCents,
     required this.netCents,
@@ -250,6 +257,11 @@ class RevenueShareTier {
   final String description;
   final int? thresholdCents;
   final double ratePct;
+
+  /// Whether this is the account's tier. The SERVER decides — it arrives as
+  /// `is_current_tier`, or is derived from the tier name the server reports.
+  /// Defaults false so the static Shopify schedule cannot claim a tier the
+  /// account may not be on (F143).
   final bool isCurrentTier;
 
   const RevenueShareTier({
@@ -257,7 +269,7 @@ class RevenueShareTier {
     required this.description,
     this.thresholdCents,
     required this.ratePct,
-    required this.isCurrentTier,
+    this.isCurrentTier = false,
   });
 
   factory RevenueShareTier.fromJson(Map<String, dynamic> json,

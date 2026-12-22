@@ -7,7 +7,6 @@ class RetentionProvider extends ChangeNotifier {
   final RetentionService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class RetentionProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -101,41 +89,4 @@ class RetentionProvider extends ChangeNotifier {
     return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
   }
 
-  RetentionReport _mockReport() {
-    final now = DateTime.now();
-    return RetentionReport(
-      currency: 'USD',
-      renewalRate: 0.92,
-      retainedMrrCents: 1136000,
-      reactivations: 3,
-      trend: List.generate(
-        8,
-        (i) => RetentionTrendPoint(
-          date: now.subtract(Duration(days: (7 - i) * 4)),
-          // Gentle upward-ish drift with a little noise.
-          renewalRate: 0.88 + i * 0.005 + (i.isEven ? 0.002 : -0.002),
-        ),
-      ),
-      plans: [
-        RetentionPlan(
-          planName: 'Pro',
-          activeSubs: 84,
-          renewalRate: 0.94,
-          retainedMrrCents: 686000,
-        ),
-        RetentionPlan(
-          planName: 'Growth',
-          activeSubs: 52,
-          renewalRate: 0.91,
-          retainedMrrCents: 338000,
-        ),
-        RetentionPlan(
-          planName: 'Starter',
-          activeSubs: 37,
-          renewalRate: 0.89,
-          retainedMrrCents: 112000,
-        ),
-      ],
-    );
-  }
 }

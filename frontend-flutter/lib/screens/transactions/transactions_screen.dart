@@ -68,9 +68,7 @@ class _TransactionsScreenState extends State<TransactionsScreen>
     final txns = provider.transactions;
     final dateFmt = DateFormat('MMM d, y');
     final theme = Theme.of(context);
-    final totalLabel = provider.demoMode
-        ? '${txns.length} transactions'
-        : '${provider.totalCount} transactions';
+    final totalLabel = '${provider.totalCount} transactions';
 
     return LgPage(
       title: 'Transactions',
@@ -175,7 +173,7 @@ class _TransactionsScreenState extends State<TransactionsScreen>
           ),
 
           // Load More
-          if (provider.hasMore && !provider.demoMode)
+          if (provider.hasMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s400),
               child: Center(

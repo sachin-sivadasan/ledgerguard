@@ -7,7 +7,6 @@ class PayoutScheduleProvider extends ChangeNotifier {
   final PayoutScheduleService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -30,29 +29,18 @@ class PayoutScheduleProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
   PayoutScheduleReport? get report => _report;
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -120,41 +108,4 @@ class PayoutScheduleProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  PayoutScheduleReport _mockReport() {
-    return PayoutScheduleReport(
-      currency: 'USD',
-      // Reconciles with the rows below (the report's invariant): available row
-      // (298000) + pending rows (124000 + 98000 + 61000 = 283000).
-      upcomingPayoutCents: 298000,
-      pendingCents: 283000,
-      nextPayoutDate: '2026-07-30',
-      rowsTotal: 4,
-      rows: [
-        PayoutScheduleRow(
-          availableDate: '2026-07-30',
-          amountCents: 298000,
-          chargeCount: 42,
-          status: 'Available',
-        ),
-        PayoutScheduleRow(
-          availableDate: '2026-08-06',
-          amountCents: 124000,
-          chargeCount: 28,
-          status: 'Pending',
-        ),
-        PayoutScheduleRow(
-          availableDate: '2026-08-13',
-          amountCents: 98000,
-          chargeCount: 19,
-          status: 'Pending',
-        ),
-        PayoutScheduleRow(
-          availableDate: '2026-08-20',
-          amountCents: 61000,
-          chargeCount: 11,
-          status: 'Pending',
-        ),
-      ],
-    );
-  }
 }

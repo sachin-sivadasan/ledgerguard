@@ -15,13 +15,11 @@ class RecoveryPlaybook {
   final String name;
   final String description;
   final List<RecoveryAction> steps;
-  final double successRate;
 
   const RecoveryPlaybook({
     required this.id,
     required this.name,
     required this.description,
     required this.steps,
-    required this.successRate,
   });
 }

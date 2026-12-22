@@ -986,3 +986,21 @@ The frontend was calling `/api/v1/user/preferences/dashboard` but this endpoint 
 - My first banner test asserted the trigger condition in isolation and stayed green when I swapped `selectedAppIsDemo` for `demoMode` in the page. Replaced with one that pumps the real `LgPage`.
 
 **Reusable pattern:** **a test that asserts a condition is not a test of the code that uses it.** I wrote the pure-logic version first because it was easy and fast, mutation-tested the production line, and watched it pass — the same caller-tested/callee-tested/join-untested gap that external review had already caught four times in this project. The cheap test is worth keeping, but only the one that pumps the real widget can catch the wiring. Second pattern: **sequencing a deletion after a behaviour change makes the deletion reviewable** — doing B2 first leaves B3 as dead code with no behaviour in it, which is a diff anyone can check.
+
+---
+
+## Stage B3 — delete the client demo machinery (2026-12-22)
+
+**Original:**
+> (continuation of the Stage B sequence)
+
+**Improved:**
+> Delete the demo-mode machinery now that B2 made it unreachable: the coordinator, the 32 setDemoMode methods, every _demoMode branch and the mock_data directory. Transform only the code shapes you have enumerated and make the script refuse anything else, so nothing is silently mangled; then let the analyzer drive the rest. Expect the deletion to expose code that was only reachable through those branches, and treat anything ungated that it exposes as a live defect rather than as cleanup.
+
+**Result:**
+- 3,560 lines deleted, 302 added, analyzer clean.
+- The refusal worked: the script converted 21 of 32 providers and printed the 11 it would not touch, each read by hand. A second tier of shapes appeared afterwards and the analyzer named every one — 41 issues to zero.
+- **Four more live fabrications fell out**, none gated: a "42% success rate" on the Risk screen (the same 42% the chat quoted, from one invented source), a green CURRENT badge pinning every developer to Shopify's 0% tier, and an invented payment history and risk timeline for real stores.
+- Behind three of them, one pattern: four complete backend slices exist and are called by nothing, and the client papered over each gap with fabricated data — so the omission was invisible from both ends. Backend tests passed; the screen looked populated.
+
+**Reusable pattern:** **write the mechanical pass to refuse what it does not recognise, and let the compiler find the rest.** A regex over 32 files with twelve shapes would have silently mangled the compound conditions and ternaries; enumerating the shapes, transforming only those, and printing the refusals turned an unsafe bulk edit into a safe one plus a short hand-review list. Second pattern, the more valuable one: **deleting a fallback is a detection technique.** Every one of the four new findings had been hiding behind a branch nobody took — removing the branch made the analyzer point straight at code that was lying to users, which no amount of reading the demo-mode code would have surfaced.

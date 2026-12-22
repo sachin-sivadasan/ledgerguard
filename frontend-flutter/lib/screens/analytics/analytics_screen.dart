@@ -117,55 +117,52 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               ),
               const SizedBox(height: LgSpacing.s300),
             ],
-            // Historical snapshot date picker (live mode only)
-            if (!provider.demoMode) ...[
-              Row(
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.calendar_today, size: 16),
-                    label: Text(provider.snapshotDate != null
-                        ? DateFormat('MMM d, yyyy')
-                            .format(provider.snapshotDate!)
-                        : 'Compare to date'),
-                    onPressed: () async {
-                      final picked = await showDatePicker(
-                        context: context,
-                        initialDate: provider.snapshotDate ??
-                            DateTime.now()
-                                .subtract(const Duration(days: 30)),
-                        firstDate: DateTime.now()
-                            .subtract(const Duration(days: 365)),
-                        lastDate: DateTime.now(),
-                      );
-                      provider.setSnapshotDate(picked);
-                    },
-                  ),
-                  if (provider.snapshotDate != null) ...[
-                    const SizedBox(width: LgSpacing.s200),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      onPressed: () =>
-                          provider.setSnapshotDate(null),
-                      tooltip: 'Clear comparison',
-                      iconSize: 16,
-                      constraints: const BoxConstraints(),
-                      padding: EdgeInsets.zero,
-                    ),
-                  ],
-                ],
-              ),
-              if (provider.snapshotMetrics != null) ...[
-                const SizedBox(height: LgSpacing.s300),
-                _SnapshotComparisonCard(
-                  current: provider.mrrSnapshots.isNotEmpty
-                      ? provider.mrrSnapshots.last.mrrCents
-                      : 0,
-                  snapshot: provider.snapshotMetrics!.mrrCents,
-                  snapshotDate: provider.snapshotDate!,
+            Row(
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.calendar_today, size: 16),
+                  label: Text(provider.snapshotDate != null
+                      ? DateFormat('MMM d, yyyy')
+                          .format(provider.snapshotDate!)
+                      : 'Compare to date'),
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: provider.snapshotDate ??
+                          DateTime.now()
+                              .subtract(const Duration(days: 30)),
+                      firstDate: DateTime.now()
+                          .subtract(const Duration(days: 365)),
+                      lastDate: DateTime.now(),
+                    );
+                    provider.setSnapshotDate(picked);
+                  },
                 ),
+                if (provider.snapshotDate != null) ...[
+                  const SizedBox(width: LgSpacing.s200),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 16),
+                    onPressed: () =>
+                        provider.setSnapshotDate(null),
+                    tooltip: 'Clear comparison',
+                    iconSize: 16,
+                    constraints: const BoxConstraints(),
+                    padding: EdgeInsets.zero,
+                  ),
+                ],
               ],
+            ),
+            if (provider.snapshotMetrics != null) ...[
               const SizedBox(height: LgSpacing.s300),
+              _SnapshotComparisonCard(
+                current: provider.mrrSnapshots.isNotEmpty
+                    ? provider.mrrSnapshots.last.mrrCents
+                    : 0,
+                snapshot: provider.snapshotMetrics!.mrrCents,
+                snapshotDate: provider.snapshotDate!,
+              ),
             ],
+            const SizedBox(height: LgSpacing.s300),
             const TabBar(
               isScrollable: true,
               tabAlignment: TabAlignment.start,

@@ -68,9 +68,7 @@ class _EventsScreenState extends State<EventsScreen>
     final events = provider.events;
     final dateFmt = DateFormat('MMM d, y – h:mm a');
     final theme = Theme.of(context);
-    final totalLabel = provider.demoMode
-        ? '${events.length} events'
-        : '${provider.totalCount} events';
+    final totalLabel = '${provider.totalCount} events';
 
     return LgPage(
       title: 'Events',
@@ -206,7 +204,7 @@ class _EventsScreenState extends State<EventsScreen>
           }),
 
           // Load More
-          if (provider.hasMore && !provider.demoMode)
+          if (provider.hasMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s400),
               child: Center(

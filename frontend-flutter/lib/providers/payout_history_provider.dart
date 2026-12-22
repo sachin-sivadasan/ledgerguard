@@ -7,7 +7,6 @@ class PayoutHistoryProvider extends ChangeNotifier {
   final PayoutHistoryService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -30,29 +29,18 @@ class PayoutHistoryProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
   PayoutHistoryReport? get report => _report;
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -122,40 +110,4 @@ class PayoutHistoryProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  PayoutHistoryReport _mockReport() {
-    // Rows sum to totalPaid; avg = total ÷ payoutCount (the report's invariant).
-    return PayoutHistoryReport(
-      currency: 'USD',
-      totalPaidCents: 1050000, // 312000 + 278000 + 241000 + 219000
-      payoutCount: 4,
-      avgPayoutCents: 262500,
-      rowsTotal: 4,
-      rows: [
-        PayoutHistoryRow(
-          period: '2026-06',
-          amountCents: 312000,
-          chargeCount: 58,
-          availableDate: '2026-07-05',
-        ),
-        PayoutHistoryRow(
-          period: '2026-05',
-          amountCents: 278000,
-          chargeCount: 51,
-          availableDate: '2026-06-05',
-        ),
-        PayoutHistoryRow(
-          period: '2026-04',
-          amountCents: 241000,
-          chargeCount: 47,
-          availableDate: '2026-05-05',
-        ),
-        PayoutHistoryRow(
-          period: '2026-03',
-          amountCents: 219000,
-          chargeCount: 44,
-          availableDate: '2026-04-05',
-        ),
-      ],
-    );
-  }
 }

@@ -8,7 +8,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue"
+	"go.uber.org/zap"
 )
 
 // childPollInterval is how often a parent re-checks its children.
@@ -19,6 +21,22 @@ import (
 // Wave 2 and Wave 3 propagation deleted (it only ever saw Wave 1's two children).
 const childPollInterval = 5 * time.Second
 
+// childWaitTimeout bounds how long a parent waits for one wave of children.
+//
+// waitForChildren had no wall-clock bound at all: its only exits were
+// all-children-terminal, the cancellation flag, and the worker-pool context,
+// which is cancelled at process shutdown. The heartbeat loop keeps renewing a
+// blocked parent's lock and recoverStuckJobs gates on a MISSING heartbeat, so a
+// blocked-but-alive parent was never reclaimed — and since ADR-059 the nightly
+// is one full_sync per app on a queue served by a single worker by default, so
+// one wedged app stopped every app's nightly until the process restarted (F140).
+//
+// Two hours is deliberately generous: status_sync alone makes one Partner API
+// call per subscription against a 4 req/s per-org limit, so a large app can
+// legitimately take tens of minutes. This is a stuck-detector, not a
+// performance budget.
+const childWaitTimeout = 2 * time.Hour
+
 // FullSyncProcessor orchestrates a full sync by creating and monitoring child jobs
 type FullSyncProcessor struct {
 	syncJobRepo repository.SyncJobRepository
@@ -27,6 +45,8 @@ type FullSyncProcessor struct {
 	progress    *queue.ProgressTracker
 	// childPoll overrides childPollInterval; tests only.
 	childPoll time.Duration
+	// childWait overrides childWaitTimeout; tests only.
+	childWait time.Duration
 }
 
 func NewFullSyncProcessor(
@@ -48,6 +68,16 @@ func (p *FullSyncProcessor) Type() string { return entity.SyncJobTypeFullSync }
 // SetPollInterval overrides the child poll cadence. Tests only — production uses
 // childPollInterval.
 func (p *FullSyncProcessor) SetPollInterval(d time.Duration) { p.childPoll = d }
+
+// SetChildTimeout overrides how long a wave may take. Tests only.
+func (p *FullSyncProcessor) SetChildTimeout(d time.Duration) { p.childWait = d }
+
+func (p *FullSyncProcessor) childTimeout() time.Duration {
+	if p.childWait > 0 {
+		return p.childWait
+	}
+	return childWaitTimeout
+}
 
 func (p *FullSyncProcessor) pollInterval() time.Duration {
 	if p.childPoll > 0 {
@@ -257,6 +287,10 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 
 // waitForChildren polls until all specified children are in a terminal state
 func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.SyncJobPayload, childIDs []string, progressMsg string) error {
+	lg := logging.FromContext(ctx)
+	deadline := time.Now().Add(p.childTimeout())
+	var lastErr error
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -264,13 +298,36 @@ func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.
 		case <-time.After(p.pollInterval()):
 		}
 
-		if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+		// Give up rather than hold the worker forever. Names the outstanding
+		// children, because at 03:00 there is nobody watching the progress stream
+		// and this error is the only artefact.
+		if time.Now().After(deadline) {
+			outstanding := p.outstandingChildren(ctx, payload, childIDs)
+			lg.Error("full sync timed out waiting for children",
+				zap.String("app_id", payload.AppID.String()),
+				zap.Duration("waited", p.childTimeout()),
+				zap.Strings("outstanding", outstanding),
+				zap.NamedError("last_lookup_error", lastErr))
+			return fmt.Errorf("timed out after %s waiting for children %v", p.childTimeout(), outstanding)
+		}
+
+		if cancelled, err := p.lockManager.IsCancelled(ctx, payload.JobID); err != nil {
+			// Do not read a Redis failure as "not cancelled" in silence; a cancelled
+			// parent would otherwise keep waiting.
+			lg.Warn("could not read the cancellation flag; continuing to wait",
+				zap.String("job_id", payload.JobID.String()), zap.Error(err))
+		} else if cancelled {
 			return fmt.Errorf("job cancelled")
 		}
 
 		allDone := true
 		children, err := p.syncJobRepo.FindByParentJobID(ctx, payload.JobID)
 		if err != nil {
+			// Was a bare `continue`: a sustained database fault polled forever and
+			// emitted nothing at all.
+			lastErr = err
+			lg.Warn("failed to read child jobs while waiting; will retry",
+				zap.String("job_id", payload.JobID.String()), zap.Error(err))
 			continue
 		}
 
@@ -293,4 +350,25 @@ func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.
 
 		p.progress.Update(ctx, payload.JobID, queue.Progress{Message: progressMsg})
 	}
+}
+
+// outstandingChildren lists the children still not terminal, for the timeout
+// message. Best-effort: if the lookup fails here there is nothing useful to say,
+// so it reports what it knows rather than failing the failure path.
+func (p *FullSyncProcessor) outstandingChildren(ctx context.Context, payload *queue.SyncJobPayload, childIDs []string) []string {
+	children, err := p.syncJobRepo.FindByParentJobID(ctx, payload.JobID)
+	if err != nil {
+		return []string{"unknown: " + err.Error()}
+	}
+	wanted := make(map[string]bool, len(childIDs))
+	for _, id := range childIDs {
+		wanted[id] = true
+	}
+	var out []string
+	for _, child := range children {
+		if wanted[child.ID.String()] && !child.IsTerminal() {
+			out = append(out, child.JobType+"("+string(child.Status)+")")
+		}
+	}
+	return out
 }

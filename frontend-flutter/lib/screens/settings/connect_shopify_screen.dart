@@ -167,11 +167,13 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
       }
 
       if (!mounted) return;
-      setState(() => _statusMsg = 'Switching to live mode...');
+      setState(() => _statusMsg = 'Loading your data...');
 
-      // Switch all providers from demo to live mode
+      // No demo flipping here any more. Demo mode is a seeded app on the server
+      // (ADR-055), not a client state, so connecting Shopify has nothing to
+      // switch off — the demo app, if any, simply stays in the list alongside
+      // the real ones and is labelled.
       final appsProvider = context.read<AppsProvider>();
-      appsProvider.setDemoMode(false);
       context.read<DashboardProvider>().setDemoMode(false);
       context.read<SubscriptionProvider>().setDemoMode(false);
       context.read<StoreProvider>().setDemoMode(false);
@@ -220,17 +222,21 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
       await client.delete('/api/v1/integrations/shopify/token');
       if (!mounted) return;
 
-      // Switch all providers back to demo mode
-      context.read<AppsProvider>().setDemoMode(true);
-      context.read<DashboardProvider>().setDemoMode(true);
-      context.read<SubscriptionProvider>().setDemoMode(true);
-      context.read<StoreProvider>().setDemoMode(true);
-      context.read<TransactionProvider>().setDemoMode(true);
-      context.read<EventsProvider>().setDemoMode(true);
-      context.read<RiskProvider>().setDemoMode(true);
-      context.read<AnalyticsProvider>().setDemoMode(true);
-      context.read<EarningsProvider>().setDemoMode(true);
-      context.read<InsightsProvider>().setDemoMode(true);
+      // Deliberately NOT switching anything back to demo mode.
+      //
+      // Disconnecting used to flip every provider onto sample data, so a
+      // developer who removed their token immediately saw fabricated revenue
+      // presented as their own, with nothing saying so. Disconnected means no
+      // data; the screens show their empty states.
+      context.read<DashboardProvider>().setDemoMode(false);
+      context.read<SubscriptionProvider>().setDemoMode(false);
+      context.read<StoreProvider>().setDemoMode(false);
+      context.read<TransactionProvider>().setDemoMode(false);
+      context.read<EventsProvider>().setDemoMode(false);
+      context.read<RiskProvider>().setDemoMode(false);
+      context.read<AnalyticsProvider>().setDemoMode(false);
+      context.read<EarningsProvider>().setDemoMode(false);
+      context.read<InsightsProvider>().setDemoMode(false);
 
       setState(() {
         _alreadyConnected = false;

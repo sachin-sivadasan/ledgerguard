@@ -1,11 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../mock_data/mock_apps.dart';
-import '../mock_data/mock_reviews.dart';
 import '../models/app_model.dart';
 import '../models/review_model.dart';
 import '../services/app_service.dart';
+import '../services/demo_service.dart';
 import '../services/user_preferences_service.dart';
 
 class AppsProvider extends ChangeNotifier {
@@ -13,7 +12,6 @@ class AppsProvider extends ChangeNotifier {
   final UserPreferencesService? _prefsService;
   static const _demoPrefKey = 'demo_mode';
 
-  bool _demoMode = false;
   bool _isLoading = false;
   String? _error;
   bool _isServiceUnavailable = false;
@@ -23,36 +21,105 @@ class AppsProvider extends ChangeNotifier {
   String? _selectedAppId;
 
   AppsProvider(this._appService, [this._prefsService]) {
-    _loadDemoPref();
+    _clearLegacyDemoPref();
   }
 
   String? get selectedAppId => _selectedAppId;
 
-  Future<void> _loadDemoPref() async {
+  /// Clears the stale client-side demo flag left by the pre-ADR-055 toggle.
+  ///
+  /// Anyone who had demo mode on before upgrading has `demo_mode: true` sitting
+  /// in SharedPreferences. Nothing reads it any more, but leaving it means a
+  /// future reader finds a key that looks authoritative and is not.
+  Future<void> _clearLegacyDemoPref() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getBool(_demoPrefKey);
-    if (saved != null && saved != _demoMode) {
-      _demoMode = saved;
-      notifyListeners();
+    if (prefs.containsKey(_demoPrefKey)) {
+      await prefs.remove(_demoPrefKey);
     }
   }
 
-  bool get demoMode => _demoMode;
+  /// True when the account has a seeded demo app.
+  ///
+  /// Derived from the server's answer rather than held locally (ADR-055,
+  /// Stage B2). It used to be a SharedPreferences bool that swapped 33
+  /// providers onto hardcoded fixtures — so "am I in demo mode" was a client
+  /// opinion that could disagree with the server, and the sample data existed
+  /// only on this device.
+  bool get demoMode => _liveApps.any((a) => a.isDemo);
+
+  /// The currently selected app, or null before the list loads.
+  ShopifyApp? get selectedApp {
+    if (_selectedAppId == null) return null;
+    for (final a in _liveApps) {
+      if (a.id == _selectedAppId) return a;
+    }
+    return null;
+  }
+
+  /// True when the app being viewed is the seeded sample.
+  ///
+  /// This is what the banner keys on: a developer looking at a screen needs to
+  /// know whether THIS app's numbers are theirs, which is not the same question
+  /// as whether a demo app exists somewhere in their account.
+  bool get selectedAppIsDemo => selectedApp?.isDemo ?? false;
   bool get isLoading => _isLoading;
   String? get error => _error;
   bool get isServiceUnavailable => _isServiceUnavailable;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    SharedPreferences.getInstance().then((p) => p.setBool(_demoPrefKey, value));
+  List<ShopifyApp> get apps => _liveApps;
+
+  bool _isTogglingDemo = false;
+  bool get isTogglingDemo => _isTogglingDemo;
+
+  /// Turns demo mode on or off on the SERVER, then reloads the app list.
+  ///
+  /// Enabling seeds an ordinary app the developer can then select; disabling
+  /// deletes it along with everything derived from it. The reload is what makes
+  /// the result visible — demoMode and selectedAppIsDemo both read the list.
+  ///
+  /// Returns false and sets [error] on failure, so the switch can snap back
+  /// rather than showing a state the server does not have.
+  Future<bool> setDemoModeOnServer(bool enabled, DemoService demoService) async {
+    if (_isTogglingDemo) return false;
+    _isTogglingDemo = true;
+    _error = null;
     notifyListeners();
+
+    try {
+      if (enabled) {
+        await demoService.enable();
+      } else {
+        await demoService.disable();
+        // If the demo app was the one being viewed, stop pointing at a row that
+        // no longer exists.
+        if (selectedApp?.isDemo ?? false) {
+          _selectedAppId = null;
+        }
+      }
+      await _reloadAfterDemoToggle();
+      return true;
+    } catch (e) {
+      _error = enabled
+          ? 'Could not turn demo mode on.'
+          : 'Could not turn demo mode off.';
+      return false;
+    } finally {
+      _isTogglingDemo = false;
+      notifyListeners();
+    }
   }
 
-  List<ShopifyApp> get apps => _demoMode ? mockApps : _liveApps;
+  /// loadApps() returns early while a load is in flight and does nothing if the
+  /// list is already populated in some paths; after a toggle the list is known
+  /// to be stale, so force it.
+  Future<void> _reloadAfterDemoToggle() async {
+    _isLoading = false;
+    await loadApps();
+  }
 
   Future<void> loadApps() async {
-    debugPrint('[AppsProvider] loadApps called – demoMode=$_demoMode isLoading=$_isLoading');
-    if (_demoMode || _isLoading) return;
+    debugPrint('[AppsProvider] loadApps called – isLoading=$_isLoading');
+    if (_isLoading) return;
     _isLoading = true;
     _error = null;
     _isServiceUnavailable = false;
@@ -97,7 +164,6 @@ class AppsProvider extends ChangeNotifier {
   }
 
   Future<void> loadReviews(String appId) async {
-    if (_demoMode) return;
     try {
       _liveReviews = await _appService.fetchReviews(appId);
       notifyListeners();
@@ -108,16 +174,12 @@ class AppsProvider extends ChangeNotifier {
   }
 
   List<AppReview> getReviewsForApp(String appId) {
-    if (_demoMode) {
-      return mockReviews.where((r) => r.appId == appId).toList()
-        ..sort((a, b) => b.date.compareTo(a.date));
-    }
     return _liveReviews.where((r) => r.appId == appId).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
   }
 
   List<AppReview> get allReviews {
-    final reviews = _demoMode ? mockReviews.toList() : _liveReviews.toList();
+    final reviews = _liveReviews.toList();
     return reviews..sort((a, b) => b.date.compareTo(a.date));
   }
 

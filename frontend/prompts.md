@@ -969,3 +969,20 @@ The frontend was calling `/api/v1/user/preferences/dashboard` but this endpoint 
 - Wiring the API keys page surfaced three UI fictions the mock had hidden: a permissions picker the API has no concept of, a REVOKED state it never returns, and a copy button for a secret that is only ever sent once.
 
 **Reusable pattern:** **when work is grouped under a label, check the label before the work.** "Stage B" bundled two live customer-facing defects with a large internal cleanup, purely because all four were in the same file tree. Sorting by *who is affected today* rather than by *where the code lives* reordered the whole thing and put the two small urgent fixes first. Second pattern: **wiring a faked UI to its real backend is a requirements exercise, not plumbing** — the mock had invented three capabilities, and each needed a product decision rather than a translation.
+
+---
+
+## Stage B2 — server-backed toggle and the demo banner (2026-12-22)
+
+**Original:**
+> (continuation of the Stage B design pass)
+
+**Improved:**
+> Make demo mode real on the client: point the settings toggle at the server endpoints, derive "am I in demo mode" from the server's answer rather than a local flag, and label the sample app on every screen. Key the label on the server's field rather than the app's name, and on the app being viewed rather than on whether one exists. Leave the 33-provider deletion for a separate change so this one stays reviewable.
+
+**Result:**
+- The toggle now creates and deletes a real app; `demoMode` is `apps.any((a) => a.isDemo)`, so client and server cannot disagree.
+- Found while wiring it: **disconnecting Shopify flipped every provider INTO demo mode**, so a developer who removed their token started seeing fabricated revenue as their own. Removed — disconnected now means empty states.
+- My first banner test asserted the trigger condition in isolation and stayed green when I swapped `selectedAppIsDemo` for `demoMode` in the page. Replaced with one that pumps the real `LgPage`.
+
+**Reusable pattern:** **a test that asserts a condition is not a test of the code that uses it.** I wrote the pure-logic version first because it was easy and fast, mutation-tested the production line, and watched it pass — the same caller-tested/callee-tested/join-untested gap that external review had already caught four times in this project. The cheap test is worth keeping, but only the one that pumps the real widget can catch the wiring. Second pattern: **sequencing a deletion after a behaviour change makes the deletion reviewable** — doing B2 first leaves B3 as dead code with no behaviour in it, which is a diff anyone can check.

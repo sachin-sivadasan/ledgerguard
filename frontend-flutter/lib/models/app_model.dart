@@ -13,6 +13,15 @@ class ShopifyApp {
   final DateTime? lastSyncAt;
   final String syncStatus;
 
+  /// True for the seeded sample app (ADR-055). Its subscriptions, transactions
+  /// and snapshots are real rows derived by the production ledger rebuild from a
+  /// fixture, so every screen renders it normally — this flag exists so the UI
+  /// can LABEL it, and so a developer never mistakes sample revenue for theirs.
+  ///
+  /// It is the server's answer, not a client guess: the name prefix is cosmetic
+  /// and a developer can rename the app.
+  final bool isDemo;
+
   const ShopifyApp({
     required this.id,
     required this.shopifyId,
@@ -23,6 +32,7 @@ class ShopifyApp {
     this.revenueShareTier = 0.80,
     this.lastSyncAt,
     this.syncStatus = 'synced',
+    this.isDemo = false,
   });
 
   factory ShopifyApp.fromJson(Map<String, dynamic> json) {
@@ -38,6 +48,9 @@ class ShopifyApp {
           ? DateTime.tryParse(json['last_sync_at'].toString())
           : null,
       syncStatus: json['sync_status'] as String? ?? 'synced',
+      // Absent means not a demo app. Defaulting to false is the safe direction:
+      // an unlabelled real app is correct, an unlabelled DEMO app is the bug.
+      isDemo: json['is_demo'] as bool? ?? false,
     );
   }
 

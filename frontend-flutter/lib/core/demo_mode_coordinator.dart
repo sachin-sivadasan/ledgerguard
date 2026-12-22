@@ -138,8 +138,13 @@ class DemoModeCoordinator {
        _webhookProvider = webhookProvider;
 
   /// Set demo mode on all providers at once.
+  ///
+  /// DEAD as of Stage B2: nothing calls this. Demo mode is a seeded app on the
+  /// server (ADR-055), so the settings toggle now calls
+  /// AppsProvider.setDemoModeOnServer and no provider needs a demo branch.
+  /// This class and the 32 `setDemoMode` methods it drives are deleted in
+  /// Stage B3; it survives this change only to keep the diff reviewable.
   void setDemoMode(bool value) {
-    _appsProvider.setDemoMode(value);
     _dashboardProvider.setDemoMode(value);
     _subscriptionProvider.setDemoMode(value);
     _storeProvider.setDemoMode(value);

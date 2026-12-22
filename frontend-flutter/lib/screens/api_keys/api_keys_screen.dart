@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -13,8 +14,29 @@ import '../../widgets/lg_confirmation_dialog.dart';
 import '../../widgets/lg_empty_state.dart';
 import '../../widgets/lg_page.dart';
 
-class ApiKeysScreen extends StatelessWidget {
+/// The API Keys page, talking to the real server.
+///
+/// Three things this page used to render that were not real (F18): a
+/// permissions picker the API has no concept of, a REVOKED badge for a state the
+/// API never returns (revoking deletes the key), and a copy button that minted a
+/// fresh string every time it was pressed. All three are gone — the secret is
+/// shown once, at creation, because that is the only time the server sends it.
+class ApiKeysScreen extends StatefulWidget {
   const ApiKeysScreen({super.key});
+
+  @override
+  State<ApiKeysScreen> createState() => _ApiKeysScreenState();
+}
+
+class _ApiKeysScreenState extends State<ApiKeysScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // The list used to be a const seeded from mock data, so it needed no load.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) context.read<ApiKeyProvider>().load();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -25,8 +47,7 @@ class ApiKeysScreen extends StatelessWidget {
         child: LgEmptyState(
           icon: Icons.key,
           heading: 'No API keys yet',
-          description:
-              'Connect your Shopify app to manage API keys.',
+          description: 'Connect your Shopify app to manage API keys.',
           actionLabel: 'Go to Apps',
           onAction: () => context.go('/apps'),
         ),
@@ -38,9 +59,19 @@ class ApiKeysScreen extends StatelessWidget {
     final dateFmt = DateFormat('MMM d, y');
     final theme = Theme.of(context);
 
+    // Show the one-time secret as soon as it arrives, and only once.
+    final secret = provider.newlyCreatedSecret;
+    if (secret != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showSecretOnce(context, provider, secret);
+      });
+    }
+
     return LgPage(
       title: 'API Keys',
-      subtitle: '${provider.activeKeys.length} active keys',
+      subtitle: provider.isLoading
+          ? 'Loading…'
+          : '${keys.length} active ${keys.length == 1 ? 'key' : 'keys'}',
       primaryAction: LgPageAction(
         label: 'Create API Key',
         onPressed: () => _showCreateDialog(context, provider),
@@ -49,8 +80,33 @@ class ApiKeysScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (provider.error != null) ...[
+            LgCard(
+              child: Row(
+                children: [
+                  Icon(Icons.error_outline, color: LgColors.critical, size: 20),
+                  const SizedBox(width: LgSpacing.s300),
+                  Expanded(
+                    child: Text(provider.error!,
+                        style: TextStyle(color: LgColors.critical)),
+                  ),
+                  TextButton(
+                    onPressed: provider.load,
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: LgSpacing.s300),
+          ],
+          if (!provider.isLoading && provider.error == null && keys.isEmpty)
+            LgEmptyState(
+              icon: Icons.key,
+              heading: 'No API keys',
+              description:
+                  'Create a key to read your revenue data from the LedgerGuard API.',
+            ),
           ...keys.map((key) {
-            final isActive = key.status == ApiKeyStatus.active;
             return Padding(
               padding: const EdgeInsets.only(bottom: LgSpacing.s300),
               child: LgCard(
@@ -60,15 +116,12 @@ class ApiKeysScreen extends StatelessWidget {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(key.name,
-                              style: theme.textTheme.titleSmall),
+                          child:
+                              Text(key.name, style: theme.textTheme.titleSmall),
                         ),
-                        LgBadge(
-                          label: isActive ? 'ACTIVE' : 'REVOKED',
-                          tone: isActive
-                              ? BadgeTone.success
-                              : BadgeTone.critical,
-                        ),
+                        // Every key the API returns is active — revoking removes
+                        // it — so there is no second state to render.
+                        const LgBadge(label: 'ACTIVE', tone: BadgeTone.success),
                       ],
                     ),
                     const SizedBox(height: LgSpacing.s200),
@@ -96,28 +149,14 @@ class ApiKeysScreen extends StatelessWidget {
                           style: TextStyle(
                               fontSize: 12, color: LgColors.textSecondary),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: LgSpacing.s300),
-                    Wrap(
-                      spacing: LgSpacing.s200,
-                      runSpacing: LgSpacing.s200,
-                      children: [
-                        ...key.permissions.map((p) => LgBadge(
-                              label: p.toUpperCase(),
-                              tone: _permissionTone(p),
-                            )),
-                        if (isActive) ...[
-                          const SizedBox(width: LgSpacing.s300),
-                          TextButton.icon(
-                            onPressed: () => _confirmRevoke(
-                                context, provider, key),
-                            icon: const Icon(Icons.block, size: 16),
-                            label: const Text('Revoke'),
-                            style: TextButton.styleFrom(
-                                foregroundColor: LgColors.critical),
-                          ),
-                        ],
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: () => _confirmRevoke(context, provider, key),
+                          icon: const Icon(Icons.block, size: 16),
+                          label: const Text('Revoke'),
+                          style: TextButton.styleFrom(
+                              foregroundColor: LgColors.critical),
+                        ),
                       ],
                     ),
                   ],
@@ -130,6 +169,49 @@ class ApiKeysScreen extends StatelessWidget {
     );
   }
 
+  /// The secret exists only in this response. Say so, rather than letting
+  /// someone assume they can come back for it.
+  void _showSecretOnce(
+      BuildContext context, ApiKeyProvider provider, String secret) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Copy your API key now'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'This is the only time the full key is shown. '
+              'It cannot be retrieved again — if you lose it, revoke this key '
+              'and create another.',
+            ),
+            const SizedBox(height: LgSpacing.s400),
+            SelectableText(
+              secret,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () => Clipboard.setData(ClipboardData(text: secret)),
+            icon: const Icon(Icons.copy, size: 16),
+            label: const Text('Copy'),
+          ),
+          FilledButton(
+            onPressed: () {
+              provider.clearNewlyCreatedSecret();
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _confirmRevoke(
       BuildContext context, ApiKeyProvider provider, ApiKey key) {
     showDialog(
@@ -137,7 +219,7 @@ class ApiKeysScreen extends StatelessWidget {
       builder: (ctx) => LgConfirmationDialog(
         title: 'Revoke API Key',
         message:
-            'Are you sure you want to revoke "${key.name}"? This action cannot be undone.',
+            'Revoke "${key.name}"? Anything using it will stop working immediately, and this cannot be undone.',
         confirmLabel: 'Revoke',
         destructive: true,
         onConfirm: () => provider.revokeKey(key.id),
@@ -147,71 +229,48 @@ class ApiKeysScreen extends StatelessWidget {
 
   void _showCreateDialog(BuildContext context, ApiKeyProvider provider) {
     final nameController = TextEditingController();
-    final permissions = <String>{'read'};
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Create API Key'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Key Name',
-                  hintText: 'e.g. Production Key',
-                ),
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create API Key'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: nameController,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Key Name',
+                hintText: 'e.g. Production Key',
               ),
-              const SizedBox(height: LgSpacing.s400),
-              const Text('Permissions'),
-              const SizedBox(height: LgSpacing.s200),
-              ..._allPermissions.map((p) => CheckboxListTile(
-                    title: Text(p.toUpperCase()),
-                    value: permissions.contains(p),
-                    dense: true,
-                    onChanged: (v) {
-                      setDialogState(() {
-                        if (v == true) {
-                          permissions.add(p);
-                        } else {
-                          permissions.remove(p);
-                        }
-                      });
-                    },
-                  )),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
             ),
-            FilledButton(
-              onPressed: () {
-                if (nameController.text.trim().isNotEmpty &&
-                    permissions.isNotEmpty) {
-                  provider.createKey(
-                      nameController.text.trim(), permissions.toList());
-                  Navigator.of(ctx).pop();
-                }
-              },
-              child: const Text('Create'),
+            const SizedBox(height: LgSpacing.s300),
+            // No permissions picker: the API has no per-key permissions, and
+            // offering the choice implied a scoping that did not exist.
+            Text(
+              'Keys are read-only and can access all of your apps.',
+              style: TextStyle(fontSize: 12, color: LgColors.textSecondary),
             ),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = nameController.text.trim();
+              if (name.isEmpty) return;
+              Navigator.of(ctx).pop();
+              provider.createKey(name);
+            },
+            child: const Text('Create'),
+          ),
+        ],
       ),
     );
   }
 }
-
-const _allPermissions = ['read', 'write', 'sync'];
-
-BadgeTone _permissionTone(String permission) => switch (permission) {
-      'read' => BadgeTone.info,
-      'write' => BadgeTone.warning,
-      'sync' => BadgeTone.attention,
-      _ => BadgeTone.defaultTone,
-    };

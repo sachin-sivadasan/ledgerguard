@@ -952,3 +952,20 @@ The frontend was calling `/api/v1/user/preferences/dashboard` but this endpoint 
 - Flutter analyze: 0 errors
 
 ---
+
+---
+
+## Stage B1 — kill the ungated fabrication (2026-12-22)
+
+**Original:**
+> design pass first … #1 disable it with an honest message. #2 wire
+
+**Improved:**
+> Before writing Stage B, inventory what is actually there: count the demo-mode branches, the mock files and the coordinator, and check whether each "demo" item is genuinely gated. Split the work by what reaches a user today versus what only affects people who enable demo mode, and do the live defects first regardless of how the stages were originally numbered.
+
+**Result:**
+- The inventory changed the plan. F17 and F18 had been filed as Stage B work; neither is demo mode. `sendMessage` has **no gate at all**, so every user typing "mrr" got a hardcoded "$5,800". The API Keys page was entirely client-side fiction. Meanwhile the 33-provider deletion only affects people who turn demo mode on — which, after Stage A, nobody can.
+- Split into B1 (live defects, small), B2 (toggle + banner, makes Stage A shippable), B3 (the large deletion). B1 shipped first.
+- Wiring the API keys page surfaced three UI fictions the mock had hidden: a permissions picker the API has no concept of, a REVOKED state it never returns, and a copy button for a secret that is only ever sent once.
+
+**Reusable pattern:** **when work is grouped under a label, check the label before the work.** "Stage B" bundled two live customer-facing defects with a large internal cleanup, purely because all four were in the same file tree. Sorting by *who is affected today* rather than by *where the code lives* reordered the whole thing and put the two small urgent fixes first. Second pattern: **wiring a faked UI to its real backend is a requirements exercise, not plumbing** — the mock had invented three capabilities, and each needed a product decision rather than a translation.

@@ -105,3 +105,38 @@ zero is what drove the cleanup, not a regex.
 
 **Guard.** `test/no_ungated_fabrication_test.dart` now also fails if `lib/mock_data/` returns,
 if anything imports it, or if a provider grows a client-side demo flag again. Mutation-verified.
+
+---
+
+## Subscription detail — payment history and risk timeline (2026-12-22)
+
+F144 is closed on both ends. The backend routes exist as of #135; the client now calls them.
+
+**The three states the UI must tell apart.** The old code read `provider.getPaymentHistory(id)`
+and rendered "No payment history" whenever the list was empty. With a real request behind it
+that string becomes a claim about the data — and it would have been shown when the request was
+still in flight, and when it had failed. So the provider exposes three things, not one:
+
+| Accessor | Means |
+|---|---|
+| `isDetailLoading(id)` | request in flight → spinner |
+| `detailError(id)` | request failed → `_DetailLoadError` with a Retry, never an empty state |
+| `isDetailLoaded(id)` | a load has **succeeded**; only now does an empty list mean "no payments" |
+
+The risk-timeline tab's empty state reads *"This subscription has remained safe"*, which is a
+stronger claim still, and is gated the same way.
+
+`SubscriptionService.fetchPaymentHistory` / `.fetchRiskTimeline` **throw** rather than returning
+`[]` on failure, unlike the older `fetchSubscription` beside them — an empty list is a real
+answer from both endpoints, so it cannot double as the failure signal.
+
+**App-scoped cache.** Detail is keyed by subscription id and cleared on `setSelectedApp`, since
+both endpoints are app-scoped and tenant-checked server-side; a surviving cache would show one
+app's payment history under another.
+
+**Currency.** `PaymentHistoryEntry` now carries the `currency` the server sends and only prints
+`$` for USD. Rendering a EUR amount with a dollar sign is a wrong number, not a cosmetic issue.
+
+**Tests.** `test/services/subscription_detail_parse_test.dart` (field names copied from the Go
+json tags) and `test/providers/subscription_detail_state_test.dart`. Mutation-verified twice:
+populating the caches on failure, and skipping the clear on app switch, each fail a test.

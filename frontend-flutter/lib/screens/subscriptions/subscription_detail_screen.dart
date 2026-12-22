@@ -15,12 +15,32 @@ import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_risk_badge.dart';
 import '../../widgets/lg_status_badge.dart';
 
-class SubscriptionDetailScreen extends StatelessWidget {
+class SubscriptionDetailScreen extends StatefulWidget {
   final String subscriptionId;
   const SubscriptionDetailScreen({super.key, required this.subscriptionId});
 
   @override
+  State<SubscriptionDetailScreen> createState() =>
+      _SubscriptionDetailScreenState();
+}
+
+class _SubscriptionDetailScreenState extends State<SubscriptionDetailScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // History and timeline come from their own endpoints; fetch once the first
+    // frame is up so notifyListeners() does not fire during build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context
+          .read<SubscriptionProvider>()
+          .loadSubscriptionDetail(widget.subscriptionId);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final subscriptionId = widget.subscriptionId;
     final provider = context.watch<SubscriptionProvider>();
     final sub = provider.getById(subscriptionId);
     final dateFmt = DateFormat('MMM d, y');
@@ -199,11 +219,28 @@ class _PaymentHistoryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.read<SubscriptionProvider>();
+    final provider = context.watch<SubscriptionProvider>();
     final history = provider.getPaymentHistory(subscriptionId);
     final dateFmt = DateFormat('MMM d, y');
     final theme = Theme.of(context);
 
+    // Order matters: an in-flight or failed request must not render as "no
+    // payment history", which is a claim about the data rather than about the
+    // request. Only an empty list AFTER a successful load means that.
+    if (provider.isDetailLoading(subscriptionId)) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = provider.detailError(subscriptionId);
+    if (error != null) {
+      return _DetailLoadError(
+        message: error,
+        onRetry: () => provider.loadSubscriptionDetail(subscriptionId,
+            force: true),
+      );
+    }
+    if (!provider.isDetailLoaded(subscriptionId)) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (history.isEmpty) {
       return const Center(child: Text('No payment history'));
     }
@@ -306,11 +343,27 @@ class _RiskTimelineTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.read<SubscriptionProvider>();
+    final provider = context.watch<SubscriptionProvider>();
     final timeline = provider.getRiskTimeline(subscriptionId);
     final dateFmt = DateFormat('MMM d, y – h:mm a');
     final theme = Theme.of(context);
 
+    // "This subscription has remained safe" is a reassuring claim, so it is
+    // gated on a load having actually succeeded (see the payment-history tab).
+    if (provider.isDetailLoading(subscriptionId)) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final error = provider.detailError(subscriptionId);
+    if (error != null) {
+      return _DetailLoadError(
+        message: error,
+        onRetry: () => provider.loadSubscriptionDetail(subscriptionId,
+            force: true),
+      );
+    }
+    if (!provider.isDetailLoaded(subscriptionId)) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (timeline.isEmpty) {
       return Center(
         child: Column(
@@ -440,6 +493,38 @@ class _InfoRow extends StatelessWidget {
             badge!
           else
             Text(value, style: Theme.of(context).textTheme.bodyMedium),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Shared load-failure state ──────────────────────────────────────
+
+/// Shown when the history/timeline request failed. Deliberately not an empty
+/// state: the user needs to know the data is missing because the request
+/// failed, not because there is none.
+class _DetailLoadError extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const _DetailLoadError({required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off, size: 48, color: LgColors.textSecondary),
+          const SizedBox(height: LgSpacing.s300),
+          Text("Couldn't load this data", style: theme.textTheme.titleSmall),
+          const SizedBox(height: LgSpacing.s100),
+          Text(message,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: LgColors.textSecondary)),
+          const SizedBox(height: LgSpacing.s300),
+          TextButton(onPressed: onRetry, child: const Text('Retry')),
         ],
       ),
     );

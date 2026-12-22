@@ -33,6 +33,14 @@ class SubscriptionProvider extends ChangeNotifier {
   SubscriptionSummary? _summary;
   static const int _pageSize = 25;
 
+  // Per-subscription detail, keyed by subscription id. A key present in
+  // _paymentHistory means "loaded"; absence means "never asked", which is a
+  // different thing from an empty list.
+  final Map<String, List<PaymentHistoryEntry>> _paymentHistory = {};
+  final Map<String, List<RiskTimelineEntry>> _riskTimeline = {};
+  final Set<String> _detailLoading = {};
+  final Map<String, String> _detailError = {};
+
   SubscriptionProvider(this._subscriptionService);
 
   bool get isLoading => _isLoading;
@@ -164,24 +172,65 @@ class SubscriptionProvider extends ChangeNotifier {
     }
   }
 
-  /// Empty until the endpoint is routed.
+  /// Payment history for a subscription, from the server (F144/F145 routed the
+  /// endpoint; before that this returned a fabricated ledger for a real store).
   ///
-  /// This returned `generatePaymentHistory(subscriptionId)` — a fabricated
-  /// ledger for a REAL store, rendered unconditionally on the detail screen
-  /// with no demo gate, so every developer saw invented charges for a customer
-  /// they could name. A payment history is exactly the kind of thing someone
-  /// acts on.
-  ///
-  /// The backend already has it: SubscriptionDetailService.GetPaymentHistory
-  /// and SubscriptionHandler.GetPaymentHistory both exist and are tested. They
-  /// are simply not registered in the router (F144). Showing nothing is the
-  /// honest state until they are.
-  List<PaymentHistoryEntry> getPaymentHistory(String subscriptionId) => const [];
+  /// Empty both before [loadSubscriptionDetail] has run and when the
+  /// subscription genuinely has no payments — callers must consult
+  /// [isDetailLoaded], [isDetailLoading] and [detailError] before telling the
+  /// user there is nothing, or a failed request reads as "no payments".
+  List<PaymentHistoryEntry> getPaymentHistory(String subscriptionId) =>
+      _paymentHistory[subscriptionId] ?? const [];
 
-  /// Empty until the endpoint is routed — see [getPaymentHistory]. The backend
-  /// has SubscriptionDetailService.GetRiskTimeline and the handler for it; only
-  /// the route is missing (F144).
-  List<RiskTimelineEntry> getRiskTimeline(String subscriptionId) => const [];
+  /// Risk timeline for a subscription — see [getPaymentHistory] for the
+  /// empty-vs-unloaded-vs-failed distinction.
+  List<RiskTimelineEntry> getRiskTimeline(String subscriptionId) =>
+      _riskTimeline[subscriptionId] ?? const [];
+
+  bool isDetailLoading(String subscriptionId) =>
+      _detailLoading.contains(subscriptionId);
+
+  /// True once a load for this subscription has completed successfully. An
+  /// empty list is only meaningful when this is true.
+  bool isDetailLoaded(String subscriptionId) =>
+      _paymentHistory.containsKey(subscriptionId);
+
+  String? detailError(String subscriptionId) => _detailError[subscriptionId];
+
+  /// Fetches payment history and risk timeline for one subscription.
+  ///
+  /// Both endpoints are app-scoped and tenant-checked server-side, so this
+  /// needs [selectedAppId]; with no app selected there is nothing to ask for.
+  /// Re-entrant calls for the same subscription are dropped rather than
+  /// duplicated — the detail screen triggers this on every build.
+  Future<void> loadSubscriptionDetail(String subscriptionId,
+      {bool force = false}) async {
+    final appId = _selectedAppId;
+    if (appId == null) return;
+    if (_detailLoading.contains(subscriptionId)) return;
+    if (!force && isDetailLoaded(subscriptionId)) return;
+
+    _detailLoading.add(subscriptionId);
+    _detailError.remove(subscriptionId);
+    notifyListeners();
+    try {
+      final results = await Future.wait([
+        _subscriptionService.fetchPaymentHistory(appId, subscriptionId),
+        _subscriptionService.fetchRiskTimeline(appId, subscriptionId),
+      ]);
+      _paymentHistory[subscriptionId] =
+          results[0] as List<PaymentHistoryEntry>;
+      _riskTimeline[subscriptionId] = results[1] as List<RiskTimelineEntry>;
+    } on DioException catch (e) {
+      if (e.type != DioExceptionType.cancel) {
+        _detailError[subscriptionId] = e.message ?? 'Request failed';
+      }
+    } catch (e) {
+      _detailError[subscriptionId] = e.toString();
+    }
+    _detailLoading.remove(subscriptionId);
+    notifyListeners();
+  }
 
 
   // KPI counts: live mode uses the server-side summary (all subscriptions); demo mode
@@ -200,6 +249,13 @@ class SubscriptionProvider extends ChangeNotifier {
   }
 
   void setSelectedApp(String? appId) {
+    if (appId != _selectedAppId) {
+      // Detail is app-scoped; keeping another app's history cached would show
+      // it under the new app after a switch.
+      _paymentHistory.clear();
+      _riskTimeline.clear();
+      _detailError.clear();
+    }
     _selectedAppId = appId;
     notifyListeners();
     if (appId != null) {

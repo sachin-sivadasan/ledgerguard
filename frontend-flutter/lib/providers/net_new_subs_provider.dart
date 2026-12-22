@@ -7,7 +7,6 @@ class NetNewSubsProvider extends ChangeNotifier {
   final NetNewSubsService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -30,29 +29,18 @@ class NetNewSubsProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
   NetNewSubsReport? get report => _report;
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -123,44 +111,4 @@ class NetNewSubsProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  NetNewSubsReport _mockReport() {
-    final base = DateTime(2026, 7, 1);
-    return NetNewSubsReport(
-      currency: 'USD',
-      newSubs: 38,
-      churned: 9,
-      net: 29,
-      newStoresTotal: 3,
-      trend: List.generate(8, (i) {
-        final n = 4 + (i % 3) + (i ~/ 2);
-        final c = 1 + (i % 2);
-        return NetNewTrendPoint(
-          date: base.add(Duration(days: i * 3)),
-          newSubs: n,
-          churned: c,
-          net: n - c,
-        );
-      }),
-      newStores: [
-        NewSubRow(
-            domain: 'acme-widgets.myshopify.com',
-            shopName: 'Acme Widgets',
-            planName: 'Pro',
-            mrrCents: 4900,
-            started: '2026-07-24'),
-        NewSubRow(
-            domain: 'blue-ocean-store.myshopify.com',
-            shopName: 'Blue Ocean',
-            planName: 'Growth',
-            mrrCents: 3900,
-            started: '2026-07-23'),
-        NewSubRow(
-            domain: 'quick-commerce.myshopify.com',
-            shopName: 'Quick Commerce',
-            planName: 'Starter',
-            mrrCents: 1900,
-            started: '2026-07-22'),
-      ],
-    );
-  }
 }

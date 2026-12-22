@@ -1,7 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
-import '../mock_data/mock_analytics.dart';
 import '../models/analytics_model.dart';
 import '../services/cohorts_service.dart';
 
@@ -13,7 +12,6 @@ class CohortsProvider extends ChangeNotifier {
   final CohortsService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -29,22 +27,11 @@ class CohortsProvider extends ChangeNotifier {
   String? get selectedAppId => _selectedAppId;
   List<CohortData> get cohorts => _cohorts;
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _cohorts = value ? mockCohorts : const [];
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadCohorts(appId);
     }
   }

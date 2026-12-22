@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import 'app.dart';
 import 'services/push_notification_service.dart';
 import 'core/config/app_config.dart';
-import 'core/demo_mode_coordinator.dart';
 import 'core/navigation/navigation_refresh_notifier.dart';
 import 'core/network/api_client.dart';
 import 'firebase_options.dart';
@@ -201,41 +200,6 @@ void main() async {
   final insightsProvider = InsightsProvider(insightsService);
   final webhookProvider = WebhookProvider();
 
-  final demoCoordinator = DemoModeCoordinator(
-    appsProvider: appsProvider,
-    dashboardProvider: dashboardProvider,
-    subscriptionProvider: subscriptionProvider,
-    storeProvider: storeProvider,
-    transactionProvider: transactionProvider,
-    eventsProvider: eventsProvider,
-    riskProvider: riskProvider,
-    revenueAtRiskProvider: revenueAtRiskProvider,
-    revenueMixProvider: revenueMixProvider,
-    churnProvider: churnProvider,
-    cohortsProvider: cohortsProvider,
-    retentionProvider: retentionProvider,
-    usageProvider: usageProvider,
-    usageTrendsProvider: usageTrendsProvider,
-    subscriptionsProvider: subscriptionsProvider,
-    payoutScheduleProvider: payoutScheduleProvider,
-    payoutHistoryProvider: payoutHistoryProvider,
-    installsProvider: installsProvider,
-    netNewSubsProvider: netNewSubsProvider,
-    mrrReportProvider: mrrReportProvider,
-    activeCustomersProvider: activeCustomersProvider,
-    activationProvider: activationProvider,
-    feeAuditProvider: feeAuditProvider,
-    ledgerReconProvider: ledgerReconProvider,
-    customerInsightsProvider: customerInsightsProvider,
-    mobileReviewsProvider: mobileReviewsProvider,
-    uninstallContextProvider: uninstallContextProvider,
-    reviewsProvider: reviewsProvider,
-    analyticsProvider: analyticsProvider,
-    earningsProvider: earningsProvider,
-    earningsReportProvider: earningsReportProvider,
-    insightsProvider: insightsProvider,
-    webhookProvider: webhookProvider,
-  );
 
   runApp(
     MultiProvider(
@@ -243,7 +207,6 @@ void main() async {
         Provider<MixpanelService>.value(value: mixpanel),
         Provider<ApiClient>.value(value: apiClient),
         Provider<PushNotificationService>.value(value: pushService),
-        Provider<DemoModeCoordinator>.value(value: demoCoordinator),
         ChangeNotifierProvider(create: (_) => NavigationRefreshNotifier()),
         ChangeNotifierProvider(create: (_) {
           final auth = AuthProvider();

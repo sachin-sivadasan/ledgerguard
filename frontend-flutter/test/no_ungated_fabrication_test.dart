@@ -27,10 +27,6 @@ void main() {
 
     for (final entity in Directory('lib').listSync(recursive: true)) {
       if (entity is! File || !entity.path.endsWith('.dart')) continue;
-      // mock_data is the one place sample values legitimately live; it is
-      // deleted wholesale in Stage B3 and is not rendered as a user's own data.
-      if (entity.path.contains('/mock_data/')) continue;
-
       final lines = entity.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
@@ -73,5 +69,45 @@ void main() {
     expect(offenders, isEmpty,
         reason: 'an API key prefix is built in the client, so it authenticates '
             'nothing (F18):\n${offenders.join('\n')}');
+  });
+
+  test('there is no mock_data directory, and nothing imports one', () {
+    expect(Directory('lib/mock_data').existsSync(), isFalse,
+        reason: 'Stage B3 deleted it; demo data is a seeded app on the server '
+            '(ADR-055), so the client has nothing to fake');
+
+    final offenders = <String>[];
+    for (final entity in Directory('lib').listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      for (final line in entity.readAsLinesSync()) {
+        // Comments explaining where something USED to live are not imports.
+        final trimmed = line.trimLeft();
+        if (trimmed.startsWith('//') || trimmed.startsWith('///')) continue;
+        if (line.contains("mock_data/")) offenders.add(entity.path);
+      }
+    }
+    expect(offenders, isEmpty, reason: offenders.join('\n'));
+  });
+
+  test('no provider carries a client-side demo flag', () {
+    // Demo mode is the presence of a seeded app on the server. A local bool is
+    // a second, disagreeing source of truth — it is what made "am I in demo
+    // mode" a client opinion, with the sample data living on one device.
+    final offenders = <String>[];
+    for (final entity in Directory('lib/providers').listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      final lines = entity.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        final trimmed = lines[i].trimLeft();
+        if (trimmed.startsWith('//') || trimmed.startsWith('///')) continue;
+        if (lines[i].contains('_demoMode') ||
+            (lines[i].contains('setDemoMode') &&
+                !lines[i].contains('setDemoModeOnServer'))) {
+          offenders.add('${entity.path}:${i + 1}');
+        }
+      }
+    }
+    expect(offenders, isEmpty,
+        reason: 'a client-side demo flag is back:\n${offenders.join('\n')}');
   });
 }

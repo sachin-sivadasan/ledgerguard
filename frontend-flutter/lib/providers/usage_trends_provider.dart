@@ -7,7 +7,6 @@ class UsageTrendsProvider extends ChangeNotifier {
   final UsageTrendsService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class UsageTrendsProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -101,42 +89,4 @@ class UsageTrendsProvider extends ChangeNotifier {
     return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
   }
 
-  UsageTrendsReport _mockReport() {
-    final now = DateTime.now();
-    return UsageTrendsReport(
-      currency: 'USD',
-      usageMrrEquivCents: 104000,
-      wowChangePct: 0.084,
-      activeStores: 37,
-      weeklyTrend: List.generate(
-        8,
-        (i) => UsageWeekPoint(
-          // One point per week, oldest first.
-          weekStart: now.subtract(Duration(days: (7 - i) * 7)),
-          // Gentle upward drift around 24000 with a little noise.
-          usageCents: 24000 + i * 400 + (i.isEven ? 600 : -600),
-        ),
-      ),
-      stores: [
-        UsageTrendStore(
-          domain: 'acme-widgets.myshopify.com',
-          shopName: 'Acme Widgets',
-          usageCents: 98000,
-          wowPct: 0.14,
-        ),
-        UsageTrendStore(
-          domain: 'blue-ocean.myshopify.com',
-          shopName: 'Blue Ocean',
-          usageCents: 74000,
-          wowPct: 0.06,
-        ),
-        UsageTrendStore(
-          domain: 'quick-commerce.myshopify.com',
-          shopName: 'Quick Commerce',
-          usageCents: 52000,
-          wowPct: -0.03,
-        ),
-      ],
-    );
-  }
 }

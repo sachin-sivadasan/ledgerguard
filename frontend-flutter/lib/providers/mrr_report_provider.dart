@@ -7,7 +7,6 @@ class MrrReportProvider extends ChangeNotifier {
   final MrrReportService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class MrrReportProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -101,52 +89,4 @@ class MrrReportProvider extends ChangeNotifier {
     return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
   }
 
-  MrrReport _mockReport() {
-    final now = DateTime.now();
-    // Trend rising to ~1_248_000 across 8 points.
-    const trendValues = [
-      1105000,
-      1128000,
-      1152000,
-      1170000,
-      1188000,
-      1210000,
-      1230000,
-      1248000,
-    ];
-    return MrrReport(
-      currency: 'USD',
-      mrrCents: 1248000,
-      momChangePct: 0.062,
-      newMrrCents: 98000,
-      churnedMrrCents: 42000,
-      trend: List.generate(
-        trendValues.length,
-        (i) => MrrTrendPoint(
-          date: now.subtract(Duration(days: (trendValues.length - 1 - i) * 4)),
-          mrrCents: trendValues[i],
-        ),
-      ),
-      plans: [
-        MrrPlan(
-          planName: 'Enterprise',
-          activeSubs: 12,
-          mrrCents: 545600,
-          pctOfTotal: 0.437,
-        ),
-        MrrPlan(
-          planName: 'Pro',
-          activeSubs: 44,
-          mrrCents: 435600,
-          pctOfTotal: 0.349,
-        ),
-        MrrPlan(
-          planName: 'Starter',
-          activeSubs: 92,
-          mrrCents: 266800,
-          pctOfTotal: 0.214,
-        ),
-      ],
-    );
-  }
 }

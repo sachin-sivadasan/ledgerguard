@@ -174,15 +174,6 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
       // switch off — the demo app, if any, simply stays in the list alongside
       // the real ones and is labelled.
       final appsProvider = context.read<AppsProvider>();
-      context.read<DashboardProvider>().setDemoMode(false);
-      context.read<SubscriptionProvider>().setDemoMode(false);
-      context.read<StoreProvider>().setDemoMode(false);
-      context.read<TransactionProvider>().setDemoMode(false);
-      context.read<EventsProvider>().setDemoMode(false);
-      context.read<RiskProvider>().setDemoMode(false);
-      context.read<AnalyticsProvider>().setDemoMode(false);
-      context.read<EarningsProvider>().setDemoMode(false);
-      context.read<InsightsProvider>().setDemoMode(false);
 
       setState(() => _statusMsg = 'Loading apps...');
       await appsProvider.loadApps();
@@ -228,15 +219,6 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
       // developer who removed their token immediately saw fabricated revenue
       // presented as their own, with nothing saying so. Disconnected means no
       // data; the screens show their empty states.
-      context.read<DashboardProvider>().setDemoMode(false);
-      context.read<SubscriptionProvider>().setDemoMode(false);
-      context.read<StoreProvider>().setDemoMode(false);
-      context.read<TransactionProvider>().setDemoMode(false);
-      context.read<EventsProvider>().setDemoMode(false);
-      context.read<RiskProvider>().setDemoMode(false);
-      context.read<AnalyticsProvider>().setDemoMode(false);
-      context.read<EarningsProvider>().setDemoMode(false);
-      context.read<InsightsProvider>().setDemoMode(false);
 
       setState(() {
         _alreadyConnected = false;

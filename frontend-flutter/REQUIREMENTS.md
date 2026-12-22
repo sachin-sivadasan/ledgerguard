@@ -70,3 +70,38 @@ of doing it in this order is that B3 becomes a pure dead-code deletion with no b
 sibling test asserting the trigger condition in isolation stayed green when the condition was
 swapped for the wrong one. That is the caller-tested / callee-tested / join-untested shape
 review has caught repeatedly here, so the join has its own test and it is mutation-verified.
+
+## Stage B3 — the client demo machinery is gone (2026-12-22)
+
+**3,560 lines deleted, 302 added.** `DemoModeCoordinator`, the 32 `setDemoMode` methods, every
+`_demoMode` branch and the whole `lib/mock_data/` directory. Demo data is a seeded app on the
+server (ADR-055), so the client has nothing left to fake.
+
+It was meant to be a pure deletion. It mostly was — but removing the branches made the
+analyzer name everything that had only ever been reachable through them, and **four more live
+fabrications fell out**, none of them gated, all rendered to every user:
+
+- **F142** — the Risk screen's *"42% success rate"* on recovery playbooks. A statistic nobody
+  measured. The same 42% appeared in the chat's fabricated answer (F17), so both came from one
+  invented source. The playbook guidance is real advice and stays, in
+  `lib/core/recovery_playbooks.dart`; the rate is gone.
+- **F143** — the Earnings screen's green **CURRENT** badge on Shopify's 0% tier, shown to every
+  developer regardless of their revenue, because `isCurrentTier: true` was hardcoded in a
+  constant the provider fell back to. The field is genuinely server-provided; it now defaults
+  false so the static schedule cannot claim a tier. The rates are Shopify's published facts and
+  moved to `lib/core/revenue_share_tiers.dart`.
+- **F144** — the subscription detail screen invented a **payment history and risk timeline for
+  real stores**. The backend already has both, handler and service, tested — they are simply not
+  registered in the router. The client now shows nothing, which is honest.
+- **F145** — the pattern behind three of those: four complete vertical slices exist on the
+  server and are called by nothing, and in three cases the client papered over the gap with
+  fabricated data, so the omission was invisible from both ends.
+
+**Method.** The transformation script was written to handle only the shapes enumerated up front
+and to **refuse** anything else, which is why this was safe: it converted 21 of 32 providers and
+printed the 11 it would not touch, each of which was read by hand. A second tier of shapes
+appeared afterwards and the analyzer named every one. `flutter analyze` going from 41 issues to
+zero is what drove the cleanup, not a regex.
+
+**Guard.** `test/no_ungated_fabrication_test.dart` now also fails if `lib/mock_data/` returns,
+if anything imports it, or if a provider grows a client-side demo flag again. Mutation-verified.

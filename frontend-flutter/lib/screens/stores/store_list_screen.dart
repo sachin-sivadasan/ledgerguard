@@ -65,9 +65,7 @@ class _StoreListScreenState extends State<StoreListScreen>
     final theme = Theme.of(context);
     final appsList = context.watch<AppsProvider>().apps;
     final showAppFilter = appsList.length > 1;
-    final totalLabel = provider.demoMode
-        ? '${stores.length} stores'
-        : '${provider.totalCount} stores';
+    final totalLabel = '${provider.totalCount} stores';
 
     return LgPage(
       title: 'Stores',
@@ -158,7 +156,7 @@ class _StoreListScreenState extends State<StoreListScreen>
           ),
 
           // Load More
-          if (provider.hasMore && !provider.demoMode)
+          if (provider.hasMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s400),
               child: Center(

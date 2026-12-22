@@ -2,8 +2,6 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_stores.dart';
-import '../mock_data/mock_subscriptions.dart';
 import '../models/store_model.dart';
 import '../models/subscription_model.dart';
 import '../services/store_service.dart';
@@ -13,7 +11,6 @@ class StoreProvider extends ChangeNotifier {
   final StoreService _storeService;
   final SubscriptionService _subscriptionService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String? _error;
@@ -46,7 +43,6 @@ class StoreProvider extends ChangeNotifier {
 
   StoreProvider(this._storeService, this._subscriptionService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
   String? get error => _error;
@@ -55,21 +51,16 @@ class StoreProvider extends ChangeNotifier {
   bool get hasMore => _currentPage < _totalPages;
   int get totalCount => _totalCount;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadStores(appId);
     }
   }
 
   Future<void> loadStores(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -110,7 +101,7 @@ class StoreProvider extends ChangeNotifier {
   }
 
   Future<void> loadMore() async {
-    if (_demoMode || _isLoadingMore || !hasMore || _selectedAppId == null) {
+    if (_isLoadingMore || !hasMore || _selectedAppId == null) {
       return;
     }
     _isLoadingMore = true;
@@ -134,28 +125,18 @@ class StoreProvider extends ChangeNotifier {
   }
 
   List<Store> get stores {
-    var list = _demoMode ? mockStores.toList() : _liveStores.toList();
+    var list = _liveStores.toList();
 
     // Only filter by app in demo mode — live data is already fetched per-app
-    if (_selectedAppId != null && _demoMode) {
-      list = list
-          .where((s) => s.installedAppIds.contains(_selectedAppId))
-          .toList();
-    }
 
     // Client-side search only in demo mode — live mode uses server-side search
-    if (_searchQuery.isNotEmpty && _demoMode) {
-      final q = _searchQuery.toLowerCase();
-      list =
-          list.where((s) => s.shopDomain.toLowerCase().contains(q)).toList();
-    }
 
     return list;
   }
 
   Store? getById(String id) {
     try {
-      final source = _demoMode ? mockStores : _liveStores;
+      final source = _liveStores;
       return source.firstWhere((s) => s.id == id);
     } catch (_) {
       return null;
@@ -167,16 +148,6 @@ class StoreProvider extends ChangeNotifier {
   /// page. The route param (storeId) is the shop domain. Reuses the server-side
   /// `search` on both endpoints, then keeps the exact-domain match.
   Future<void> loadStoreDetail(String appId, String domain) async {
-    if (_demoMode) {
-      _detailStore = getById(domain);
-      _detailSubs = _detailStore != null
-          ? getSubscriptionsForStore(_detailStore!.shopDomain)
-          : const [];
-      _detailLoading = false;
-      _detailError = null;
-      notifyListeners();
-      return;
-    }
 
     _detailRequestDomain = domain;
     _detailLoading = true;
@@ -221,11 +192,6 @@ class StoreProvider extends ChangeNotifier {
   }
 
   List<Subscription> getSubscriptionsForStore(String shopDomain) {
-    if (_demoMode) {
-      return mockSubscriptions
-          .where((s) => s.shopDomain == shopDomain)
-          .toList();
-    }
     return _liveStoreSubscriptions
         .where((s) => s.shopDomain == shopDomain)
         .toList();
@@ -234,7 +200,7 @@ class StoreProvider extends ChangeNotifier {
   void setSearch(String query) {
     _searchQuery = query;
     notifyListeners();
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       _searchDebounce?.cancel();
       _searchDebounce = Timer(const Duration(milliseconds: 300), () {
         loadStores(_selectedAppId!);

@@ -374,7 +374,7 @@ class _FeesAndTiersTabState extends State<_FeesAndTiersTab> {
     if (gross != null && gross > 0) {
       final provider = context.read<EarningsProvider>();
       final amountCents = (gross * 100).round();
-      if (!provider.demoMode && provider.selectedAppId != null) {
+      if (provider.selectedAppId != null) {
         provider.loadFeeBreakdown(provider.selectedAppId!, amountCents);
       }
       setState(() {
@@ -529,6 +529,9 @@ class _FeesAndTiersTabState extends State<_FeesAndTiersTab> {
                                 fontSize: 13,
                                 color: LgColors.textSecondary)),
                       ),
+                      // Only ever from the server. The static schedule leaves
+                      // isCurrentTier false, so the fallback cannot claim a
+                      // tier the account may not be on (F143).
                       if (tier.isCurrentTier)
                         const LgBadge(
                             label: 'CURRENT', tone: BadgeTone.newTone),

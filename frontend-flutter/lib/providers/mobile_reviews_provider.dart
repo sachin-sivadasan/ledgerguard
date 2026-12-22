@@ -10,7 +10,6 @@ class MobileReviewsProvider extends ChangeNotifier {
 
   bool _isLoading = false;
   bool _isSaving = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -24,20 +23,11 @@ class MobileReviewsProvider extends ChangeNotifier {
   String? get selectedAppId => _selectedAppId;
   MobileReviewsData? get data => _data;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _data = value ? _mock() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) load(appId);
+    if (appId != null) load(appId);
   }
 
   Future<void> load(String appId) async {
@@ -70,7 +60,7 @@ class MobileReviewsProvider extends ChangeNotifier {
 
   Future<bool> saveLinks(String appStore, String googlePlay) async {
     final appId = _selectedAppId;
-    if (appId == null || _demoMode) return false;
+    if (appId == null) return false;
     _isSaving = true;
     _error = null;
     notifyListeners();
@@ -93,43 +83,4 @@ class MobileReviewsProvider extends ChangeNotifier {
     return ok;
   }
 
-  MobileReviewsData _mock() => MobileReviewsData(
-        iosAppId: '310633997',
-        playPackage: 'com.example.app',
-        appStore: const StoreBlock(
-          linked: true,
-          appName: 'Your App',
-          iconUrl: '',
-          ratingValue: 4.6,
-          ratingCount: 18402,
-          installs: '',
-          storeUrl: '',
-          reviewsAvailable: true,
-          positive: 2,
-          neutral: 1,
-          negative: 1,
-          reviews: [
-            MobileReview(author: 'merchant_ann', rating: 5, title: 'Huge time saver', body: 'Setup took minutes and support is great.', version: '3.2.1'),
-            MobileReview(author: 'shopowner_ken', rating: 4, title: 'Solid', body: 'Works well, would love dark mode.', version: '3.2.1'),
-            MobileReview(author: 'devkat', rating: 3, title: 'Okay', body: 'Does the job but a bit slow on sync.', version: '3.2.0'),
-            MobileReview(author: 'grumpy_cat', rating: 1, title: 'Crashes', body: 'Crashed twice on my Android tablet.', version: '3.1.9'),
-          ],
-          error: '',
-        ),
-        googlePlay: const StoreBlock(
-          linked: true,
-          appName: 'Your App',
-          iconUrl: '',
-          ratingValue: 4.3,
-          ratingCount: 5880,
-          installs: '500K+',
-          storeUrl: '',
-          reviewsAvailable: false,
-          positive: 0,
-          neutral: 0,
-          negative: 0,
-          reviews: [],
-          error: '',
-        ),
-      );
 }

@@ -1,6 +1,5 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_insights.dart';
 import '../models/insight_model.dart';
 import '../services/insights_service.dart';
 
@@ -16,7 +15,6 @@ class ChatMessage {
 class InsightsProvider extends ChangeNotifier {
   final InsightsService _insightsService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   String? _error;
   String? _selectedAppId;
@@ -27,26 +25,20 @@ class InsightsProvider extends ChangeNotifier {
 
   InsightsProvider(this._insightsService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   String? get error => _error;
   String? get selectedAppId => _selectedAppId;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadInsights(appId);
     }
   }
 
   Future<void> loadInsights(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -66,7 +58,7 @@ class InsightsProvider extends ChangeNotifier {
   }
 
   List<AiInsight> get insights =>
-      _demoMode ? mockInsights : _liveInsights;
+      _liveInsights;
 
   List<ChatMessage> get messages => _messages;
 

@@ -7,7 +7,6 @@ class ChurnProvider extends ChangeNotifier {
   final ChurnService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class ChurnProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -121,56 +109,4 @@ class ChurnProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  ChurnReport _mockReport() {
-    final now = DateTime.now();
-    return ChurnReport(
-      currency: 'USD',
-      churnRate: 0.042,
-      churnedMrrLostCents: 112000,
-      churnedCount: 9,
-      storesTotal: 4,
-      trend: List.generate(
-        8,
-        (i) => ChurnTrendPoint(
-          date: now.subtract(Duration(days: (7 - i) * 4)),
-          // Gentle downward-ish drift with a little noise.
-          churnRate: 0.058 - i * 0.002 + (i.isEven ? 0.001 : -0.001),
-        ),
-      ),
-      stores: [
-        ChurnStore(
-          domain: 'acme-widgets.myshopify.com',
-          shopName: 'Acme Widgets',
-          mrrLostCents: 4900,
-          churnedDate: now.subtract(const Duration(days: 24)),
-          tenureDays: 252,
-          planName: 'Pro',
-        ),
-        ChurnStore(
-          domain: 'blue-ocean-store.myshopify.com',
-          shopName: 'Blue Ocean',
-          mrrLostCents: 3900,
-          churnedDate: now.subtract(const Duration(days: 28)),
-          tenureDays: 153,
-          planName: 'Pro',
-        ),
-        ChurnStore(
-          domain: 'quick-commerce.myshopify.com',
-          shopName: 'Quick Commerce',
-          mrrLostCents: 2900,
-          churnedDate: now.subtract(const Duration(days: 35)),
-          tenureDays: 87,
-          planName: 'Starter',
-        ),
-        ChurnStore(
-          domain: 'retro-goods.myshopify.com',
-          shopName: 'Retro Goods',
-          mrrLostCents: 1900,
-          churnedDate: now.subtract(const Duration(days: 42)),
-          tenureDays: 48,
-          planName: 'Starter',
-        ),
-      ],
-    );
-  }
 }

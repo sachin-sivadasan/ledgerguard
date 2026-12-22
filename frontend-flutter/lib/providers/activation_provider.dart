@@ -7,7 +7,6 @@ class ActivationProvider extends ChangeNotifier {
   final ActivationService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class ActivationProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -106,25 +94,4 @@ class ActivationProvider extends ChangeNotifier {
   }
 
   /// Mock dataset: 2-stage funnel, 62 installs → 29 paid (47%).
-  ActivationReport _mockReport() {
-    return ActivationReport(
-      installs: 62,
-      paid: 29,
-      overallPct: 0.47,
-      stages: [
-        ActivationStage(
-          key: 'installs',
-          label: 'Installs',
-          count: 62,
-          pctOfPrior: 1.0,
-        ),
-        ActivationStage(
-          key: 'paid',
-          label: 'Paid / Recurring',
-          count: 29,
-          pctOfPrior: 0.47,
-        ),
-      ],
-    );
-  }
 }

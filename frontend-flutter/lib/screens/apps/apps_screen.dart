@@ -32,7 +32,7 @@ class _AppsScreenState extends State<AppsScreen> {
       apps.loadApps();
     }
     // Start watching sync status for all apps
-    if (apps.apps.isNotEmpty && !apps.demoMode) {
+    if (apps.apps.isNotEmpty) {
       final appIds = apps.apps.map((a) => a.id).toList();
       context.read<SyncStatusProvider>().startWatching(appIds);
     }

@@ -7,7 +7,6 @@ class UsageProvider extends ChangeNotifier {
   final UsageService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class UsageProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -120,45 +108,4 @@ class UsageProvider extends ChangeNotifier {
         from: range.from, to: range.to, limit: limit, offset: offset);
   }
 
-  UsageReport _mockReport() {
-    final now = DateTime.now();
-    return UsageReport(
-      currency: 'USD',
-      usageCents: 312000,
-      oneTimeCents: 64000,
-      chargesCount: 214,
-      storesTotal: 3,
-      trend: List.generate(
-        8,
-        (i) => UsageTrendPoint(
-          date: now.subtract(Duration(days: (7 - i) * 4)),
-          // Gentle drift around 300000 with a little noise.
-          usageCents: 300000 + i * 2000 + (i.isEven ? 3000 : -3000),
-        ),
-      ),
-      stores: [
-        UsageStore(
-          domain: 'acme-widgets.myshopify.com',
-          shopName: 'Acme Widgets',
-          usageCents: 98000,
-          oneTimeCents: 12000,
-          chargeCount: 62,
-        ),
-        UsageStore(
-          domain: 'blue-ocean.myshopify.com',
-          shopName: 'Blue Ocean',
-          usageCents: 74000,
-          oneTimeCents: 20000,
-          chargeCount: 48,
-        ),
-        UsageStore(
-          domain: 'quick-commerce.myshopify.com',
-          shopName: 'Quick Commerce',
-          usageCents: 52000,
-          oneTimeCents: 8000,
-          chargeCount: 33,
-        ),
-      ],
-    );
-  }
 }

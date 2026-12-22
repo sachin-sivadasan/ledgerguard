@@ -1,28 +1,21 @@
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_webhooks.dart';
 import '../models/webhook_model.dart';
 import 'events_provider.dart' show TimeRange;
 
 class WebhookProvider extends ChangeNotifier {
-  bool _demoMode = false;
   WebhookSource? _sourceFilter;
   WebhookStatus? _statusFilter;
   String? _selectedAppId;
   TimeRange _timeRange = TimeRange.today;
 
-  bool get demoMode => _demoMode;
   WebhookSource? get sourceFilter => _sourceFilter;
   WebhookStatus? get statusFilter => _statusFilter;
   String? get selectedAppId => _selectedAppId;
   TimeRange get timeRange => _timeRange;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   List<WebhookEvent> get _allWebhooks =>
-      _demoMode ? mockWebhooks : <WebhookEvent>[];
+      <WebhookEvent>[];
 
   List<WebhookEvent> get webhooks {
     var list = _allWebhooks.toList();

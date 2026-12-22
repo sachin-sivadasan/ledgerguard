@@ -7,7 +7,6 @@ class RevenueMixProvider extends ChangeNotifier {
   final RevenueMixService _service;
 
   bool _isLoading = false;
-  bool _demoMode = false;
   String? _error;
   bool _isServiceUnavailable = false;
   String? _selectedAppId;
@@ -31,27 +30,16 @@ class RevenueMixProvider extends ChangeNotifier {
     _dateRange = preset;
     notifyListeners();
     final appId = _selectedAppId;
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
 
-  /// Wired via DemoModeCoordinator. In demo mode the report shows a mock
-  /// dataset (consistent with every other screen) and no API call is made.
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    _cancelToken?.cancel('demo mode change');
-    _isLoading = false;
-    _error = null;
-    _isServiceUnavailable = false;
-    _report = value ? _mockReport() : null;
-    notifyListeners();
-  }
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadReport(appId);
     }
   }
@@ -101,20 +89,4 @@ class RevenueMixProvider extends ChangeNotifier {
     return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
   }
 
-  RevenueMixReport _mockReport() {
-    return RevenueMixReport(
-      currency: 'USD',
-      recurringCents: 1248000,
-      usageCents: 440500,
-      oneTimeCents: 146800,
-      refundCents: 0,
-      grossCents: 1835300,
-      netCents: 1835300,
-      segments: [
-        RevenueMixSegment(type: 'Recurring', amountCents: 1248000, pct: 0.68),
-        RevenueMixSegment(type: 'Usage', amountCents: 440500, pct: 0.24),
-        RevenueMixSegment(type: 'One-time', amountCents: 146800, pct: 0.08),
-      ],
-    );
-  }
 }

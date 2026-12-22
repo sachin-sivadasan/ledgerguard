@@ -84,7 +84,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       );
     }
 
-    if (dp.isLoading && dp.mrrCents == 0 && !dp.demoMode) {
+    if (dp.isLoading && dp.mrrCents == 0) {
       return LgPage(
         title: 'Dashboard',
         subtitle: 'Revenue intelligence overview',

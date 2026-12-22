@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import '../mock_data/mock_events.dart';
 import '../models/event_model.dart';
 import '../services/events_service.dart';
 
@@ -11,7 +10,6 @@ enum TimeRange { today, thisWeek, thisMonth }
 class EventsProvider extends ChangeNotifier {
   final EventsService _eventsService;
 
-  bool _demoMode = false;
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String? _error;
@@ -42,7 +40,6 @@ class EventsProvider extends ChangeNotifier {
 
   EventsProvider(this._eventsService);
 
-  bool get demoMode => _demoMode;
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
   String? get error => _error;
@@ -53,13 +50,8 @@ class EventsProvider extends ChangeNotifier {
   bool get hasMore => _currentPage < _totalPages;
   int get totalCount => _totalCount;
 
-  void setDemoMode(bool value) {
-    _demoMode = value;
-    notifyListeners();
-  }
 
   Future<void> loadEvents(String appId) async {
-    if (_demoMode) return;
     _cancelToken?.cancel('Superseded');
     _cancelToken = CancelToken();
     _isLoading = true;
@@ -92,7 +84,7 @@ class EventsProvider extends ChangeNotifier {
   }
 
   Future<void> loadMore() async {
-    if (_demoMode || _isLoadingMore || !hasMore || _selectedAppId == null) {
+    if (_isLoadingMore || !hasMore || _selectedAppId == null) {
       return;
     }
     _isLoadingMore = true;
@@ -118,7 +110,7 @@ class EventsProvider extends ChangeNotifier {
   }
 
   List<AppEvent> get _allEvents =>
-      _demoMode ? mockEvents : _liveEvents;
+      _liveEvents;
 
   List<AppEvent> get events {
     var list = _allEvents.toList();
@@ -127,21 +119,13 @@ class EventsProvider extends ChangeNotifier {
       list = list.where((e) => e.type == _typeFilter).toList();
     }
     // Only filter by app in demo mode — live data is already fetched per-app
-    if (_selectedAppId != null && _demoMode) {
-      list = list.where((e) => e.appId == _selectedAppId).toList();
-    }
     // Client-side store filter only in demo mode — live mode uses server-side filter
-    if (_storeFilter != null && _demoMode) {
-      list = list
-          .where((e) => e.storeDomain.contains(_storeFilter!))
-          .toList();
-    }
 
     list.sort((a, b) => b.date.compareTo(a.date));
     return list;
   }
 
-  int get totalEvents => _demoMode ? events.length : _totalCount;
+  int get totalEvents => _totalCount;
 
   DateTime _startOfRange() {
     final now = DateTime.now();
@@ -166,7 +150,7 @@ class EventsProvider extends ChangeNotifier {
 
   void setTimeRange(TimeRange range) {
     _timeRange = range;
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadEvents(_selectedAppId!);
     } else {
       notifyListeners();
@@ -212,7 +196,7 @@ class EventsProvider extends ChangeNotifier {
 
   void setTypeFilter(EventType? type) {
     _typeFilter = type;
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadEvents(_selectedAppId!);
     }
     notifyListeners();
@@ -221,7 +205,7 @@ class EventsProvider extends ChangeNotifier {
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
     notifyListeners();
-    if (!_demoMode && appId != null) {
+    if (appId != null) {
       loadEvents(appId);
     }
   }
@@ -229,7 +213,7 @@ class EventsProvider extends ChangeNotifier {
   void setStoreFilter(String? store) {
     _storeFilter = store;
     notifyListeners();
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       _storeSearchDebounce?.cancel();
       _storeSearchDebounce = Timer(const Duration(milliseconds: 300), () {
         loadEvents(_selectedAppId!);
@@ -240,7 +224,7 @@ class EventsProvider extends ChangeNotifier {
   void clearFilters() {
     _typeFilter = null;
     _storeFilter = null;
-    if (!_demoMode && _selectedAppId != null) {
+    if (_selectedAppId != null) {
       loadEvents(_selectedAppId!);
     }
     notifyListeners();

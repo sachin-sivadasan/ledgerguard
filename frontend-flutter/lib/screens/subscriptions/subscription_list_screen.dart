@@ -70,9 +70,7 @@ class _SubscriptionListScreenState extends State<SubscriptionListScreen>
     final dateFmt = DateFormat('MMM d, y');
     final appsList = context.watch<AppsProvider>().apps;
     final showAppFilter = appsList.length > 1;
-    final totalLabel = provider.demoMode
-        ? '${subs.length} subscriptions'
-        : '${provider.totalCount} subscriptions';
+    final totalLabel = '${provider.totalCount} subscriptions';
 
     return LgPage(
       title: 'Subscriptions',
@@ -213,7 +211,7 @@ class _SubscriptionListScreenState extends State<SubscriptionListScreen>
           ),
 
           // Load More
-          if (provider.hasMore && !provider.demoMode)
+          if (provider.hasMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s400),
               child: Center(

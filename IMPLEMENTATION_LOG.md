@@ -3293,3 +3293,34 @@ guard tends to construct the same impossible input the guard assumes.
 of reading the Partner API schema to verify an unrelated claim. F138 (recovery dropping the
 lookback) came out of a reviewer asking what recovery rebuilds a payload from. F134's real fix
 came out of reading the wave comment that explains why the flat version cannot work.
+
+---
+
+## F144/F145 — Routing the subscription detail endpoints (2026-12-22)
+
+`SubscriptionDetailService.GetPaymentHistory` and `.GetRiskTimeline` were built and tested.
+The handlers for them were built and tested. Neither was reachable: no route, and the
+service was never constructed in `main.go`. The Flutter client papered over the gap with a
+fabricated payment ledger rendered, ungated, against real store names — so the omission was
+invisible from both ends until the fabrication was deleted (Stage B3).
+
+**What this change does**
+
+| Layer | Before | After |
+|---|---|---|
+| `router.go` | no route | `GET /{appID}/subscriptions/{subscriptionID}/history` and `/risk-timeline` |
+| `main.go` | `detailService` nil → 503 | constructed from `subscriptionRepo` + `txRepo` + `subscriptionEventRepo` |
+| handlers | subscription UUID straight off the URL | app resolved from `{appID}`, subscription's `AppID` checked against it |
+
+**Routing it as-is would have shipped a cross-tenant IDOR.** Both handlers parsed a
+subscription UUID from the URL and handed it to a service that scopes by the `AppID` it
+reads *off the subscription itself* — self-consistent, and no authorization at all. Any
+authenticated developer holding any subscription UUID could have read another account's
+payment history. It never mattered while the routes did not exist, which is the sharp edge
+of F145: **unwired code does not get the authorization review that wired code gets.**
+
+**The denial test passed for the wrong reason first.** It seeded `mockSubscriptionRepo`'s
+`subscriptions` list, but `FindByID` returns the singular `subscription` field — so the 404
+it asserted came from the not-found branch, and the test passed with the tenant check
+mutated to a no-op. Fixed; the mutation now fails at 503, which is the guard being skipped.
+That is the seventh instance this cycle of a test constructing the input its guard assumes.

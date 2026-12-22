@@ -313,6 +313,16 @@ func run() error {
 		if shopRepo != nil {
 			subscriptionHandler.SetShopRepo(shopRepo)
 		}
+		// Payment history and risk timeline are served by the detail service. Without
+		// this the two routes answer 503 — they were registered but unwired (F145).
+		if txRepo != nil && subscriptionEventRepo != nil {
+			subscriptionHandler.SetDetailService(appservice.NewSubscriptionDetailService(
+				subscriptionRepo, txRepo, subscriptionEventRepo,
+			))
+			zap.L().Info("Subscription detail service initialized")
+		} else {
+			zap.L().Warn("Subscription detail service skipped — transaction or event repo unavailable; /history and /risk-timeline will return 503")
+		}
 		zap.L().Info("Subscription handler initialized")
 	}
 

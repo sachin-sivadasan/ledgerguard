@@ -1256,3 +1256,78 @@ func TestSubscriptionHandler_List_CombinedFilters(t *testing.T) {
 func (m *mockAppRepoForSub) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
 	return nil
 }
+
+// Payment history and the risk timeline must be refused for another tenant's
+// subscription.
+//
+// Both handlers were written, tested at the service layer, and NEVER ROUTED
+// (F144) — and neither authorizes. They parse a subscription UUID straight off
+// the URL and hand it to the detail service, which scopes by the AppID it reads
+// off the subscription itself: self-consistent, and no authorization at all. So
+// any authenticated developer holding any subscription UUID could read another
+// account's payment history.
+//
+// That never mattered while the routes did not exist, which is the sharp edge
+// of F145: unwired code does not get the authorization review that wired code
+// gets, so "just register the route" is the dangerous way to close one of these.
+//
+// The routed sibling GetByID does it correctly — resolveAppFromRequest, then
+// assert the subscription belongs to that app — and these now match it.
+func TestSubscriptionHandler_DetailEndpoints_DenyAnotherTenant(t *testing.T) {
+	mine := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	myApp := &entity.App{
+		ID:               uuid.New(),
+		PartnerAccountID: mine.ID,
+		Name:             "My App",
+		PartnerAppID:     "gid://partners/App/1",
+	}
+
+	// A subscription belonging to somebody else's app entirely.
+	theirSub := &entity.Subscription{
+		ID:              uuid.New(),
+		AppID:           uuid.New(), // not myApp.ID
+		MyshopifyDomain: "their-store.myshopify.com",
+	}
+
+	for name, call := range map[string]func(*SubscriptionHandler, http.ResponseWriter, *http.Request){
+		"payment history": (*SubscriptionHandler).GetPaymentHistory,
+		"risk timeline":   (*SubscriptionHandler).GetRiskTimeline,
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := NewSubscriptionHandler(
+				// `subscription` is what FindByID returns. Setting only the
+				// `subscriptions` list leaves FindByID nil, and the handler's
+				// not-found branch then answers 404 without ever reaching the
+				// tenant check — the test would pass with the check deleted.
+				&mockSubscriptionRepo{subscription: theirSub},
+				&mockPartnerRepoForSub{account: mine},
+				&mockAppRepoForSub{app: myApp},
+			)
+
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			user := &entity.User{ID: mine.UserID, Role: valueobject.RoleOwner}
+			ctx := contextWithUser(req.Context(), user)
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("appID", myApp.ID.String())
+			rctx.URLParams.Add("subscriptionID", theirSub.ID.String())
+			ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
+			req = req.WithContext(ctx)
+
+			rec := httptest.NewRecorder()
+			call(handler, rec, req)
+
+			// 404, specifically — not merely "some error". With no detail service
+			// wired these handlers return 503, so `code >= 400` would pass without
+			// any authorization being performed at all. That is the trap this
+			// project keeps hitting, so the assertion names the status.
+			//
+			// 404 rather than 403, matching resolveAppFromRequest: telling a
+			// caller "that exists but is not yours" confirms another tenant's
+			// subscription exists.
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s for another tenant's subscription returned %d, want 404 — a developer holding any subscription UUID could read it",
+					name, rec.Code)
+			}
+		})
+	}
+}

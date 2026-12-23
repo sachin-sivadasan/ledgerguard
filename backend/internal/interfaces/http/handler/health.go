@@ -21,12 +21,34 @@ type SchemaChecker interface {
 
 type HealthHandler struct {
 	db DBChecker
+
+	// authReported is set once WithAuthConfigured has been called; handlers
+	// built without it keep the previous response shape exactly, so an
+	// existing deployment's health check does not change meaning on upgrade.
+	authReported   bool
+	authConfigured bool
+}
+
+// WithAuthConfigured tells the health check whether Firebase auth came up.
+//
+// It matters because when it did not, main.go continues with a nil auth
+// middleware and the router never registers ANY of the authenticated route
+// groups. The host then serves /health 200 while every human-facing endpoint
+// answers 404, and the Revenue API keeps working because its key middleware
+// has no Firebase dependency — so nothing looks broken from the outside
+// (F88). This is the same reasoning as the dirty-schema check below: the
+// monitor is the only thing watching.
+func (h *HealthHandler) WithAuthConfigured(ok bool) *HealthHandler {
+	h.authReported = true
+	h.authConfigured = ok
+	return h
 }
 
 type HealthResponse struct {
 	Status   string `json:"status"`
 	Database string `json:"database"`
 	Schema   string `json:"schema,omitempty"`
+	Auth     string `json:"auth,omitempty"`
 }
 
 func NewHealthHandler(db DBChecker) *HealthHandler {
@@ -69,6 +91,17 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 					resp.Schema = fmt.Sprintf("migrated (v%d)", version)
 				}
 			}
+		}
+	}
+
+	if h.authReported {
+		if h.authConfigured {
+			resp.Auth = "configured"
+		} else {
+			resp.Status = "degraded"
+			resp.Auth = "NOT configured — every authenticated route is absent from this host; " +
+				"check that firebase-credentials.json is present and mounted"
+			statusCode = http.StatusServiceUnavailable
 		}
 	}
 

@@ -57,7 +57,15 @@ func (e *AESEncryptor) Decrypt(ciphertext []byte) ([]byte, error) {
 	nonce, ciphertext := ciphertext[:nonceSize], ciphertext[nonceSize:]
 	plaintext, err := e.gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt: %w", err)
+		// GCM authenticates, so a wrong key and a corrupt ciphertext are
+		// indistinguishable here by construction — and the caller's symptom is
+		// "every sync fails", which points nowhere near the key. The one way
+		// this happens in practice is restoring a database dump and then
+		// generating a fresh ENCRYPTION_MASTER_KEY: the rows survive and
+		// become permanently unreadable, with no rotation path (F87).
+		return nil, fmt.Errorf("failed to decrypt — the ENCRYPTION_MASTER_KEY does not match the key this data was encrypted with "+
+			"(this is what happens when a database is restored and a fresh key is generated; see docs/DISASTER_RECOVERY.md §2), "+
+			"or the ciphertext is corrupt — GCM cannot tell these apart: %w", err)
 	}
 
 	return plaintext, nil

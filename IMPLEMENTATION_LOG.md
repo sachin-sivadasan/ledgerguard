@@ -3499,3 +3499,77 @@ they were written. Correcting them would destroy the evidence of why these claim
 non-record document reintroduces one of the three specific false claims, and separately if
 CLAUDE.md §13 stops mentioning `RiskFromStatusAndTiming`, `UNINSTALLED`, `AtLeast(timing)` or
 `UNKNOWN`. Mutation-verified three ways.
+
+---
+
+## F87 + F88 — the two ways following the DR runbook breaks the rebuild (2026-12-23)
+
+Both are failures of a document, and both needed code as well, because in each case the system
+was built to fail quietly in exactly the situation the runbook created.
+
+### F87 — "generate a fresh ENCRYPTION_MASTER_KEY" destroys restored tokens
+
+Correct advice after total loss. Catastrophic after restoring §5's own dump: every
+`partner_accounts.encrypted_access_token` row stays in place and becomes **permanently
+unreadable**. GCM authenticates, so a wrong key is indistinguishable from corruption. There is
+no rotation or re-encryption path — the only recovery is every user re-pasting their Partner
+API token, and the symptom is *every sync fails*, which points nowhere near the key.
+
+The contradiction was one-sided: `deploy/.env.example` always said "Only generate a new one for
+a fresh DB with no encrypted data". The runbook was written for total loss and never revisited
+when §5 added backups.
+
+- §2a now branches explicitly on fresh-vs-restore, in a table.
+- §5's Restore block warns **before** the command, because there is no way back after.
+- `AESEncryptor.Decrypt` names the cause: the key not matching, the restore scenario that
+  produces it, and that GCM cannot distinguish it from corruption. One change covers all four
+  decrypt sites.
+
+### F88 — the host boots with no authenticated routes and looks healthy
+
+`firebase-credentials.json` is bind-mounted, gitignored, and in **no database dump**, so a
+rebuild from GitHub plus a restore cannot produce it — and §2 never mentioned it. Missing →
+`NewFirebaseAuthService` fails → `main.go` warns and continues → `authMW` stays nil → **none**
+of the authenticated route groups are registered.
+
+Three things conspired to make that silent, and each is now fixed:
+
+| Was | Now |
+|---|---|
+| `/health` → `200 ok` | reports `auth`, and **503 degraded** when the router registered no authenticated groups |
+| unregistered path → bare `404 page not found` (text/plain), which the client renders as "Connect Your First App" (F53) | **503** with the reason and the file to check |
+| boot log at **Warn**, "authentication will not work" | **Error**, naming the consequence — every authenticated route absent — and the fix |
+
+The Revenue API kept serving throughout, because `APIKeyAuthMW` has no Firebase dependency. So
+the integrator surface was up while every human-facing route was gone, which is why nothing
+looked broken from outside.
+
+**Deliberately still non-fatal.** Refusing to boot would also take down the Revenue API and the
+health endpoint an operator needs in order to see what is wrong. Health reports it as degraded
+instead, which is what a monitor watches.
+
+`/health` is derived from `authMW != nil`, not from Firebase alone — a missing `userRepo`
+produces the same outcome, and the signal should match what the router actually did.
+
+### Also fixed, because it sits in the sections being edited
+
+**F90 (first half)** — §2 said `.env` goes in `deploy/cohost/`. `deploy/cohost/README.md` and
+`scripts/backup/install-backup.sh` both use the **repo root**, and the installer exits
+`env file not found` otherwise. The runbook also told you to "grep the compose for the full
+list" of env values, which surfaces none of the five `BACKUP_*` values, since the scripts read
+them and no compose file mentions them. Both corrected; the `ELASTIC_PASSWORD` half is
+untouched and still open.
+
+### Still open, same document
+
+F89 (the off-box backup gate is skipped when `BACKUP_REMOTE` is unset — the shipped default),
+F92 (§0's loss classification), F93 (the restore test covers 5 of 27 tables, and not
+`partner_accounts`). Not folded in: each needs script changes with their own tests, and this
+change is already two findings wide.
+
+### Verification
+
+Three mutations, each failing a different test for its own reason: the router never
+recognising the missing-auth case, health ignoring the auth flag, and the decrypt error
+reverted to `message authentication failed`. One mutation produced only a syntax error and was
+redone behaviourally. Backend suite green.

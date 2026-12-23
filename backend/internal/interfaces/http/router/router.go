@@ -1,7 +1,9 @@
 package router
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
@@ -83,6 +85,29 @@ type Config struct {
 
 func New(cfg Config) *chi.Mux {
 	r := chi.NewRouter()
+
+	// Every authenticated route group below is registered only when AuthMW is
+	// non-nil. When Firebase credentials are missing, main.go logs and carries
+	// on, so those paths simply do not exist — and chi's default answer was a
+	// bare `404 page not found` in text/plain, which the client renders as
+	// "Connect Your First App". A rebuilt host with no credentials file was
+	// therefore indistinguishable from a brand-new account (F88).
+	//
+	// A 404 is a claim about the resource; this is a claim about the host.
+	authUnavailable := cfg.AuthMW == nil
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if authUnavailable && strings.HasPrefix(req.URL.Path, "/api/v1/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "authentication is not configured on this host, so no authenticated routes are registered — " +
+					"check that firebase-credentials.json is present and mounted (see docs/DISASTER_RECOVERY.md §2)",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+	})
 
 	// CORS configuration
 	r.Use(cors.Handler(cors.Options{

@@ -109,8 +109,20 @@ func run() error {
 	var firebaseAuth *external.FirebaseAuthService
 	firebaseAuth, err = external.NewFirebaseAuthService(ctx, cfg.Firebase.CredentialsFile, cfg.Firebase.CheckRevoked)
 	if err != nil {
-		zap.L().Warn("Firebase Auth not configured", zap.Error(err))
-		zap.L().Info("Authentication will not work without Firebase configuration")
+		// Error, not Warn: this is not a degraded feature, it is the whole
+		// authenticated surface. authMW stays nil below, so NONE of the
+		// guarded route groups are registered — while /health stayed green and
+		// the Revenue API kept serving, because its key middleware has no
+		// Firebase dependency. A rebuilt host looked like a new account (F88).
+		//
+		// Deliberately still non-fatal: refusing to boot would also take down
+		// the Revenue API and the health endpoint an operator needs to see
+		// what is wrong. /health now reports it and unregistered /api/v1 paths
+		// answer 503 with the reason.
+		zap.L().Error("Firebase Auth FAILED to initialize — every authenticated route will be absent from this host",
+			zap.String("credentials_file", cfg.Firebase.CredentialsFile),
+			zap.String("fix", "ensure firebase-credentials.json exists and is mounted — see docs/DISASTER_RECOVERY.md §2"),
+			zap.Error(err))
 	} else {
 		zap.L().Info("Firebase Auth initialized", zap.Bool("token_revocation_check", cfg.Firebase.CheckRevoked))
 	}
@@ -953,7 +965,18 @@ func run() error {
 		}
 		authMW = authMiddleware.Authenticate
 		zap.L().Info("auth middleware initialized", zap.Bool("require_email_verified", cfg.Firebase.RequireEmailVerified))
+	} else {
+		zap.L().Error("auth middleware NOT initialized — every authenticated route will be absent from this host",
+			zap.Bool("firebase_auth", firebaseAuth != nil),
+			zap.Bool("user_repo", userRepo != nil),
+			zap.String("fix", "see docs/DISASTER_RECOVERY.md §2"))
 	}
+
+	// Report the real thing to /health: whether the router will register the
+	// authenticated groups at all. Derived from authMW rather than from
+	// Firebase alone, because a missing userRepo produces the same outcome
+	// (F88).
+	healthHandler.WithAuthConfigured(authMW != nil)
 
 	// Initialize admin middleware. /admin is the cross-tenant operator surface,
 	// so it is gated on an explicit email allowlist, not on an org role: every

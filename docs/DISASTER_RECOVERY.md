@@ -22,19 +22,78 @@ never cost data again.**
 - **Set up auto-pay / a card on file** so a missed invoice can't terminate the box again.
 
 ## 2. Deploy from GitHub
+
+> **Read §2a before filling `.env`.** Two values in it can cause silent, permanent damage,
+> and both were previously mis-specified here (F87, F88).
+
 ```bash
 git clone <repo> ledgerguard && cd ledgerguard
-cp deploy/.env.example deploy/cohost/.env   # then fill every value (see below)
-docker compose --env-file deploy/cohost/.env -f deploy/cohost/docker-compose.cohost.yml up -d --build
+cp deploy/.env.example .env   # REPO ROOT — then fill every value (see below)
+docker compose --env-file $PWD/.env -f deploy/cohost/docker-compose.cohost.yml up -d --build
 docker builder prune -f && docker image prune -f   # disk hygiene (ADR-049)
 ```
-**`.env` values to set** (grep the compose for the full list): `DB_NAME/DB_USER/DB_PASSWORD`,
-`REDIS_PASSWORD`, `ENCRYPTION_MASTER_KEY`, `INTERNAL_KEY`, `OPENAI_API_KEY/MODEL`,
-`QUEUE_ENABLED/NUM_WORKERS/FULL_SYNC_WORKERS`, `RAZORPAY_*`, `SHOPIFY_*`, `ELASTIC_PASSWORD`.
-- **`ENCRYPTION_MASTER_KEY`:** generate a **fresh** key — the old ciphertext (Shopify tokens)
-  is gone anyway; users re-enter tokens, which get encrypted with the new key.
+
+> `.env` lives at the **repo root**, not `deploy/cohost/`. `--env-file` is required because
+> Compose otherwise looks beside the `-f` file. `scripts/backup/install-backup.sh` reads
+> `$REPO_DIR/.env` and exits `env file not found` otherwise, and `deploy/cohost/README.md`
+> agrees. *This runbook said `deploy/cohost/.env` and contradicted both (F90).*
+
+**`.env` values to set:** `DB_NAME/DB_USER/DB_PASSWORD`, `REDIS_PASSWORD`,
+`ENCRYPTION_MASTER_KEY`, `INTERNAL_KEY`, `OPENAI_API_KEY/MODEL`,
+`QUEUE_ENABLED/NUM_WORKERS/FULL_SYNC_WORKERS`, `RAZORPAY_*`, `SHOPIFY_*`.
+
+Plus the five **`BACKUP_*`** values used by §5 — `BACKUP_DIR`, `BACKUP_REMOTE`,
+`BACKUP_MIN_BYTES`, `BACKUP_RETAIN_DAYS`, `BACKUP_HEARTBEAT_URL`. They are read by the scripts,
+appear in **no compose file**, and so "grep the compose for the full list" surfaces none of
+them. `BACKUP_REMOTE` in particular: see §5's warning about the shipped default.
+
 - **Migrations run automatically** on API startup (`cmd/server/main.go` → `migrator.Up()` when
   `MigrationsPath` is set), so the schema is created on first boot. Confirm in the logs.
+
+### 2a. The two values that can cause permanent, silent damage
+
+**`ENCRYPTION_MASTER_KEY` — the branch depends on whether you are restoring.**
+
+| Situation | What to do |
+|---|---|
+| **Fresh/empty database** (total loss, nothing to restore) | Generate a **fresh** key. The old ciphertext is gone; users re-enter tokens and they are encrypted with the new one. |
+| **Restoring a dump from §5** | **Reuse the key the dump was encrypted with.** Nothing else will do. |
+
+Generating a fresh key on top of a restored dump leaves every
+`partner_accounts.encrypted_access_token` row **in place and permanently unreadable**. GCM
+authenticates, so a wrong key is indistinguishable from corruption; there is no rotation or
+re-encryption path, and the only recovery is every user re-pasting their Partner API token. The
+symptom is that **every sync fails**, which points nowhere near the key — the decrypt error now
+says so explicitly.
+
+*This runbook previously said "generate a fresh key" unconditionally. That was written for total
+loss and never revisited when §5 added backups (F87). `deploy/.env.example` always had it
+right: "Only generate a new one for a fresh DB with no encrypted data."*
+
+**`firebase-credentials.json` — not in any dump, and not in git.**
+
+```bash
+# bind-mounted by docker-compose.cohost.yml; the container will not have it otherwise
+ls -l firebase-credentials.json   # repo root, gitignored
+```
+
+Get it from the Firebase console (project `ledgerguard-c7557`) → Project settings → Service
+accounts → Generate new private key. It is **gitignored and in no database dump**, so a rebuild
+from GitHub + a restore will not produce it.
+
+Without it `NewFirebaseAuthService` fails, the API **continues to boot**, the auth middleware
+stays nil, and **none of the authenticated route groups are registered**. Until 2026-12-23 that
+was silent: `/health` answered `200 ok`, unregistered paths answered a bare `404 page not
+found`, which the client renders as "Connect Your First App", and the Revenue API kept serving
+because its key middleware has no Firebase dependency. So the host looked like a new account
+(F88). It now fails loudly:
+
+```bash
+curl -s https://api.ledgerspear.com/health | jq
+# {"status":"degraded","auth":"NOT configured — every authenticated route is absent ..."}  → 503
+curl -s https://api.ledgerspear.com/api/v1/apps
+# {"error":"authentication is not configured on this host ..."}                            → 503
+```
 
 ## 3. DNS + TLS
 - Point **`api.ledgerspear.com`** A record at the new host IP.
@@ -54,8 +113,16 @@ docker builder prune -f && docker image prune -f   # disk hygiene (ADR-049)
    deterministic). Historical snapshots start accumulating again from now.
 4. Re-create any API keys, plan labels, and notification preferences (small, manual).
 
-**Verify:** `curl -sf https://api.ledgerspear.com/health` → ok; an app dashboard shows synced
-MRR/subscriptions after the full sync completes.
+**Verify:**
+```bash
+curl -s https://api.ledgerspear.com/health | jq
+# status must be "ok" AND auth must be "configured".
+# "degraded" with an auth message = firebase-credentials.json is missing (§2a).
+curl -s -o /dev/null -w '%{http_code}\n' https://api.ledgerspear.com/api/v1/apps
+# 401 = healthy (auth is on, you just have no token). 503 = no auth configured.
+# 404 = you are on a build from before 2026-12-23; see §2a.
+```
+Then an app dashboard shows synced MRR/subscriptions after the full sync completes.
 
 ## 5. Backups going forward (so this never recurs)
 
@@ -98,12 +165,26 @@ sudo BACKUP_ENV_FILE=$PWD/.env /usr/local/sbin/lg-pg-backup
 
 ### Restore
 
+> **Before restoring: `ENCRYPTION_MASTER_KEY` must be the key this dump was taken under.**
+> Restoring with a different key leaves every encrypted Shopify token in place and permanently
+> unreadable — see §2a. Check it *first*; there is no way back afterwards.
+
 ```bash
 # non-destructive: restores into a throwaway database and drops it
 sudo bash scripts/backup/restore-check.sh
 # the real thing, into the live database
 gunzip -c /var/backups/lg/lg-YYYY-MM-DD.sql.gz | \
   docker exec -i ledgerguard-db psql -U "$DB_USER" -d "$DB_NAME"
+```
+
+After restoring, confirm the key actually matches before telling anyone it worked — a
+successful restore and an unreadable-token restore look identical until the first sync:
+
+```bash
+curl -s -X POST https://api.ledgerspear.com/api/v1/sync/enqueue/<appID>?type=full \
+  -H "Authorization: Bearer <token>"
+docker logs ledgerguard-api 2>&1 | grep -i "ENCRYPTION_MASTER_KEY"
+# any hit here means the key is wrong and every token must be re-entered
 ```
 
 **Do the restore test quarterly.** Put it in a calendar, because nothing else will remind

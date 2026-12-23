@@ -1,6 +1,35 @@
 # Sync pipeline
 
 Verified against ledgerguard@411b7b1, 2026-12-16.
+Re-verified against ledgerguard@de15eef, 2026-12-24.
+
+> **The periodic producer changed shape, 2026-12-24 (ADR-059/060, F96–F98, F139–F141).**
+> This chain's CONSUMER block says the `DailyCatchupScheduler` enqueues `transaction_sync` +
+> `event_sync` with a 2-day lookback, and that **"nothing schedules a `full_sync`"**. Both
+> halves are now false, and the second was the load-bearing one: the nightly is **one
+> orchestrated `full_sync` per app** (`daily_catchup_scheduler.go:170-192`), carrying the
+> lookback down to its children. That matters because `status_sync` was reachable *only*
+> through `full_sync`, so under the old shape no scheduled run ever reconciled status — the
+> thing ⑰ of `ledger-rebuild.md` independently complained about from the other end.
+>
+> Five of this chain's ⚠ have since been closed, and the fixes are worth naming because
+> three of them changed what the pipeline can *say about itself*:
+> - **F97** — ㉖'s Detail says the list endpoint returns the DB columns "with no Redis
+>   overlay", so the parent's progress was invisible. There is an overlay now
+>   (`queue_sync_service.go:255-265`), and it overlays rather than replaces, so a terminal
+>   job's final counts stand.
+> - **F98** — three processors wrote a `completed_items` that was not a count of work done.
+> - **F141** — `partial_failure` was written by one place and consumed by none.
+> - **F140** — `waitForChildren` had no wall-clock bound; its exits were all-children-done
+>   or context cancellation, so a wedged child held a worker forever
+>   (`full_sync_processor.go:27`, and see ㉓).
+> - **F96** — a panicked job released nothing and stayed locked; the worker recovers now
+>   (`worker.go:104`, `:167`).
+> - **F139** — a duplicate or stuck job silently suppressed an app's entire nightly.
+>
+> **Still open and still as written:** ㉓'s observation that Waves 2 and 3 have no
+> empty-child-list guard, and ㉔'s three client-side ⚠ (no completion signal; the poll is
+> started only by the Apps screen; `AppSyncState.lastSyncAt` is permanently null).
 
 **This chain explains why one click on "Sync" turns into a Redis list, two worker pools, a
 Lua-scripted lock, a heartbeat, a two-pass crash recovery and a three-wave child-job order
@@ -372,12 +401,15 @@ is the question this document exists for, and the premise it was written from wa
 
 CONSUMER: the Flutter app, which turns the chain into one bar and one Cancel button (㉖) and
           reloads the open screen (㉗). Also the DailyCatchupScheduler
-          (application/scheduler/daily_catchup_scheduler.go:115-154), enqueueing
-          transaction_sync + event_sync with a 2-day lookback at 03:00 UTC per app — and in
-          queue mode the ONLY periodic producer, since the 12-hour full-sync scheduler is
-          skipped whenever QUEUE_ENABLED is on (main.go:292-299). Nothing schedules a
-          full_sync: they happen on a click, or on first app selection (ADR-024, TriggerSync
-          at queue_sync_service.go:152-158).
+          (application/scheduler/daily_catchup_scheduler.go:115-192) — in queue mode the
+          ONLY periodic producer, since the 12-hour full-sync scheduler is skipped whenever
+          QUEUE_ENABLED is on (main.go:292-299).
+          ⚠ Corrected 2026-12-24 (ADR-059). This read "enqueueing transaction_sync +
+            event_sync with a 2-day lookback at 03:00 UTC per app" and "Nothing schedules a
+            full_sync". The scheduler now enqueues ONE orchestrated full_sync per app
+            (:170-192), which inherits the lookback and dispatches the waves itself. The
+            old shape meant status_sync — reachable only through full_sync — was never
+            reached by any scheduled run, so no nightly ever reconciled a cancellation.
 ```
 
 ## The "Bug N fix" guards — what they are, and what the number means

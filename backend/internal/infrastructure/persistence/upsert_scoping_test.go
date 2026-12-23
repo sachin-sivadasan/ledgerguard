@@ -8,39 +8,58 @@ import (
 	"testing"
 )
 
-// Every table in THIS package that carries both app_id and shopify_gid is
-// per-app data. The scan is package-local by design and does not reach
-// internal/revenue_api/.../usage_status_repository.go, which still has the same
-// unscoped upsert on a table with no app_id column at all — tracked as F70 in
-// docs/DERIVATION_FINDINGS.md, since fixing it needs a schema change. An ON CONFLICT on shopify_gid alone makes one app's upsert
-// update ANOTHER app's row — silently, with no error — so a sync that reports
-// success can move rows between tenants (ADR-048, migrations 45 and 48).
+// Every table carrying both app_id and shopify_gid is per-app data. An
+// ON CONFLICT on shopify_gid alone makes one app's upsert update ANOTHER
+// app's row — silently, with no error — so a sync that reports success can
+// move rows between tenants (ADR-048, migrations 45, 48 and 52).
+//
+// The scan used to be package-local, and its own comment recorded that it
+// therefore did not reach internal/revenue_api/.../usage_status_repository.go
+// — which had the same unscoped upsert on a table with no app_id column at
+// all. That exemption is why F70 survived the fix for F4: the guard knew about
+// the second instance and was scoped not to look at it. It now walks the whole
+// backend tree, so a third instance in a third package cannot hide the same
+// way (F70, fixed by migration 000052).
 //
 // This guards the shape rather than the database, because this package has no
 // DB harness: the mistake is easy to reintroduce by copying a nearby query.
 func TestUpsertsAreScopedByAppID(t *testing.T) {
 	unscoped := regexp.MustCompile(`ON CONFLICT \(shopify_gid\)`)
 
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("read package dir: %v", err)
-	}
-
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Clean(name))
+	scanned := 0
+	err := filepath.Walk(filepath.Join("..", "..", ".."), func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+			return nil
 		}
+		if info.IsDir() {
+			switch info.Name() {
+			case ".git", "node_modules", "vendor", "build", ".dart_tool":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		src, readErr := os.ReadFile(filepath.Clean(path))
+		if readErr != nil {
+			return nil
+		}
+		scanned++
 		for i, line := range strings.Split(string(src), "\n") {
 			if unscoped.MatchString(line) {
-				t.Errorf("%s:%d: ON CONFLICT (shopify_gid) is not app-scoped; use (app_id, shopify_gid)", name, i+1)
+				t.Errorf("%s:%d: ON CONFLICT (shopify_gid) is not app-scoped; use (app_id, shopify_gid)", path, i+1)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
 	}
+	if scanned == 0 {
+		t.Fatal("scanned no files; the guard would pass vacuously")
+	}
+	t.Logf("scanned %d Go files for unscoped shopify_gid upserts", scanned)
 }
 
 // readSource returns a file from this package, for the shape guards below.

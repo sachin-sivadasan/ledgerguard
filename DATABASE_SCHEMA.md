@@ -838,3 +838,28 @@ migration interrupted after the constraint is built leaves version 50 dirty and 
 fails with "already exists". Migrations 45, 48 and 49 guard the same way.
 
 **Not yet run against a database**, as with every migration since 000045.
+
+## Migration 000052 — `api_usage_status.app_id` (2026-12-24)
+
+Adds `app_id UUID NOT NULL` to `api_usage_status` and moves its unique index from
+`(shopify_gid)` to `(app_id, shopify_gid)`.
+
+**Why.** The table had **no `app_id` column at all**, and its upsert conflicted on `shopify_gid`
+over a globally unique index. When the same Shopify usage-record GID appears under two
+LedgerGuard apps, one app's read-model rebuild silently overwrote the other's row — in the read
+model the **public Revenue API** serves, so the loss surfaces in a paying consumer's
+reconciliation. Same defect as ADR-048 (subscriptions) and migration 48 (transactions); it was
+left open because fixing it needs a schema change (F70).
+
+**Backfill.** `app_id` is derived from `subscriptions.app_id` via the existing `subscription_id`.
+Rows whose subscription no longer exists are **deleted**: `NOT NULL` is required because Postgres
+treats NULLs as distinct in a unique index, so `(NULL, gid)` rows would never conflict and the
+overwrite bug would survive for exactly the rows that could not be placed. Deleting is safe —
+this is a CQRS read model, and `ReadModelBuilder.RebuildForApp` repopulates it from the ledger.
+
+**Down.** Restores the global unique index, which **can fail** if two apps have since stored the
+same usage GID. That failure is correct: it is the state 000052 exists to permit.
+
+**Not changed: `partner_accounts.partner_id` is still not unique** (F84). Whether one Shopify
+Partner org may be connected by two LedgerGuard users is a product question; `FindByPartnerID`
+is now deterministic instead. See `future.md`.

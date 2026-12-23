@@ -223,10 +223,14 @@ func (b *ReadModelBuilder) transactionToUsageStatus(txn *domainEntity.Transactio
 		ShopifyGID:             usageGID,
 		SubscriptionShopifyGID: sub.ShopifyGID,
 		SubscriptionID:         sub.ID,
-		Billed:                 true, // If we have a transaction, it's billed
-		BillingDate:            &txn.TransactionDate,
-		AmountCents:            int(txn.NetAmountCents),
-		Description:            "", // Not stored in transaction
-		LastSyncedAt:           time.Now().UTC(),
+		// Required since migration 000052 (F70): the row is keyed on
+		// (app_id, shopify_gid), so an unset AppID would collide every app's
+		// usage under uuid.Nil.
+		AppID:        sub.AppID,
+		Billed:       true, // If we have a transaction, it's billed
+		BillingDate:  &txn.TransactionDate,
+		AmountCents:  int(txn.NetAmountCents),
+		Description:  "", // Not stored in transaction
+		LastSyncedAt: time.Now().UTC(),
 	}
 }

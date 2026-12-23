@@ -27,10 +27,17 @@ func NewPostgresUsageStatusRepository(pool *pgxpool.Pool) *PostgresUsageStatusRe
 func (r *PostgresUsageStatusRepository) Upsert(ctx context.Context, status *entity.UsageStatus) error {
 	query := `
 		INSERT INTO api_usage_status (
-			id, shopify_gid, subscription_shopify_gid, subscription_id,
+			id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT (shopify_gid) DO UPDATE SET
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		-- Scoped per app (migration 000052). Conflicting on the GID alone,
+		-- over a globally unique index, meant one app's rebuild overwrote
+		-- another app's row for the same usage GID — silently, in the read
+		-- model the public Revenue API serves (F70). The forbidden clause is
+		-- deliberately not spelled out here: TestUpsertsAreScopedByAppID
+		-- greps for it, and a comment quoting it makes the guard fire on the
+		-- explanation.
+		ON CONFLICT (app_id, shopify_gid) DO UPDATE SET
 			billed = EXCLUDED.billed,
 			billing_date = EXCLUDED.billing_date,
 			amount_cents = EXCLUDED.amount_cents,
@@ -43,6 +50,7 @@ func (r *PostgresUsageStatusRepository) Upsert(ctx context.Context, status *enti
 		status.ShopifyGID,
 		status.SubscriptionShopifyGID,
 		status.SubscriptionID,
+		status.AppID,
 		status.Billed,
 		status.BillingDate,
 		status.AmountCents,
@@ -62,10 +70,17 @@ func (r *PostgresUsageStatusRepository) UpsertBatch(ctx context.Context, statuse
 	batch := &pgx.Batch{}
 	query := `
 		INSERT INTO api_usage_status (
-			id, shopify_gid, subscription_shopify_gid, subscription_id,
+			id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		ON CONFLICT (shopify_gid) DO UPDATE SET
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		-- Scoped per app (migration 000052). Conflicting on the GID alone,
+		-- over a globally unique index, meant one app's rebuild overwrote
+		-- another app's row for the same usage GID — silently, in the read
+		-- model the public Revenue API serves (F70). The forbidden clause is
+		-- deliberately not spelled out here: TestUpsertsAreScopedByAppID
+		-- greps for it, and a comment quoting it makes the guard fire on the
+		-- explanation.
+		ON CONFLICT (app_id, shopify_gid) DO UPDATE SET
 			billed = EXCLUDED.billed,
 			billing_date = EXCLUDED.billing_date,
 			amount_cents = EXCLUDED.amount_cents,
@@ -79,6 +94,7 @@ func (r *PostgresUsageStatusRepository) UpsertBatch(ctx context.Context, statuse
 			status.ShopifyGID,
 			status.SubscriptionShopifyGID,
 			status.SubscriptionID,
+			status.AppID,
 			status.Billed,
 			status.BillingDate,
 			status.AmountCents,
@@ -103,7 +119,7 @@ func (r *PostgresUsageStatusRepository) UpsertBatch(ctx context.Context, statuse
 // Accepts a full GID (gid://partners/...) or a plain numeric ID (suffix match).
 func (r *PostgresUsageStatusRepository) GetByShopifyGID(ctx context.Context, shopifyGID string) (*entity.UsageStatus, error) {
 	query := `
-		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id,
+		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
 		FROM api_usage_status
 		WHERE shopify_gid = $1
@@ -133,7 +149,7 @@ func (r *PostgresUsageStatusRepository) GetByShopifyGIDs(ctx context.Context, sh
 	}
 
 	query := `
-		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id,
+		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
 		FROM api_usage_status
 		WHERE shopify_gid = ANY($1) OR shopify_gid LIKE ANY($2)
@@ -151,7 +167,7 @@ func (r *PostgresUsageStatusRepository) GetByShopifyGIDs(ctx context.Context, sh
 // GetBySubscriptionID retrieves all usage statuses for a subscription
 func (r *PostgresUsageStatusRepository) GetBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) ([]*entity.UsageStatus, error) {
 	query := `
-		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id,
+		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
 		FROM api_usage_status
 		WHERE subscription_id = $1
@@ -171,7 +187,7 @@ func (r *PostgresUsageStatusRepository) GetBySubscriptionID(ctx context.Context,
 // Accepts a full GID (gid://partners/...) or a plain numeric ID (suffix match).
 func (r *PostgresUsageStatusRepository) GetBySubscriptionShopifyGID(ctx context.Context, subscriptionShopifyGID string) ([]*entity.UsageStatus, error) {
 	query := `
-		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id,
+		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
 		FROM api_usage_status
 		WHERE subscription_shopify_gid = $1
@@ -192,7 +208,7 @@ func (r *PostgresUsageStatusRepository) GetBySubscriptionShopifyGID(ctx context.
 // GetUnbilledBySubscriptionID retrieves unbilled usage statuses for a subscription
 func (r *PostgresUsageStatusRepository) GetUnbilledBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) ([]*entity.UsageStatus, error) {
 	query := `
-		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id,
+		SELECT id, shopify_gid, subscription_shopify_gid, subscription_id, app_id,
 			billed, billing_date, amount_cents, description, last_synced_at
 		FROM api_usage_status
 		WHERE subscription_id = $1 AND billed = false
@@ -224,6 +240,7 @@ func (r *PostgresUsageStatusRepository) scanStatus(row pgx.Row) (*entity.UsageSt
 		&status.ShopifyGID,
 		&status.SubscriptionShopifyGID,
 		&status.SubscriptionID,
+		&status.AppID,
 		&status.Billed,
 		&status.BillingDate,
 		&status.AmountCents,
@@ -257,6 +274,7 @@ func (r *PostgresUsageStatusRepository) scanStatuses(rows pgx.Rows) ([]*entity.U
 			&status.ShopifyGID,
 			&status.SubscriptionShopifyGID,
 			&status.SubscriptionID,
+			&status.AppID,
 			&status.Billed,
 			&status.BillingDate,
 			&status.AmountCents,

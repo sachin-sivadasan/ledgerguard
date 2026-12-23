@@ -12,11 +12,16 @@ type UsageStatus struct {
 	ShopifyGID             string // e.g., gid://shopify/AppUsageRecord/456
 	SubscriptionShopifyGID string // Parent subscription GID
 	SubscriptionID         uuid.UUID
-	Billed                 bool
-	BillingDate            *time.Time
-	AmountCents            int
-	Description            string
-	LastSyncedAt           time.Time
+	// AppID is the owning app. Added with migration 000052 (F70): without it
+	// the table was keyed globally on shopify_gid, so two apps sharing a usage
+	// record GID silently overwrote each other's row in the public Revenue
+	// API's read model.
+	AppID        uuid.UUID
+	Billed       bool
+	BillingDate  *time.Time
+	AmountCents  int
+	Description  string
+	LastSyncedAt time.Time
 }
 
 // NewUsageStatus creates a new usage status

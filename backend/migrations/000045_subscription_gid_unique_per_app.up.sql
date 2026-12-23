@@ -11,7 +11,7 @@
 -- after the ADD leaves this version dirty and the retry fails with "already
 -- exists" — the state §12 of docs/GCP_SETUP_LOG.md exists to clean up by hand.
 -- Dropping the constraint this migration ADDS (not only the legacy one it
--- replaces) is half of what this file needs; the CREATE UNIQUE INDEX below needs its own
+-- replaces) is half of what this file needs; the CREATE UNIQUE INDEX IF NOT EXISTS below needs its own
 -- IF NOT EXISTS, and did not have one until F129. Migration 49's comment claimed 45
 -- and 48 already guarded this way; they did not, because each drops a
 -- differently named legacy constraint and adds a new one (F128).

@@ -16,19 +16,19 @@ CREATE TABLE api_subscription_status (
 );
 
 -- Unique index on Shopify GID (primary lookup)
-CREATE UNIQUE INDEX idx_api_sub_status_gid ON api_subscription_status(shopify_gid);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_sub_status_gid ON api_subscription_status(shopify_gid);
 
 -- Index for app-level queries
-CREATE INDEX idx_api_sub_status_app ON api_subscription_status(app_id);
+CREATE INDEX IF NOT EXISTS idx_api_sub_status_app ON api_subscription_status(app_id);
 
 -- Index for risk state filtering
-CREATE INDEX idx_api_sub_status_risk ON api_subscription_status(app_id, risk_state);
+CREATE INDEX IF NOT EXISTS idx_api_sub_status_risk ON api_subscription_status(app_id, risk_state);
 
 -- Index for domain lookups
-CREATE INDEX idx_api_sub_status_domain ON api_subscription_status(myshopify_domain);
+CREATE INDEX IF NOT EXISTS idx_api_sub_status_domain ON api_subscription_status(myshopify_domain);
 
 -- Index for sync timestamp
-CREATE INDEX idx_api_sub_status_sync ON api_subscription_status(last_synced_at);
+CREATE INDEX IF NOT EXISTS idx_api_sub_status_sync ON api_subscription_status(last_synced_at);
 
 -- Comment on table
 COMMENT ON TABLE api_subscription_status IS 'CQRS read model for subscription payment status. Populated after ledger sync.';

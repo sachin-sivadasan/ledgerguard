@@ -13,4 +13,4 @@ CREATE TABLE shops (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX idx_shops_domain ON shops(myshopify_domain);
+CREATE INDEX IF NOT EXISTS idx_shops_domain ON shops(myshopify_domain);

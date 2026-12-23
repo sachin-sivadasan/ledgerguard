@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS app_plan_labels (
     UNIQUE (app_id, billing_interval, price_cents)
 );
 
-CREATE INDEX idx_app_plan_labels_app_id ON app_plan_labels(app_id);
+CREATE INDEX IF NOT EXISTS idx_app_plan_labels_app_id ON app_plan_labels(app_id);

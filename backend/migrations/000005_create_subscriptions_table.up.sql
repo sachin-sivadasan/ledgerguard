@@ -17,16 +17,16 @@ CREATE TABLE subscriptions (
 );
 
 -- Index for app and status queries
-CREATE INDEX idx_subscriptions_app_status ON subscriptions(app_id, status);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_app_status ON subscriptions(app_id, status);
 
 -- Index for risk state queries
-CREATE INDEX idx_subscriptions_app_risk ON subscriptions(app_id, risk_state);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_app_risk ON subscriptions(app_id, risk_state);
 
 -- Index for domain lookups
-CREATE INDEX idx_subscriptions_domain ON subscriptions(myshopify_domain);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_domain ON subscriptions(myshopify_domain);
 
 -- Index for expected charge date (for identifying at-risk subscriptions)
-CREATE INDEX idx_subscriptions_expected_charge ON subscriptions(app_id, expected_next_charge_date);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_expected_charge ON subscriptions(app_id, expected_next_charge_date);
 
 -- Auto-update updated_at trigger
 CREATE TRIGGER subscriptions_updated_at

@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS subscription_events (
 );
 
 -- Index for finding events by subscription
-CREATE INDEX idx_subscription_events_subscription_id ON subscription_events(subscription_id);
+CREATE INDEX IF NOT EXISTS idx_subscription_events_subscription_id ON subscription_events(subscription_id);
 
 -- Index for finding events by type and date (for churn analysis)
-CREATE INDEX idx_subscription_events_type_occurred ON subscription_events(event_type, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_subscription_events_type_occurred ON subscription_events(event_type, occurred_at);
 
 -- Index for finding churn events (to_risk_state = 'CHURNED')
-CREATE INDEX idx_subscription_events_churn ON subscription_events(to_risk_state, occurred_at) WHERE to_risk_state = 'CHURNED';
+CREATE INDEX IF NOT EXISTS idx_subscription_events_churn ON subscription_events(to_risk_state, occurred_at) WHERE to_risk_state = 'CHURNED';

@@ -9,7 +9,7 @@ CREATE TABLE partner_accounts (
 );
 
 -- Index for user lookups
-CREATE INDEX idx_partner_accounts_user_id ON partner_accounts(user_id);
+CREATE INDEX IF NOT EXISTS idx_partner_accounts_user_id ON partner_accounts(user_id);
 
 -- Index for partner ID lookups
-CREATE INDEX idx_partner_accounts_partner_id ON partner_accounts(partner_id);
+CREATE INDEX IF NOT EXISTS idx_partner_accounts_partner_id ON partner_accounts(partner_id);

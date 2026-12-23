@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS daily_insight (
 );
 
 -- Index for querying insights by app and date range
-CREATE INDEX idx_daily_insight_app_date ON daily_insight(app_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_insight_app_date ON daily_insight(app_id, date DESC);
 
 COMMENT ON TABLE daily_insight IS 'AI-generated daily executive briefs (80-120 words) - Pro tier only';
 COMMENT ON COLUMN daily_insight.insight_text IS 'AI-generated summary from MetricsSnapshot data';

@@ -15,5 +15,5 @@ CREATE TABLE app_reviews (
     UNIQUE(app_id, source_review_id)
 );
 
-CREATE INDEX idx_app_reviews_app_id ON app_reviews(app_id);
-CREATE INDEX idx_app_reviews_review_date ON app_reviews(app_id, review_date DESC);
+CREATE INDEX IF NOT EXISTS idx_app_reviews_app_id ON app_reviews(app_id);
+CREATE INDEX IF NOT EXISTS idx_app_reviews_review_date ON app_reviews(app_id, review_date DESC);

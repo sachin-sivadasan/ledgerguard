@@ -29,10 +29,10 @@ CREATE TABLE IF NOT EXISTS daily_metrics_snapshot (
 );
 
 -- Index for querying snapshots by app and date range
-CREATE INDEX idx_daily_metrics_app_date ON daily_metrics_snapshot(app_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_metrics_app_date ON daily_metrics_snapshot(app_id, date DESC);
 
 -- Index for finding latest snapshot per app
-CREATE INDEX idx_daily_metrics_app_latest ON daily_metrics_snapshot(app_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_metrics_app_latest ON daily_metrics_snapshot(app_id, date DESC);
 
 COMMENT ON TABLE daily_metrics_snapshot IS 'Daily KPI snapshots - immutable audit trail for trends and reconciliation';
 COMMENT ON COLUMN daily_metrics_snapshot.active_mrr_cents IS 'MRR from SAFE subscriptions only';

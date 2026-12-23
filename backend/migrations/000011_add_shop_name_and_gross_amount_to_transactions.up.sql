@@ -8,5 +8,5 @@ ALTER TABLE transactions ADD COLUMN gross_amount_cents BIGINT;
 -- Copy existing amount to net_amount (amount_cents is already net amount)
 -- We'll keep amount_cents as an alias via application layer
 
--- Create index for shop name
-CREATE INDEX idx_transactions_shop_name ON transactions(shop_name);
+-- CREATE INDEX IF NOT EXISTS for shop name
+CREATE INDEX IF NOT EXISTS idx_transactions_shop_name ON transactions(shop_name);

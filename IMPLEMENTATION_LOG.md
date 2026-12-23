@@ -3917,3 +3917,39 @@ immutable per transaction, so they do not accumulate the way a mutable subscript
 
 **Verification:** three mutations — no prune, a keep-set truncated to the first GID (which
 would DELETE live rows), and a fatal prune failure — each failing for its stated reason.
+
+---
+
+## F129 — the retry-safety guard only looked at a third of the problem (2026-12-23)
+
+F128 established that a migration interrupted mid-run leaves golang-migrate's version dirty and
+the retry fails with *"already exists"* — recoverable only by editing `schema_migrations` by
+hand, which §12 of `docs/GCP_SETUP_LOG.md` documents because it has already happened here.
+
+The guard written with F128 matched **`ADD CONSTRAINT` in `*.up.sql`**. Two whole categories
+sat outside it:
+
+| | Before | After |
+|---|---|---|
+| `CREATE INDEX` | **70 of 84** unguarded, across 28 files | all 84 carry `IF NOT EXISTS` |
+| `*.down.sql` | never scanned | scanned; 45/48/49 were the original F128 shape |
+
+The down files are the sharper half. Each dropped a *differently named* legacy constraint and
+added one whose own name was never dropped — exactly the pattern F128 was about, surviving
+because nothing looked at rollbacks. **A dirty `down` is the harder state to recover from.**
+
+Unlike `ADD CONSTRAINT`, `CREATE INDEX` *has* an `IF NOT EXISTS` form, so that half was one
+token per statement. No `CONCURRENTLY` anywhere, so the rewrite was safe to apply mechanically;
+the diff is index clauses plus three `DROP CONSTRAINT IF EXISTS` lines and nothing else.
+
+**The guard now scans both directions** and has a second test for indexes. Including down
+files took the constraint check from 8 statements to 11 — three that had never been examined,
+all three of which were broken.
+
+**Timing:** this matters for the host rebuild. Migrations 000045–000051 have never been
+executed, so they are about to run for the first time on a fresh box — the moment an
+interrupted run is most likely and least convenient.
+
+**Verification:** two mutations — un-guarding one `CREATE INDEX`, and removing one down file's
+`DROP CONSTRAINT` — each caught by its own test, the second proving the down-file scan is real
+rather than nominal.

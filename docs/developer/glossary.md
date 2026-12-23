@@ -23,9 +23,9 @@ Domain terms used throughout the LedgerGuard codebase and documentation.
 | Term | Definition |
 |------|-----------|
 | **SAFE** | Subscription is ACTIVE or ≤30 days past expected charge date. Healthy. |
-| **ONE_CYCLE_MISSED** | 31–60 days past expected charge. At risk — one billing cycle missed. |
+| **ONE_CYCLE_MISSED** | 31–60 days past expected charge, **or billing FROZEN**. At risk — one billing cycle missed. |
 | **TWO_CYCLES_MISSED** | 61–90 days past expected charge. High risk — two billing cycles missed. |
-| **CHURNED** | >90 days past expected charge. Revenue is considered lost. |
+| **CHURNED** | >90 days past expected charge, **or CANCELLED / EXPIRED / UNINSTALLED**. Revenue is considered lost. |
 | **Days Past Due** | Number of days since the expected next charge date. Drives risk classification. |
 
 ## Subscription States
@@ -34,7 +34,7 @@ Domain terms used throughout the LedgerGuard codebase and documentation.
 |------|-----------|
 | **ACTIVE** | Subscription is currently billing. Always classified as SAFE risk. |
 | **CANCELLED** | Merchant cancelled the subscription. May still be in grace period. |
-| **FROZEN** | Billing paused (usually by Shopify due to store issues). |
+| **FROZEN** | Billing paused by Shopify after a failed payment. Classified as **at least** ONE_CYCLE_MISSED — a long-frozen store is CHURNED. |
 | **EXPIRED** | Subscription term ended without renewal. |
 | **PENDING** | Subscription created but not yet confirmed/charged. |
 

@@ -85,7 +85,7 @@ The subscription status endpoint provides comprehensive payment health informati
 <ResponseField name="status" type="enum" required>
   Current subscription status in Shopify.
 
-  Values: `ACTIVE`, `CANCELLED`, `FROZEN`, `PENDING`
+  Values: `ACTIVE`, `CANCELLED`, `FROZEN`, `PENDING`, `EXPIRED`, `UNINSTALLED`
 </ResponseField>
 
 ## Subscription Status Values
@@ -95,7 +95,15 @@ The subscription status endpoint provides comprehensive payment health informati
 | `ACTIVE` | Subscription is active and charges are being processed |
 | `CANCELLED` | Merchant cancelled the subscription |
 | `FROZEN` | Subscription is paused (usually due to payment failure) |
-| `PENDING` | Subscription is awaiting merchant approval |
+| `PENDING` | Subscription is awaiting merchant approval — installed, not yet charged |
+| `EXPIRED` | The charge lapsed without being renewed or approved |
+| `UNINSTALLED` | The app was uninstalled, or Shopify deactivated the relationship (store closed or frozen). Terminal, like `CANCELLED` |
+
+<Note>
+  `UNINSTALLED` and `EXPIRED` were missing from this list until 2026-12-23. Both are real
+  values that have always been served. If your integration treats unlisted values as an
+  error, handle them as terminal — the same way you handle `CANCELLED`.
+</Note>
 
 ## Querying Subscriptions
 

@@ -8,7 +8,9 @@
 
 ## Current state
 
-**FACT — the engine** (`risk_engine.go:24-88`) is a stateless, pure, deterministic classifier. `ClassifyRisk(sub, now)` order: terminal (CANCELLED/EXPIRED) → CHURNED (`:28-30`); FROZEN → ONE_CYCLE_MISSED (`:33-35`); PENDING → SAFE (`:38-40`); ACTIVE **and** non-nil future/today charge → SAFE (`:44-48`); nil charge → SAFE (`:51-52`); else `DaysPastDue` (`:62-72`, `int(hours/24)`, 0 if future/nil) → `RiskStateFromDaysPastDue` (`:75-88`, ≤30 SAFE / ≤60 1-cycle / ≤90 2-cycle / >90 CHURNED). `ClassifyAll` (`:91-95`) mutates in place; `CalculateRiskSummary`/`CalculateRevenueAtRisk` (`:97-128`) aggregate.
+**FACT — the engine.** The normative rule is `CLAUDE.md` §13; this paragraph used to restate it and drifted. One classifier, `entity.Subscription.RiskFromStatusAndTiming`; `service.RiskEngine.ClassifyRisk` delegates to it, as does the webhook update handler since 2026-12-23. Timing is computed **first** (`riskFromTiming`, `int(hours/24)`, SAFE when the charge date is nil or ≤30 days past due), then status decides — except FROZEN, which takes the **worse** of status and timing, so a long-frozen store is CHURNED rather than merely at risk. Terminal is CANCELLED/EXPIRED/**UNINSTALLED**. `ClassifyAll` mutates in place; `CalculateRiskSummary`/`CalculateRevenueAtRisk` aggregate.
+
+*Corrected 2026-12-23 (F137): this restated the pre-ADR-058 body as FACT with line citations into a function that no longer has that shape — FROZEN as a flat ONE_CYCLE_MISSED short-circuit, and UNINSTALLED missing from the terminal set.*
 
 **FACT — lifecycle.** The engine runs **once per sync** inside ledger rebuild; results are **persisted** to `subscriptions.risk_state` (UpsertBatch). Read handlers **never re-run the engine** — `risk_handler.go:55` (RISK-1b) explicitly reads persisted state so Dashboard/Risk/Subscriptions converge. `SnapshotProcessor` then derives `daily_metrics_snapshot` counts + `RevenueAtRiskCents` + `RenewalSuccessRate` from the persisted states, refreshing today's snapshot post-sync (RISK-1).
 
@@ -38,7 +40,7 @@
 | Failure | Detection | Behavior (as-built) | Recovery |
 |---------|-----------|---------------------|----------|
 | Terminal status | `IsTerminal()` | **FACT** → CHURNED regardless of timing (`:28-30`) | — |
-| FROZEN (payment fail) | `IsFrozen()` | **FACT** → ONE_CYCLE_MISSED short-circuit (`:33-35`) | — |
+| FROZEN (payment fail) | `IsFrozen()` | **FACT** → **at least** ONE_CYCLE_MISSED; the worse of it and timing (ADR-058) | — |
 | nil `ExpectedNextChargeDate` | nil guard | **FACT** → SAFE (defensive, `:51-52`) | — |
 | Future charge date | `hours<0` | **FACT** daysPastDue=0 → SAFE (`:68-70`) | — |
 | Exact day boundaries (30/60/90) | `<=` bounds | **FACT** tested: 30→SAFE, 31→1c, 60→1c, 61→2c, 90→2c, 91→CHURNED (`risk_engine_test.go:195-307`) | — |
@@ -46,7 +48,7 @@
 
 ### DIVERGENCE — paths NOT handled (LISTED, not fixed)
 
-- **D1. PAUSED (and any non-enumerated status) falls through to ACTIVE days-logic.** Non-terminal/frozen/pending/active subs skip the `:44` future-charge short-circuit and get classified purely by days-past-due — a PAUSED sub with an old charge date is reported CHURNED. Intended? → open question + proposed test.
+- **D1. PAUSED — CLOSED 2026-12-23, not reachable.** `GetLatestSubscriptionStatus` emits exactly ACTIVE / FROZEN / CANCELLED / UNINSTALLED / PENDING (and `""`), never PAUSED, and the webhook path now refuses any status outside the modelled set rather than writing it. A status we do not model parses to **UNKNOWN**, which takes the timing path but answers no to every predicate (F131). There is no product question left: PAUSED cannot arrive.
 - **D2. UTC-only days math** (`:67`, `int(hours/24)`) — no DST/timezone; a sub within ~1 day of a boundary can flip state depending on the assumed zone. → proposed test.
 - **D3. Recovery constants unvalidated** (0.60/0.25) — no learning loop despite `docs/REPORTS.md` intent. → proposed calibration (PRD metric #3).
 - **D4. Churn (live) vs retention (snapshot) source split** — can momentarily disagree; only logged, not reconciled at read. → open question.
@@ -63,13 +65,13 @@
 - Terminal/FROZEN/PENDING/nil/future + all 30/60/90 boundaries — **exist** (`risk_engine_test.go`, 31 tests). Churn count+MRR incl. annual÷12 — **exists** (`churn_handler_test.go`). Retention per-plan + reactivations — **exists** (`retention_handler_test.go`).
 
 **Adversarial — DIVERGENCE TODO (none exist today):**
-- D1 PAUSED classification · D2 timezone/DST near boundary · D4 churn-vs-retention source agreement · D5 cross-org appID. **TODO.**
+- ~~D1 PAUSED classification~~ (closed — unreachable) · D2 timezone/DST near boundary · D4 churn-vs-retention source agreement · D5 cross-org appID. **TODO.**
 
 **Manual verification (copy-paste):**
 1. `cd backend && go test ./internal/domain/service/ -run Risk -v` (expect all boundary tests green)
 2. `curl -H "Authorization: Bearer <idToken>" -H "X-Org-Id: <org>" "http://localhost:8080/api/v1/apps/<appID>/risk/summary" | jq '.distribution'`
 3. Compare distribution to `/metrics` risk counts and to `/reports/churn` churnedCount for the same app (D4/metric #1).
-4. Construct a PAUSED sub with an old charge date in a test DB → observe reported state (D1).
+4. ~~Construct a PAUSED sub…~~ — closed; PAUSED is unreachable (see D1).
 
 **External-platform reality:** classification is pure over synced fields — no Shopify/LLM call at classify or read time; fully deterministic and unit-testable. Only upstream `status`/`expectedNextChargeDate` freshness depends on sync (faked below the repo in tests).
 
@@ -87,7 +89,7 @@
 
 ## Open questions
 
-- **PAUSED / non-enumerated status handling (D1).** Owner: Product/Eng.
+- ~~PAUSED / non-enumerated status handling (D1)~~ — closed 2026-12-23: unreachable, and non-enumerated statuses are now UNKNOWN rather than ACTIVE.
 - Calibrate recovery constants from reactivations (D3). Owner: Eng/Product.
 - Unify churn(live) vs retention(snapshot) source (D4). Owner: Eng.
 - **Update CLAUDE.md §13 pseudo-code** to match the real (more defensive) engine. Owner: Eng.

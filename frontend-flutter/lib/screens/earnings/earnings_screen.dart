@@ -400,27 +400,54 @@ class _FeesAndTiersTabState extends State<_FeesAndTiersTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Current tier
+          // Current tier.
+          //
+          // currentTier is nullable on purpose (F143). It used to fall back to
+          // the first row of the static published schedule, so a failed
+          // /api/v1/tiers rendered "Small Developer / 0%" here with a green
+          // success badge — an assertion about the reader's own commercial
+          // position, made from no data at all.
           LgCard(
             title: 'Current Tier',
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(currentTier.name,
-                        style: theme.textTheme.titleMedium),
-                    const SizedBox(width: LgSpacing.s300),
-                    LgBadge(
-                        label: currentTier.rateLabel,
-                        tone: BadgeTone.success),
-                  ],
-                ),
-                const SizedBox(height: LgSpacing.s200),
-                Text(currentTier.description,
-                    style: theme.textTheme.bodyMedium),
-              ],
-            ),
+            child: currentTier == null
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text('Not available',
+                              style: theme.textTheme.titleMedium),
+                          const SizedBox(width: LgSpacing.s300),
+                          const LgBadge(
+                              label: 'Unknown', tone: BadgeTone.defaultTone),
+                        ],
+                      ),
+                      const SizedBox(height: LgSpacing.s200),
+                      Text(
+                          "We could not determine your revenue-share tier. The "
+                          "rates below are Shopify's published schedule, not a "
+                          "statement about your account.",
+                          style: theme.textTheme.bodyMedium),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(currentTier.name,
+                              style: theme.textTheme.titleMedium),
+                          const SizedBox(width: LgSpacing.s300),
+                          LgBadge(
+                              label: currentTier.rateLabel,
+                              tone: BadgeTone.success),
+                        ],
+                      ),
+                      const SizedBox(height: LgSpacing.s200),
+                      Text(currentTier.description,
+                          style: theme.textTheme.bodyMedium),
+                    ],
+                  ),
           ),
           const SizedBox(height: LgSpacing.s600),
 
@@ -467,6 +494,16 @@ class _FeesAndTiersTabState extends State<_FeesAndTiersTab> {
                     ),
                   ],
                 ),
+                if (_breakdown == null) ...[
+                  const SizedBox(height: LgSpacing.s400),
+                  // No tier, no estimate. Picking a rate here would be the
+                  // same fabrication the Current Tier card stopped making.
+                  Text(
+                      'An estimate needs your revenue-share tier, which is not '
+                      'known. The breakdown below comes from the server and is '
+                      'based on fees Shopify actually charged.',
+                      style: theme.textTheme.bodySmall),
+                ],
                 if (_breakdown != null) ...[
                   const SizedBox(height: LgSpacing.s400),
                   _feeRow('Gross Revenue', _breakdown!.grossFormatted,

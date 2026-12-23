@@ -125,8 +125,12 @@ class EarningsProvider extends ChangeNotifier {
     return '\$${(cents / 100).toStringAsFixed(2)}';
   }
 
-  FeeBreakdown calculateFees(int grossCents) {
+  /// Null when the reader's tier is not known — see [currentTier]. A fee
+  /// estimate needs a rate, and inventing one is the F143 bug in a second
+  /// costume: the number would look computed rather than assumed.
+  FeeBreakdown? calculateFees(int grossCents) {
     final tier = currentTier;
+    if (tier == null) return null;
     final shopifyPct = tier.ratePct / 100;
     const processingPct = 0.029;
     final shopifyFee = (grossCents * shopifyPct).round();
@@ -148,7 +152,32 @@ class EarningsProvider extends ChangeNotifier {
     return shopifyRevenueShareTiers;
   }
 
-  RevenueShareTier get currentTier =>
-      tiers.firstWhere((t) => t.isCurrentTier,
-          orElse: () => tiers.first);
+  /// Test seam: inject the tier list the server would have supplied.
+  /// Exists so the F143 guard can prove the honest path still works, rather
+  /// than being satisfied by a currentTier that always answers null.
+  @visibleForTesting
+  void debugSetTiers(List<RevenueShareTier> tiers) => _liveTiers = tiers;
+
+  /// The reader's own revenue-share tier, or **null when nobody has told us**.
+  ///
+  /// This used to be `firstWhere(isCurrentTier, orElse: () => tiers.first)`.
+  /// [tiers] falls back to the static published schedule whenever the API
+  /// returns empty — and `EarningsService.fetchTiers` returns empty on ANY
+  /// DioException — so `tiers.first` meant a failed request rendered
+  /// "Small Developer / 0%" in a card headed *Current Tier*, with a green
+  /// success badge. That is F143: the hardcoded `isCurrentTier: true` was
+  /// removed from the schedule, and the assertion simply moved one line up
+  /// into the `orElse`.
+  ///
+  /// An `orElse` is a fabrication wearing the syntax of a default. The tier is
+  /// the reader's own commercial position with Shopify — the one thing on this
+  /// screen they cannot check by eye — so "we do not know" has to be
+  /// representable. The server does report it (`current_tier` on the earnings
+  /// payload); until something reads that, absence is the honest answer.
+  RevenueShareTier? get currentTier {
+    for (final t in tiers) {
+      if (t.isCurrentTier) return t;
+    }
+    return null;
+  }
 }

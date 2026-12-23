@@ -47,6 +47,63 @@ func TestFindByPartnerID_IsDeterministic(t *testing.T) {
 	}
 }
 
+// Every single-row finder in this file, not a named list of them.
+//
+// F73 was fixed by ordering FindByOrgID and FindByPartnerID and writing one
+// guard for each. FindByUserID — same shape, same file, four live callers —
+// was left unordered and untested for a day, because the two guards were
+// written from the finding's title rather than from the file. A guard per
+// known case cannot catch the case nobody named.
+//
+// So this one DISCOVERS the finders. Any func on the repository returning a
+// single *entity.PartnerAccount must either filter on a column the schema
+// makes unique, or order and limit. Add a finder without doing so and this
+// fails, with no edit here required.
+func TestEverySingleRowFinderIsDeterministic(t *testing.T) {
+	src := readRepoSource(t, "partner_account_repository.go")
+
+	// Funcs returning exactly one account. A slice return is a list, not a
+	// resolution, and carries no uniqueness expectation.
+	decl := regexp.MustCompile(`func \(r \*PostgresPartnerAccountRepository\) (\w+)\([^)]*\) \(\*entity\.PartnerAccount, error\)`)
+	names := decl.FindAllStringSubmatch(src, -1)
+	if len(names) == 0 {
+		t.Fatal("found no single-row finders at all; the pattern no longer matches this file and the guard would pass vacuously")
+	}
+
+	// id is the primary key — a lookup by it cannot be ambiguous.
+	uniqueByConstruction := map[string]bool{"FindByID": true}
+
+	// scanOne matches the signature but takes its query as a PARAMETER, so it
+	// has no SELECT of its own and nothing to order. The first version of this
+	// guard flagged it — correctly by signature, wrongly in substance — which
+	// is why the predicate is "owns a SELECT" rather than "returns one row".
+
+	checked := 0
+	for _, m := range names {
+		name := m[1]
+		if uniqueByConstruction[name] {
+			continue
+		}
+		fn := funcBody(t, src, name)
+		if !strings.Contains(fn, "SELECT") {
+			continue // a helper executing a caller's query, not a finder
+		}
+		checked++
+		ordered := regexp.MustCompile(`(?i)ORDER\s+BY`).MatchString(fn)
+		limited := regexp.MustCompile(`(?i)LIMIT\s+1`).MatchString(fn)
+		if !ordered || !limited {
+			t.Errorf("%s returns ONE partner account from a non-unique column without ORDER BY (%v) and LIMIT 1 (%v).\n"+
+				"Postgres may return a different row between two identical calls, and every tenant check downstream "+
+				"inherits whatever this resolves (F73). Order it oldest-first like its siblings, or add the column to "+
+				"uniqueByConstruction here with the migration that makes it unique.", name, ordered, limited)
+		}
+	}
+	if checked < 3 {
+		t.Fatalf("only %d finders checked; this file had three when the guard was written, so the pattern has drifted", checked)
+	}
+	t.Logf("checked %d single-row finders", checked)
+}
+
 // partner_id is deliberately NOT unique — see the comment on FindByPartnerID
 // and future.md. If a migration ever adds the constraint, the ordering above
 // becomes redundant and this test should be revisited rather than deleted.

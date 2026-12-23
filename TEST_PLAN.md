@@ -229,8 +229,9 @@
 |----|----------|-----------------|--------|
 > **This whole flow was deleted.** Commit `76dc996` removed it; `shopify_oauth.go:14-16` records
 > that the Partner API has no OAuth authorization flow and tokens are entered manually. The
-> functions these rows describe — `StartOAuth`, `OAuthCallback`, `GenerateOAuthURL`,
-> `ExchangeCode` — return **zero hits** across `backend/`, so no surviving test is possible. The
+> functions these rows describe — StartOAuth, OAuthCallback, GenerateOAuthURL, ExchangeCode (named
+> without backticks deliberately: they are not symbols in this codebase any more) — return **zero
+> hits** across the tree, so no surviving test is possible. The
 > rows outlived their code by one commit and nobody swept the table (F114). Kept, struck through,
 > because the history of what was once tested is the useful part.
 
@@ -1220,18 +1221,29 @@ flutter test --watch
 | Q-076 | GetLockHolder returns current value | Correct workerID or empty | ✓ |
 
 #### 11.9 Status Guards (Hardening)
+
+> **None of these is tested, and none can be without a database harness** (verified
+> 2026-12-23, F115). `ErrStatusConflict` appears in **zero** test files. The guard it reports is
+> SQL — `WHERE id = $1 AND status IN ('pending','processing')` plus `RowsAffected() == 0` — and
+> every `MarkFailed` in a test is a mock: three mutate local state and one literally
+> `return nil`. A mock cannot return a conflict its SQL never ran.
+>
+> The ✓s below are **retained as the intent**, re-marked so no reader takes them as evidence.
+> Closing them needs a Postgres-backed test (testcontainers or a CI service container), which is
+> a harness this repo does not yet have.
+
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| Q-080 | MarkStarted on non-pending job | Returns ErrStatusConflict | ✓ |
-| Q-081 | MarkCompleted on non-processing job | Returns ErrStatusConflict | ✓ |
-| Q-082 | MarkFailed on terminal job | Returns ErrStatusConflict | ✓ |
-| Q-083 | MarkPendingIfProcessing on processing job | Status reset to pending | ✓ |
-| Q-084 | MarkPendingIfProcessing on non-processing job | Returns ErrStatusConflict | ✓ |
+| Q-080 | MarkStarted on non-pending job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-081 | MarkCompleted on non-processing job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-082 | MarkFailed on terminal job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-083 | MarkPendingIfProcessing on processing job | Status reset to pending | **NOT TESTED — needs a DB harness** (F115) |
+| Q-084 | MarkPendingIfProcessing on non-processing job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
 
 #### 11.10 Recovery Hardening
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| Q-090 | Grace period skips recently-started jobs | Jobs started < 2 min ago not recovered | ✓ |
+| Q-090 | Grace period skips recently-started jobs | Jobs started < 2 min ago not recovered | ✓ **as of 2026-12-23** — `queue/pending_orphan_recovery_test.go` calls `recoverStuckJobs` directly; it was called by no test when F115 was written |
 | Q-091 | Pending jobs re-enqueued without lock release | Locks untouched for pending jobs | ✓ |
 | Q-092 | Conditional status update in reEnqueueJob | Already-completed jobs not reset | ✓ |
 

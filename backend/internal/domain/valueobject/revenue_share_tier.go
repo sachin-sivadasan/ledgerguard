@@ -9,6 +9,17 @@ package valueobject
 type RevenueShareTier string
 
 const (
+	// RevenueShareTierUnset means no OVERRIDE has been set for the app, so the
+	// tier should be inferred from what Shopify actually deducted.
+	//
+	// A stored tier was a guess made the day the app was connected, and three
+	// places disagreed about that guess: entity.NewApp wrote SMALL_DEV_0 (0%),
+	// migration 000017's column default said DEFAULT_20 (dead code — the INSERT
+	// always binds the column), and every SELECT coalesced NULL to DEFAULT_20.
+	// Worse, the tier MOVES: a developer crossing $1M lifetime goes from 0% to
+	// 15%, so any stored guess is wrong for them from that day on (F91).
+	RevenueShareTierUnset RevenueShareTier = ""
+
 	// RevenueShareTierDefault is 20% revenue share (not registered for reduced plan)
 	RevenueShareTierDefault RevenueShareTier = "DEFAULT_20"
 
@@ -50,7 +61,11 @@ func (t RevenueShareTier) RevenueSharePercent() float64 {
 	case RevenueShareTierSmallDev15, RevenueShareTierLargeDev:
 		return 15.0
 	default:
-		return 20.0 // Default to 20% if unknown
+		// 0, not 20. An UNSET tier has no rate, and returning 20% made
+		// "we do not know" indistinguishable from "they are on the 20% tier" —
+		// the same silent default this type's UNSET value exists to end (F91).
+		// A rate alone cannot express "unknown": check IsValid() first.
+		return 0.0
 	}
 }
 
@@ -65,6 +80,8 @@ func (t RevenueShareTier) DisplayName() string {
 		return "Small Developer (15%)"
 	case RevenueShareTierLargeDev:
 		return "Large Developer (15%)"
+	case RevenueShareTierUnset:
+		return "Unknown (not set, and not inferable from deductions)"
 	default:
 		return "Unknown"
 	}
@@ -135,11 +152,49 @@ func (t RevenueShareTier) CalculateFeeBreakdown(grossAmountCents int64, taxRate 
 	}
 }
 
-// ParseRevenueShareTier parses a string into a RevenueShareTier
+// ParseRevenueShareTier parses a string into a RevenueShareTier.
+//
+// An empty or unrecognised value is UNSET, not a guess. It used to return
+// SMALL_DEV_0 "for most indie devs", which silently became the Fee Audit's
+// baseline for every app whose tier nobody had set (F91).
 func ParseRevenueShareTier(s string) RevenueShareTier {
 	tier := RevenueShareTier(s)
 	if tier.IsValid() {
 		return tier
 	}
-	return RevenueShareTierSmallDev0 // Default to 0% for most indie devs
+	return RevenueShareTierUnset
+}
+
+// InferTierFromObservedRate derives the tier from what Shopify ACTUALLY
+// deducted over the app's history.
+//
+// Lifetime gross alone cannot decide it: 0% vs 20% depends on whether the
+// developer registered for the Reduced Revenue Share Plan, and 15% vs 20%
+// likewise — none of which the Partner API tells us. The deductions do.
+//
+// Returns UNSET when there is nothing to infer from, so a caller can say "we
+// do not know" instead of presenting a guess as a baseline. SMALL_DEV_15 and
+// LARGE_DEV_15 are indistinguishable by rate (both 15%); SMALL_DEV_15 is
+// returned, and the distinction only matters for eligibility, not for money.
+func InferTierFromObservedRate(grossCents, shopifyFeeCents int64) RevenueShareTier {
+	if grossCents <= 0 {
+		return RevenueShareTierUnset
+	}
+	pct := float64(shopifyFeeCents) / float64(grossCents) * 100
+
+	// Wide bands: refunds, adjustments and rounding move the effective rate by
+	// a point or two, and the real rates are 0 / 15 / 20 — far enough apart
+	// that a 5-point band cannot straddle two of them.
+	switch {
+	case pct < 5:
+		return RevenueShareTierSmallDev0
+	case pct < 17.5:
+		return RevenueShareTierSmallDev15
+	case pct < 25:
+		return RevenueShareTierDefault
+	default:
+		// Above 25% is not a Shopify rate. Refuse rather than round down to
+		// one, so the caller reports "unknown" instead of a wrong baseline.
+		return RevenueShareTierUnset
+	}
 }

@@ -33,7 +33,7 @@ func (r *PostgresAppRepository) Create(ctx context.Context, app *entity.App) err
 		app.PartnerAppID,
 		app.Name,
 		app.TrackingEnabled,
-		string(app.RevenueShareTier),
+		nilIfEmpty(string(app.RevenueShareTier)),
 		app.InstallCount,
 		app.AppStoreSlug,
 		app.IsDemo,
@@ -47,7 +47,7 @@ func (r *PostgresAppRepository) Create(ctx context.Context, app *entity.App) err
 func (r *PostgresAppRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.App, error) {
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
-		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
+		       COALESCE(revenue_share_tier, ''), COALESCE(install_count, 0),
 		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
@@ -84,7 +84,7 @@ func (r *PostgresAppRepository) FindByID(ctx context.Context, id uuid.UUID) (*en
 func (r *PostgresAppRepository) FindByPartnerAccountID(ctx context.Context, partnerAccountID uuid.UUID) ([]*entity.App, error) {
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
-		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
+		       COALESCE(revenue_share_tier, ''), COALESCE(install_count, 0),
 		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
@@ -128,7 +128,7 @@ func (r *PostgresAppRepository) FindByPartnerAccountID(ctx context.Context, part
 func (r *PostgresAppRepository) FindByPartnerAppID(ctx context.Context, partnerAccountID uuid.UUID, partnerAppID string) (*entity.App, error) {
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
-		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
+		       COALESCE(revenue_share_tier, ''), COALESCE(install_count, 0),
 		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps
@@ -226,7 +226,7 @@ func (r *PostgresAppRepository) Delete(ctx context.Context, id uuid.UUID) error 
 func (r *PostgresAppRepository) FindAllByPartnerAppID(ctx context.Context, partnerAppID string) ([]*entity.App, error) {
 	query := `
 		SELECT id, partner_account_id, partner_app_id, name, tracking_enabled,
-		       COALESCE(revenue_share_tier, 'DEFAULT_20'), COALESCE(install_count, 0),
+		       COALESCE(revenue_share_tier, ''), COALESCE(install_count, 0),
 		       COALESCE(app_store_slug, ''), COALESCE(is_demo, FALSE),
 		       created_at, COALESCE(updated_at, created_at)
 		FROM apps

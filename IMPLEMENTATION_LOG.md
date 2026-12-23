@@ -4288,3 +4288,58 @@ whether two LedgerGuard users may each connect the same Shopify Partner org is a
 question, and a migration answering it would start failing inserts that work today. Recorded in
 `future.md`, with `TestPartnerID_HasNoUniqueConstraint` to reopen the question rather than let a
 future migration settle it silently.
+
+---
+
+## F91 — the fee baseline was a guess made once, about something that moves (2026-12-24)
+
+The finding named two disagreeing defaults for `apps.revenue_share_tier`. There were **four**:
+
+| Where | Said |
+|---|---|
+| `entity.NewApp` | `SMALL_DEV_0` (0%) |
+| migration 000017's column default | `DEFAULT_20` (20%) — **dead code**, the INSERT always binds the column |
+| every `SELECT` | `COALESCE(revenue_share_tier, 'DEFAULT_20')` — so NULL read back as 20% |
+| `RevenueSharePercent()` | 20% for anything unrecognised |
+
+The Fee Audit compares Shopify's real deductions against that baseline, so a wrong one makes
+the report shout about a discrepancy the baseline invented.
+
+### The question that changed the fix
+
+Asked which default was right. The answer from the user was a better question: *what about
+someone who moves into the Shopify-cut stage?*
+
+That kills the premise. **The tier is not a property of the app — it moves.** A developer
+crossing $1M lifetime goes from 0% to 15%, so any value stored at connection time is wrong for
+them from that day on. Picking a better default would have shipped the same bug with different
+numbers.
+
+And lifetime gross alone cannot decide it either: 0% vs 20% turns on whether the developer
+registered for the Reduced Revenue Share Plan, which the Partner API does not expose.
+
+**What it does expose is the answer.** Every transaction already stores `ShopifyFeeCents` — what
+Shopify actually took. So the tier is *inferred* from the observed rate:
+
+- `< 5%` → SMALL_DEV_0 · `< 17.5%` → SMALL_DEV_15 · `< 25%` → DEFAULT_20
+- otherwise **UNSET** — above 25% is not a Shopify rate, so it refuses rather than rounding down
+  to one. Bands are wide because refunds and rounding move the effective rate a point or two,
+  and the real rates are 15 apart.
+
+### Override, not replacement
+
+The column stays, as an explicit override for negotiated terms (the user's call). Resolution is
+**override → observed → unknown**, and the Fee Audit now reports `tier_source` so a reader can
+tell whether the number it compared against was itself a guess.
+
+`UNSET` answers 0% from `RevenueSharePercent()`, not 20% — returning 20 made "we do not know"
+indistinguishable from "they are on the 20% tier", which is the same silent default one layer
+down. A rate cannot express "unknown"; callers check `IsValid()`.
+
+**Already honest, left alone:** `GetMonthlyProfitBreakdown` was computing `detected_fee_pct`
+from the real deductions and reporting `tier_matches` all along. It gains `tier_source` and
+nothing else.
+
+**Verification:** three mutations — restoring the SMALL_DEV_0 guess, making UNSET report 20%,
+and rounding an impossible rate down to DEFAULT_20 instead of refusing — each failing for its
+stated reason.

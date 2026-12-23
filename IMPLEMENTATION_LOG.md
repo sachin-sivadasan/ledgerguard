@@ -3460,3 +3460,42 @@ failing a different test for its own reason: the worker ignoring the sentinel, t
 restored to set-status-and-return-nil, the scan narrowed back to `failed` only, and the
 this-run filter removed. One mutation produced only a compile error and was redone
 behaviourally.
+
+---
+
+## F137 — six documents stated the risk rule and all six had drifted (2026-12-23)
+
+The fix is not "update the docs". It is that **one document states the rule and the rest cite
+it**, because six independent restatements is what produced six different rules.
+
+`CLAUDE.md` §13 is now normative. Every other document describes only its own layer and links
+there.
+
+| File | What was wrong |
+|---|---|
+| `PRD.md` §5.5 | Headed **"Authoritative"**, with a Go body whose first line was `if sub.Status == ACTIVE { return SAFE }` — an ACTIVE subscription 200 days overdue reported healthy. FROZEN, PENDING and every terminal status absent |
+| `docs/developer/07-risk-engine.md` | "The two implementations follow identical logic" (there is one); named `Subscription.ClassifyRisk`, which no longer exists; **taught the fixed 200-day FROZEN bug as intended behaviour**; had the authority backwards (said the service was authoritative — it delegates); wrong chat tool names and wrong endpoint paths |
+| `docs/designs/05-risk-and-churn.md` | Restated the deleted engine body as **FACT** with line citations into a function that no longer has that shape; carried PAUSED as an open product question |
+| `docs/prds/05-risk-and-churn.md` | Same dead citations; same PAUSED question |
+| `docs/api/concepts/risk-states.mdx` | Gave **consumers** a days-only rule that cannot reproduce a FROZEN-but-current store. Anyone who reimplemented it got SAFE for a frozen store charged last week |
+| `docs/api/concepts/subscription-status.mdx` | Omitted `UNINSTALLED` and `EXPIRED` — both real values that have always been served |
+| `docs/developer/14-webhook-integration.md` | Documented `FROZEN → TWO_CYCLES_MISSED` as expected behaviour; that divergence was fixed earlier today (F135) |
+| `docs/diagrams/puml/07-risk-engine-activity.puml` | Pre-ADR-058 shape: FROZEN as a flat short-circuit, UNINSTALLED missing from terminal |
+| `docs/developer/glossary.md` | Definitions by day count only |
+
+**PAUSED is closed, not answered.** Two documents carried it as an open product question for
+Product/Eng. It is unreachable: `GetLatestSubscriptionStatus` emits exactly ACTIVE / FROZEN /
+CANCELLED / UNINSTALLED / PENDING (or `""`), and since F131 the webhook refuses to persist a
+status outside the modelled set. There is no decision to make.
+
+**Verified clean, unchanged:** no Flutter string encodes the ladder, and
+`marketing/site/lib/kpi-calculations.ts` matches `riskFromTiming` exactly.
+
+**Left alone deliberately:** `prompts.md`, `IMPLEMENTATION_LOG.md`, `verification.md`,
+`docs/DERIVATION_FINDINGS.md` and the dated plans. Those are records of what was believed when
+they were written. Correcting them would destroy the evidence of why these claims are listed.
+
+**Guard.** `backend/internal/domain/service/risk_doc_drift_test.go` fails if any
+non-record document reintroduces one of the three specific false claims, and separately if
+CLAUDE.md §13 stops mentioning `RiskFromStatusAndTiming`, `UNINSTALLED`, `AtLeast(timing)` or
+`UNKNOWN`. Mutation-verified three ways.

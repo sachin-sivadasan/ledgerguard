@@ -123,35 +123,26 @@ For each ACTIVE subscription:
 
 ### 5.5 Risk Engine
 
-**States (Authoritative):**
+**States** — product policy. The normative rule, including the status handling this table
+does not express, is **`CLAUDE.md` §13**. This section is the product intent behind it.
 
 | State | Condition | Action |
 |-------|-----------|--------|
-| SAFE | Status = ACTIVE | No action |
-| SAFE | Days past period_end ≤ 30 | Grace period |
-| ONE_CYCLE_MISSED | 31–60 days past period_end | Yellow alert |
+| SAFE | current, or ≤ 30 days past period_end (grace), or PENDING | No action |
+| ONE_CYCLE_MISSED | 31–60 days past period_end, **or billing FROZEN** | Yellow alert |
 | TWO_CYCLE_MISSED | 61–90 days past period_end | Red alert |
-| CHURNED | >90 days past period_end | Mark as lost |
+| CHURNED | > 90 days past period_end, **or CANCELLED / EXPIRED / UNINSTALLED** | Mark as lost |
 
-**Implementation:**
-```go
-func ClassifyRisk(sub *Subscription, now time.Time) RiskState {
-    if sub.Status == ACTIVE {
-        return SAFE
-    }
-    daysLate := daysSince(sub.CurrentPeriodEnd, now)
-    switch {
-    case daysLate <= 30:
-        return SAFE
-    case daysLate <= 60:
-        return ONE_CYCLE_MISSED
-    case daysLate <= 90:
-        return TWO_CYCLE_MISSED
-    default:
-        return CHURNED
-    }
-}
-```
+**Why status matters as much as timing.** A frozen store is a failed payment, which is at
+least one missed cycle whatever the calendar says — and a store frozen past the churn
+threshold is churned, not merely at risk. A cancelled or uninstalled store is churned
+immediately; waiting 90 days to say so would overstate revenue for a quarter.
+
+*Corrected 2026-12-23 (F137).* This section previously carried a Go implementation headed
+"Authoritative" whose first line was `if sub.Status == ACTIVE { return SAFE }` — which reports
+an ACTIVE subscription 200 days overdue as healthy — and omitted FROZEN, PENDING and the
+terminal statuses entirely. Three documents each stated the rule independently and all three
+drifted; the implementation now lives in one place and is cited, not copied.
 
 ### 5.6 KPI Engine
 

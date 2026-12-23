@@ -1,112 +1,107 @@
 # 07. Risk Engine
 
-## What It Does
-Classifies each subscription into one of four risk states based on subscription status and payment timeliness. This is the authoritative risk classification for all of LedgerGuard. The engine determines which subscriptions are healthy, which are at risk of churning, and which have already churned. It also computes aggregate risk metrics: a risk distribution summary and total revenue at risk.
+> **The normative rule lives in `CLAUDE.md` §13.** This document describes the code around
+> it. Where the two disagree, §13 is right and this file is stale — say so rather than
+> reconciling them here. Three documents used to state the rule independently and all three
+> drifted (F137).
 
-The four risk states form a linear progression:
-- **SAFE** — Active, current, or within 30-day grace period
-- **ONE_CYCLE_MISSED** — 31-60 days past due, or payment frozen
-- **TWO_CYCLES_MISSED** — 61-90 days past due
-- **CHURNED** — Over 90 days past due, or terminal status (CANCELLED/EXPIRED)
+## What It Does
+Classifies each subscription into one of four risk states from its subscription status and
+payment timeliness, and computes the aggregates built on that: a risk distribution summary and
+total revenue at risk.
+
+- **SAFE** — current, or within the 30-day grace period, or PENDING
+- **ONE_CYCLE_MISSED** — 31–60 days past due, *or at least this* when FROZEN
+- **TWO_CYCLES_MISSED** — 61–90 days past due
+- **CHURNED** — over 90 days past due, or terminal (CANCELLED / EXPIRED / UNINSTALLED)
 
 ## Architecture
-Domain service layer (`internal/domain/service/`). Pure Go with zero external dependencies — no database calls, no HTTP clients, no configuration. The RiskEngine is a stateless struct that takes subscription data and a timestamp as input and returns risk classifications. This makes it trivially testable and safe to call from any context.
+Domain layer. Pure Go, zero external dependencies — no database, no HTTP, no config — so it is
+trivially testable and safe to call anywhere.
 
-The same risk classification logic also exists as a method on the `Subscription` entity itself (`ClassifyRisk(now)`), providing both a standalone service interface and an entity-level convenience method. The two implementations follow identical logic.
+**One implementation**: `entity.Subscription.RiskFromStatusAndTiming(now)`.
+`service.RiskEngine.ClassifyRisk(sub, now)` is a one-line delegation to it, kept for callers
+that already hold a `RiskEngine`. As of 2026-12-23 the webhook subscription-update handler
+calls it too; it previously carried its own switch and disagreed about FROZEN (F135).
 
 ## Key Files
 | File | Lines | Purpose |
 |------|-------|---------|
-| `backend/internal/domain/service/risk_engine.go` | ~139 | RiskEngine service: ClassifyRisk, DaysPastDue, summary, revenue at risk |
-| `backend/internal/domain/service/risk_engine_test.go` | ~530 | Comprehensive tests for all states, edge cases, boundary conditions |
-| `backend/internal/domain/entity/subscription.go` | ~137 | Entity-level ClassifyRisk(now) method with identical logic |
-| `backend/internal/domain/valueobject/risk_state.go` | ~49 | RiskState type: SAFE, ONE_CYCLE_MISSED, TWO_CYCLES_MISSED, CHURNED |
+| `backend/internal/domain/entity/subscription.go` | ~304 | **The classifier**: `RiskFromStatusAndTiming`, `riskFromTiming`, `ApplyEventStatus` |
+| `backend/internal/domain/service/risk_engine.go` | ~131 | Delegation + aggregates: `DaysPastDue`, summary, revenue at risk |
+| `backend/internal/domain/valueobject/risk_state.go` | ~49 | `RiskState`, plus `Severity()` and `AtLeast()` |
+| `backend/internal/domain/valueobject/subscription_status.go` | ~110 | Status enum, `IsKnown()`, `NormalizeShopifyStatus()` |
 
 ## Data Flow
 ```
-ClassifyRisk(subscription, now)
+RiskFromStatusAndTiming(now)
 │
-├── Is status terminal (CANCELLED, EXPIRED)?
-│     └── Yes → CHURNED
+├── timing := riskFromTiming(now)        ← days-past-due only, computed FIRST
+│     ├── ExpectedNextChargeDate == nil → SAFE   (nothing to be late against)
+│     ├── ≤ 30 days past due            → SAFE   (includes "not yet due")
+│     ├── 31–60                         → ONE_CYCLE_MISSED
+│     ├── 61–90                         → TWO_CYCLES_MISSED
+│     └── > 90                          → CHURNED
 │
-├── Is status FROZEN?
-│     └── Yes → ONE_CYCLE_MISSED
-│
-├── Is status PENDING?
-│     └── Yes → SAFE
-│
-├── Is status ACTIVE with future/current ExpectedNextChargeDate?
-│     └── Yes → SAFE
-│
-├── Is ExpectedNextChargeDate nil?
-│     └── Yes → SAFE (cannot classify without date)
-│
-└── Calculate days past due:
-      daysPastDue = (now - ExpectedNextChargeDate) in days
-      │
-      ├── ≤ 0 days  → SAFE
-      ├── 1-30 days → SAFE (grace period)
-      ├── 31-60 days → ONE_CYCLE_MISSED
-      ├── 61-90 days → TWO_CYCLES_MISSED
-      └── > 90 days  → CHURNED
+└── status decides, except FROZEN which takes the WORSE of the two:
+      ├── terminal (CANCELLED/EXPIRED/UNINSTALLED) → CHURNED
+      ├── FROZEN                                   → max(ONE_CYCLE_MISSED, timing)
+      ├── PENDING                                  → SAFE
+      └── anything else (incl. ACTIVE, UNKNOWN)    → timing
 ```
 
-### Aggregate Methods
+### Aggregates
 ```
-CalculateRiskSummary(subscriptions)        CalculateRevenueAtRisk(subscriptions)
-│                                          │
-├── Count by RiskState:                    ├── For each subscription:
-│   SafeCount                              │   if RiskState.IsAtRisk():
-│   OneCycleMissedCount                    │     atRisk += sub.MRRCents()
-│   TwoCyclesMissedCount                   │
-│   ChurnedCount                           └── Returns total cents at risk
-│
-└── Returns RiskSummary struct
+CalculateRiskSummary(subs)                 CalculateRevenueAtRisk(subs)
+├── counts by RiskState                    └── sums MRRCents() where RiskState.IsAtRisk()
+└── RiskSummary{Safe,OneCycle,TwoCycles,Churned}
 ```
 
 ## Configuration
-No configuration needed. All thresholds are hardcoded constants in the classification logic:
+None. The thresholds are constants in `riskFromTiming`: 30 / 60 / 90 days.
 
-| Threshold | Value | Risk State |
-|-----------|-------|------------|
-| Grace period | 0-30 days past due | SAFE |
-| First missed cycle | 31-60 days past due | ONE_CYCLE_MISSED |
-| Second missed cycle | 61-90 days past due | TWO_CYCLES_MISSED |
-| Churned | > 90 days past due | CHURNED |
-
-Status-based overrides (applied before days-past-due calculation):
-
-| Status | Risk State | Rationale |
-|--------|------------|-----------|
-| CANCELLED | CHURNED | Terminal — subscription ended |
-| EXPIRED | CHURNED | Terminal — subscription ended |
-| FROZEN | ONE_CYCLE_MISSED | Payment failure — Shopify has frozen billing |
-| PENDING | SAFE | Not yet active — no risk signal |
+| Status | Result | Rationale |
+|--------|--------|-----------|
+| CANCELLED, EXPIRED, UNINSTALLED | CHURNED | terminal |
+| FROZEN | **at least** ONE_CYCLE_MISSED | payment failure — and a long-frozen store is churned, not merely at risk |
+| PENDING | SAFE | installed, no charge yet — a trial |
+| ACTIVE | days past due | |
+| UNKNOWN | days past due | best available evidence; see Gotchas |
 
 ## API Surface
-The RiskEngine is not exposed directly via HTTP. Risk states are computed during the ledger rebuild and stored on each subscription record. They surface through:
+Not exposed directly. Risk is computed during sync, **persisted** on the subscription, and read
+from there — handlers never re-run the engine (RISK-1b), so every surface agrees.
 
-| Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| GET | `/api/v1/subscriptions/{appId}` | Firebase | Subscription list includes `risk_state` field |
-| GET | `/api/v1/metrics/{appId}` | Firebase | Snapshot includes risk counts and revenue at risk |
-| POST | `/api/v1/sync` | Firebase | Sync response includes `RiskSummary` |
-| POST | `/graphql` | Firebase | Subscriptions and risk queries via internal GraphQL |
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/apps/{appID}/subscriptions` | rows carry `risk_state` |
+| GET | `/api/v1/apps/{appID}/subscriptions/summary` | server-side risk counts over all subscriptions |
+| GET | `/api/v1/apps/{appID}/metrics` | risk distribution and revenue at risk |
+| POST | `/graphql` | internal GraphQL |
 
-The AI chat modules (`risk` module) also expose risk data via tool calls: `risk__get_risk_summary`, `risk__get_at_risk_subscriptions`, `risk__get_risk_details`.
-
-## Extension Points
-- **Custom thresholds** — the 30/60/90 day boundaries could be made configurable per app or per plan tier. Currently hardcoded for simplicity.
-- **Additional risk signals** — the engine currently uses only status and days-past-due. Future signals could include: payment retry count, historical churn patterns, store health score, review sentiment.
-- **RiskState value object** — adding new states (e.g., `REACTIVATED`, `GRACE_PERIOD`) requires updating the `valueobject.RiskState` constants, the `ClassifyRisk` switch, and the `RiskSummary` struct.
-- **IsAtRisk() predicate** — defined on the `RiskState` value object. Returns true for `ONE_CYCLE_MISSED` and `TWO_CYCLES_MISSED`. Used by `CalculateRevenueAtRisk()` and the metrics engine.
-- **ClassifyAll()** — batch classification method that mutates risk state on a slice of subscriptions in place. Useful for bulk operations.
+Chat tools (`risk` module): `risk__get_risk_summary`, `risk__list_at_risk`,
+`risk__get_risk_timeline`.
 
 ## Gotchas
-- **Two implementations exist.** Both `RiskEngine.ClassifyRisk(sub, now)` (domain service) and `Subscription.ClassifyRisk(now)` (entity method) contain the same logic. The entity method does not check for FROZEN/PENDING/terminal statuses as comprehensively as the service — it only checks ACTIVE status and days-past-due. The service version is the authoritative one; the entity version is a convenience for the ledger rebuild.
-- **Grace period is generous.** The first 30 days past due are still classified as SAFE. This aligns with Shopify's billing retry window but means truly delinquent subscriptions are not flagged immediately.
-- **FROZEN maps to ONE_CYCLE_MISSED, not TWO.** Even if a subscription has been frozen for months, the status-based override always returns ONE_CYCLE_MISSED. The days-past-due path is only reached for ACTIVE subscriptions.
-- **Nil ExpectedNextChargeDate defaults to SAFE.** If no expected charge date is set (e.g., free plans, newly created subscriptions), the engine cannot calculate days past due and returns SAFE. This is a safe default but may mask genuinely missing data.
-- **DaysPastDue truncates to int.** The calculation is `int(hours / 24)`, which truncates partial days. A subscription 30.9 days past due is classified as 30 days (SAFE), not 31 days (ONE_CYCLE_MISSED).
-- **Revenue at risk includes only ONE_CYCLE_MISSED and TWO_CYCLES_MISSED.** CHURNED subscriptions are excluded because that revenue is considered already lost, not "at risk."
-- **MRRCents() for annual subscriptions divides by 12.** Revenue at risk for a $1200/year subscription is reported as $100/month MRR equivalent, not the full annual amount.
+- **FROZEN is not a flat ONE_CYCLE_MISSED.** It is `max(ONE_CYCLE_MISSED, timing)`. A store
+  frozen for 200 days is CHURNED. *This file previously taught the flat version as intended
+  behaviour; it was a bug, fixed by ADR-058 (F137).*
+- **Two writers, and the status-aware one does not always run.** The ledger rebuild calls
+  `ClassifyRiskFromTiming` — timing only, correctly, because `AppSubscriptionSale` carries no
+  status field (F133). `ApplyEventStatus` runs after it and writes the full classification, and
+  is the last writer **where it runs at all**: it is skipped for a shop with no
+  `ShopifyShopGID`, on a failed event fetch, and when events carry no status-relevant type. In
+  those three cases the timing-only verdict is what persists.
+- **An unmodelled status is UNKNOWN, not ACTIVE.** It takes the timing path — the best evidence
+  available — but answers *no* to every predicate, so it cannot be mistaken for healthy by
+  anything asking `IsActive()`. It used to parse to ACTIVE, which meant a `DECLINED` webhook
+  (a payment failure) read as SAFE (F131).
+- **`RiskEngine.RiskStateFromDaysPastDue` is deprecated and has no production caller.** It is a
+  third copy of the mapping with pre-F130 semantics. Do not reach for it.
+- **The grace period is generous.** 30 days past due is still SAFE, matching Shopify's retry
+  window.
+- **Nil `ExpectedNextChargeDate` → SAFE.** Nothing to be late against. A safe default that can
+  mask genuinely missing data.
+- **`DaysPastDue` truncates.** `int(hours/24)`, so 30.9 days is 30 — SAFE, not ONE_CYCLE_MISSED.
+- **Revenue at risk excludes CHURNED.** That revenue is lost, not at risk.
+- **`MRRCents()` divides annual by 12.** A $1200/year subscription contributes $100.

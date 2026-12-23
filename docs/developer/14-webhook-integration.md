@@ -6,7 +6,7 @@ Processes incoming Shopify Partner webhooks to keep subscription data in near-re
 - **`app/installed`** — a merchant installs the app. Logs the event; if a previous subscription exists (reinstall), reactivates it from UNINSTALLED/CANCELLED to PENDING and restores from soft-delete.
 - **`app_subscriptions/update`** — subscription status changes (ACTIVE, CANCELLED, FROZEN, EXPIRED). Updates the subscription record and recalculates risk state.
 - **`app/uninstalled`** — a merchant uninstalls the app. Soft-deletes the subscription and marks it as CHURNED.
-- **`subscription_billing_attempts/failure`** — a billing attempt failed. Escalates the subscription's risk state by one level (SAFE to ONE_CYCLE_MISSED, ONE_CYCLE_MISSED to TWO_CYCLES_MISSED, etc.).
+- **`subscription_billing_attempts/failure`** — a billing attempt failed. Escalates the subscription's risk state by one level (SAFE to ONE_CYCLE_MISSED, ONE_CYCLE_MISSED to TWO_CYCLES_MISSED, etc.). *This one still has its own escalation policy rather than calling the classifier — it is modelling "another attempt failed", which the status alone does not express.*
 
 Each event is recorded as a `SubscriptionEvent` for lifecycle auditing, and critical risk state changes trigger notifications to the app developer via the NotificationService.
 
@@ -65,12 +65,13 @@ POST /webhooks/shopify/subscriptions
 │     ├── subRepo.FindByShopifyGID(payload.ID)
 │     │     └── Not found → log and return nil (new sub, not yet synced)
 │     ├── Save old status and risk state
-│     ├── Update status from payload
-│     ├── Map status to risk state:
-│     │     ACTIVE     → SAFE
-│     │     CANCELLED  → CHURNED
-│     │     EXPIRED    → CHURNED
-│     │     FROZEN     → TWO_CYCLES_MISSED
+│     ├── NormalizeShopifyStatus(payload.Status)
+│     │     ├── DECLINED → FROZEN, ACCEPTED → ACTIVE (as the event mapper does)
+│     │     └── unrecognised → log at Error and RETURN; the status column keeps
+│     │         the last value we understood rather than an unmodelled one (F131)
+│     ├── Update status from the normalised value
+│     ├── RiskState := sub.RiskFromStatusAndTiming(now)
+│     │     └── the ONE classifier (CLAUDE.md §13) — no local mapping
 │     ├── subRepo.Upsert(sub)
 │     ├── If status changed AND subEventRepo configured:
 │     │     └── Create SubscriptionEvent (oldStatus→newStatus, oldRisk→newRisk, type="webhook")
@@ -167,3 +168,15 @@ Note: Webhook endpoints do NOT use Firebase authentication. They are public endp
 - **Billing failure escalation is one-directional.** Each failure bumps the risk state up by exactly one level. There is no de-escalation on successful retry; that only happens through `ProcessSubscriptionUpdate` when status returns to ACTIVE.
 - **Webhook secrets are in-memory only.** The `webhookSecrets` map is not persisted. If the server restarts, all registered secrets are lost and must be re-registered.
 - **SubscriptionEvent records are best-effort.** If recording the lifecycle event fails, the error is logged but does not cause the webhook processing to fail. This means the subscription update succeeds but the audit trail may have gaps.
+
+## Risk classification
+
+This service does **not** define risk policy. `ProcessSubscriptionUpdate` calls
+`Subscription.RiskFromStatusAndTiming` — the single classifier described in `CLAUDE.md` §13.
+
+*Corrected 2026-12-23 (F135/F137).* It previously carried its own switch mapping
+`FROZEN → TWO_CYCLES_MISSED`, against the classifier's "at least ONE_CYCLE_MISSED, or worse if
+the timing is worse" — so a webhook and a sync disagreed about the same store. The switch also
+had **no default**, so a status it did not handle updated `Status` and left `RiskState` on its
+previous value, leaving the row describing two different realities. Both are fixed; this
+document used to record the divergence as expected behaviour.

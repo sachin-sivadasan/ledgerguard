@@ -16,9 +16,9 @@ Every subscription in LedgerGuard is assigned a **risk state** based on its paym
     The subscription is active and has been charged successfully within the expected billing cycle.
   </Card>
   <Card title="ONE_CYCLE_MISSED" icon="triangle-exclamation" color="#EAB308">
-    **31-60 days overdue**
+    **31-60 days overdue, or billing frozen**
 
-    One billing cycle has passed without successful payment. Time to reach out.
+    One billing cycle has passed without successful payment, or Shopify has frozen billing after a failed charge. Time to reach out.
   </Card>
   <Card title="TWO_CYCLES_MISSED" icon="circle-exclamation" color="#F97316">
     **61-90 days overdue**
@@ -26,33 +26,51 @@ Every subscription in LedgerGuard is assigned a **risk state** based on its paym
     Two billing cycles missed. High risk of churn. Urgent intervention needed.
   </Card>
   <Card title="CHURNED" icon="circle-xmark" color="#EF4444">
-    **90+ days overdue**
+    **90+ days overdue, or ended**
 
-    Considered churned. Payment recovery is unlikely without direct action.
+    Over 90 days overdue, or the subscription has ended — cancelled, expired, or the app was uninstalled. Payment recovery is unlikely without direct action.
   </Card>
 </CardGroup>
 
 ## Risk Classification Logic
 
 ```
-if status == "ACTIVE" and recently_charged:
-    return "SAFE"
+# Status decides first — except FROZEN, which takes whichever is worse.
 
-days_overdue = today - expected_next_charge_date
+if status in ("CANCELLED", "EXPIRED", "UNINSTALLED"):
+    return "CHURNED"                     # terminal, regardless of timing
 
-if days_overdue <= 30:
-    return "SAFE"          # Grace period
-elif days_overdue <= 60:
-    return "ONE_CYCLE_MISSED"
-elif days_overdue <= 90:
-    return "TWO_CYCLES_MISSED"
+if status == "PENDING":
+    return "SAFE"                        # installed, not yet charged
+
+# Timing
+if expected_next_charge_date is None:
+    timing = "SAFE"                      # nothing to be late against
 else:
-    return "CHURNED"
+    days_overdue = today - expected_next_charge_date
+    if   days_overdue <= 30: timing = "SAFE"                # grace period
+    elif days_overdue <= 60: timing = "ONE_CYCLE_MISSED"
+    elif days_overdue <= 90: timing = "TWO_CYCLES_MISSED"
+    else:                    timing = "CHURNED"
+
+if status == "FROZEN":
+    # A failed payment is at least one missed cycle, but a store frozen for
+    # 200 days is churned — not merely at risk.
+    return worse_of("ONE_CYCLE_MISSED", timing)
+
+return timing                            # ACTIVE, and anything unrecognised
 ```
 
 <Note>
   We apply a 30-day grace period because Shopify's billing system allows stores time to resolve payment issues before cancellation.
 </Note>
+
+<Warning>
+  **A days-only rule cannot reproduce these states.** Until 2026-12-23 this page published one
+  that ignored status, so a `FROZEN` store charged last week looked `SAFE` to anyone
+  reimplementing it. If you have code derived from the old snippet, status must be checked
+  before the day counts — and `FROZEN` takes the worse of the two.
+</Warning>
 
 ## Using Risk States
 

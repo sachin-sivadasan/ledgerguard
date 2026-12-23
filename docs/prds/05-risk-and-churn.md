@@ -24,8 +24,8 @@ A Shopify app partner's recurring revenue quietly erodes when subscriptions miss
 ## Proposed solution (as-built behavior)
 
 **FACT — the risk state machine** (`risk_engine.go:24-88`), deterministic & pure, classifies each subscription into one of four states:
-- **CANCELLED/EXPIRED → CHURNED** (terminal, `:28-30`); **FROZEN → ONE_CYCLE_MISSED** (payment-failure short-circuit, `:33-35`); **PENDING → SAFE** (`:38-40`); **ACTIVE with future/nil next-charge → SAFE** (`:44-52`).
-- Otherwise by **days past due** (`:75-88`): ≤30 → SAFE (grace), 31–60 → ONE_CYCLE_MISSED, 61–90 → TWO_CYCLES_MISSED, >90 → CHURNED.
+- **CANCELLED/EXPIRED/UNINSTALLED → CHURNED** (terminal); **FROZEN → at least ONE_CYCLE_MISSED**, taking the worse of status and timing, so a long-frozen store is CHURNED (ADR-058); **PENDING → SAFE**; **ACTIVE with future/nil next-charge → SAFE**. *Normative text: `CLAUDE.md` §13.*
+- Otherwise by **days past due**: ≤30 → SAFE (grace), 31–60 → ONE_CYCLE_MISSED, 61–90 → TWO_CYCLES_MISSED, >90 → CHURNED.
 
 **FACT — surfaces:**
 - **Risk Summary** (`/risk/summary`, `risk_handler.go:39`): 4-state distribution + at-risk stores ranked (health score, install date). Frontend `screens/risk/`.
@@ -41,7 +41,7 @@ A Shopify app partner's recurring revenue quietly erodes when subscriptions miss
 
 ## Platform & policy constraints
 
-**FACT.** Classification depends entirely on synced Shopify subscription `status` + `expectedNextChargeDate`; accuracy is bounded by sync freshness. Time math assumes **UTC** (no DST/timezone correction, `risk_engine.go:62-72`). The 30/60/90-day thresholds are product policy encoded in code (CLAUDE.md §13).
+**FACT.** Classification depends entirely on synced Shopify subscription `status` + `expectedNextChargeDate`; accuracy is bounded by sync freshness. Time math assumes **UTC** (no DST/timezone correction). The 30/60/90-day thresholds are product policy encoded in code (CLAUDE.md §13).
 
 ## Pricing-tier impact
 
@@ -63,11 +63,11 @@ None measured today. Proposed:
 1. **No ML/predictive churn scoring** — rule-based state machine only. **FACT.**
 2. **No per-subscription risk history/audit UI** — transitions are recorded (`subscription_event` from/to risk state) but not surfaced as a timeline. **INFERRED.**
 3. **No timezone-aware days-late** — UTC-only. **FACT.**
-4. **No handling of PAUSED status** — falls through to ACTIVE logic (see Open questions). **FACT.**
+4. ~~No handling of PAUSED status~~ — **closed 2026-12-23**: PAUSED is never emitted by `GetLatestSubscriptionStatus`, and an unmodelled status is now UNKNOWN rather than ACTIVE (F131). **FACT.**
 
 ## Open questions
 
-- **PAUSED (and any non-enumerated status) falls through to ACTIVE logic** (`risk_engine.go` default path) — is that intended, or should PAUSED be its own state? Owner: Product/Eng.
+- ~~PAUSED / non-enumerated status~~ — **closed 2026-12-23.** PAUSED is unreachable, and a non-enumerated status now parses to UNKNOWN: it still takes the timing path (the best evidence available) but answers no to every predicate, so nothing can read it as healthy. The webhook refuses to persist one at all.
 - Recoverable-revenue constants (60%/25%) are unvalidated guesses — calibrate from reactivation data (metric #3). Owner: Eng/Product.
 - Churn count is **live** while retention/renewal is **snapshot-sourced** — acceptable drift, or should both use one source? Owner: Eng.
 - **CLAUDE.md §13 pseudo-code is simplified** vs the real (more defensive) engine — update the doc to match. Owner: Eng.

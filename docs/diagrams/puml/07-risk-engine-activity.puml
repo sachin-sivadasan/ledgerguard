@@ -1,5 +1,5 @@
 @startuml
-title 07. Risk Engine – Classification Logic
+title 07. Risk Engine – Classification Logic\n(normative text: CLAUDE.md §13 — updated 2026-12-23, F137)
 
 skinparam activityArrowThickness 2
 
@@ -19,55 +19,47 @@ partition "status_sync reconciliation\n(Subscription.ApplyEventStatus)" {
   :Re-derive risk from charge recency below\n(ClassifyRisk) — never leave a stale ACTIVE/CHURNED mix;
 }
 
-:Input: Subscription + now (time);
+:Input: Subscription + now (time)
+(entity.Subscription.RiskFromStatusAndTiming);
 
-if (Status is CANCELLED\nor EXPIRED?) then (yes)
-  #salmon:Return **CHURNED**;
-  stop
-else (no)
-endif
+partition "1. Timing first — days past due only" {
+  if (ExpectedNextChargeDate is null?) then (yes)
+    :timing := **SAFE**\n(nothing to be late against);
+  else (no)
+    :daysPastDue =\n(now - expectedNextCharge) / 24h\n(int truncation, UTC);
+    if (daysPastDue ≤ 30) then (yes)
+      :timing := **SAFE**\n(grace; includes not-yet-due);
+    elseif (daysPastDue ≤ 60) then (yes)
+      :timing := **ONE_CYCLE_MISSED**;
+    elseif (daysPastDue ≤ 90) then (yes)
+      :timing := **TWO_CYCLES_MISSED**;
+    else (> 90)
+      :timing := **CHURNED**;
+    endif
+  endif
+}
 
-if (Status is FROZEN?) then (yes)
-  #orange:Return **ONE_CYCLE_MISSED**;
-  stop
-else (no)
-endif
+partition "2. Status decides — except FROZEN" {
+  if (Status terminal?\n(CANCELLED / EXPIRED / UNINSTALLED)) then (yes)
+    #salmon:Return **CHURNED**;
+    stop
+  else (no)
+  endif
 
-if (Status is PENDING?) then (yes)
-  #lightgreen:Return **SAFE**;
-  stop
-else (no)
-endif
+  if (Status is FROZEN?) then (yes)
+    #orange:Return **max(ONE_CYCLE_MISSED, timing)**\n— a store frozen 200 days is CHURNED,\nnot merely at risk (ADR-058);
+    stop
+  else (no)
+  endif
 
-if (Status is ACTIVE and\nnow ≤ expectedNextCharge?) then (yes)
-  #lightgreen:Return **SAFE**;
-  stop
-else (no)
-endif
+  if (Status is PENDING?) then (yes)
+    #lightgreen:Return **SAFE**\n(installed, no charge yet);
+    stop
+  else (no)
+  endif
 
-if (ExpectedNextChargeDate\nis null?) then (yes)
-  #lightgreen:Return **SAFE**\n(cannot classify);
+  #lightblue:Return **timing**\n(ACTIVE, and any UNKNOWN status);
   stop
-else (no)
-endif
-
-:Calculate daysPastDue =\n(now - expectedNextCharge) / 24h;
-
-if (daysPastDue ≤ 0) then (yes)
-  #lightgreen:Return **SAFE**;
-  stop
-elseif (daysPastDue ≤ 30) then (yes)
-  #lightgreen:Return **SAFE**\n(grace period);
-  stop
-elseif (daysPastDue ≤ 60) then (yes)
-  #orange:Return **ONE_CYCLE_MISSED**;
-  stop
-elseif (daysPastDue ≤ 90) then (yes)
-  #OrangeRed:Return **TWO_CYCLES_MISSED**;
-  stop
-else (> 90)
-  #salmon:Return **CHURNED**;
-  stop
-endif
+}
 
 @enduml

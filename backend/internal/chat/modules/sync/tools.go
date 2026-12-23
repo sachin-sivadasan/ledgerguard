@@ -10,12 +10,13 @@ func toolDefinitions() []chat.ToolDefinition {
 	return []chat.ToolDefinition{
 		{
 			Name:        "trigger_sync",
-			Description: "Trigger a data sync for an app. Fetches latest transactions from Shopify, rebuilds the ledger, and recalculates risk states. Runs in background — use get_sync_status to check progress.",
+			Description: "Trigger a data sync for one app. Fetches latest transactions from Shopify, rebuilds the ledger, and recalculates risk states. Runs in background — use get_sync_status to check progress.",
 			Parameters: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"app_id": {"type": "string", "description": "The app UUID to sync. Omit to sync all apps."}
-				}
+					"app_id": {"type": "string", "description": "The app UUID to sync"}
+				},
+				"required": ["app_id"]
 			}`),
 		},
 		{

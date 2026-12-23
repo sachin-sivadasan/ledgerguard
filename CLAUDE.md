@@ -267,7 +267,7 @@ backend/internal/chat/
     ├── metrics/                      → Metrics module (3 tools)
     ├── store_health/                 → Store health module (2 tools)
     ├── earnings/                     → Earnings module (2 tools)
-    └── sync/                         → Sync module (2 tools)
+    └── sync/                         → Sync module (2 tools) — NOT registered in main.go; see below
 ```
 
 **Commands:**
@@ -285,6 +285,15 @@ backend/internal/chat/
 | `/api/v1/chat/modules` | Firebase | List available modules + tools |
 
 **Module Tool Naming:** `module__tool_name` (double underscore, OpenAI-compliant)
+
+**Registered modules are apps, risk, subscriptions, metrics, store_health and earnings.**
+`sync/` exists in the tree and is **not** registered — treat the listing above as the design,
+not the running system. Whoever wires it must re-read `modules/sync/executor.go`: every other
+module reaches data through the internal GraphQL and so inherits `authorizeApp`, while
+`trigger_sync` calls the sync service directly. That made it the one tool on the chat surface
+with no ownership check, and a sync is a write (F72). It now runs an `app(id:)` probe for
+exactly that gate before firing. `TriggerSyncAll` was removed — it synced every app in the
+database from one tenant's message and nothing ever implemented it.
 
 ### 13. Risk Engine (Authoritative)
 **One implementation:** `entity.Subscription.RiskFromStatusAndTiming`.

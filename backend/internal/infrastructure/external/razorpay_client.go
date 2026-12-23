@@ -154,7 +154,21 @@ func (c *RazorpayClient) CancelSubscription(ctx context.Context, subscriptionID 
 }
 
 // VerifyWebhookSignature verifies a Razorpay webhook signature using HMAC-SHA256.
+//
+// An unconfigured secret rejects everything rather than verifying against "".
+// HMAC with an empty key is a perfectly valid MAC that any caller can compute,
+// so the previous behaviour authenticated the whole internet — and the handler
+// was constructed on RAZORPAY_KEY_ID plus two repository nil-guards, with the
+// secret absent from those conditions and empty in .env.example, which made
+// that the shipped configuration (F102).
+//
+// An absent signature is rejected for the same reason: it must not be allowed
+// to coincide with an empty expected value.
 func VerifyWebhookSignature(body []byte, signature, secret string) bool {
+	if secret == "" || signature == "" {
+		return false
+	}
+
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	expected := hex.EncodeToString(mac.Sum(nil))

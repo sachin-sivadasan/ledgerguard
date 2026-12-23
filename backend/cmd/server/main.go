@@ -740,7 +740,19 @@ func run() error {
 		)
 		billingService.SetTracker(tracker)
 		billingHandler = handler.NewBillingHandler(billingService)
-		zap.L().Info("Razorpay billing handler initialized")
+
+		// The webhook secret is deliberately NOT a condition for constructing
+		// this handler — checkout should still work while webhooks are being
+		// configured. But an unconfigured secret means every webhook is now
+		// rejected (VerifyWebhookSignature refuses an empty key rather than
+		// authenticating the whole internet with it), so a subscription will
+		// never activate and that must not be a surprise (F102).
+		if cfg.Razorpay.WebhookSecret == "" {
+			zap.L().Error("RAZORPAY_WEBHOOK_SECRET is not set — every Razorpay webhook will be REJECTED, so no subscription will ever activate",
+				zap.String("fix", "set RAZORPAY_WEBHOOK_SECRET to the secret configured in the Razorpay dashboard"))
+		}
+		zap.L().Info("Razorpay billing handler initialized",
+			zap.Bool("webhook_secret_configured", cfg.Razorpay.WebhookSecret != ""))
 	}
 
 	// Initialize organization repos, services, handlers, and middleware

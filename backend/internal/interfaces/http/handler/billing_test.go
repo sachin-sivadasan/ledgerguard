@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	appservice "github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 )
 
@@ -191,5 +192,91 @@ func TestBillingHandler_HandleWebhook_ValidSignature(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rec.Code)
+	}
+}
+
+// forgeryRepo FINDS the subscription a forged event names. The shared
+// mockBillingSubRepoForHandler returns "not found" from
+// FindByRazorpaySubscriptionID, so a test using it would pass at the lookup
+// rather than at the signature check — proving nothing about the signature.
+type forgeryRepo struct {
+	mockBillingSubRepoForHandler
+	sub     *entity.BillingSubscription
+	updated bool
+}
+
+func (r *forgeryRepo) FindByRazorpaySubscriptionID(_ context.Context, _ string) (*entity.BillingSubscription, error) {
+	return r.sub, nil
+}
+func (r *forgeryRepo) Update(_ context.Context, bs *entity.BillingSubscription) error {
+	r.updated = true
+	r.sub = bs
+	return nil
+}
+
+// An unconfigured webhook secret must reject, not verify against "".
+//
+// The handler is constructed on RAZORPAY_KEY_ID plus two repository
+// nil-guards; the secret is not among them, and .env.example ships it empty —
+// so this was the shipped configuration. CreateCheckout persists the row
+// before payment and returns the subscription id, so an abandoned checkout
+// supplies everything a forged subscription.activated needs (F102).
+func TestBillingHandler_HandleWebhook_EmptySecretRejectsForgedEvent(t *testing.T) {
+	repo := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 uuid.New(),
+		RazorpaySubscriptionID: "sub_abandoned",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: uuid.New()}}
+	svc := appservice.NewBillingService(nil, repo, users, "", "", "") // no webhook secret
+	h := NewBillingHandler(svc)
+
+	body := []byte(`{"event":"subscription.activated","payload":{"subscription":{"entity":{"id":"sub_abandoned"}}}}`)
+
+	// What an attacker signs, knowing the secret is empty.
+	mac := hmac.New(sha256.New, []byte(""))
+	mac.Write(body)
+	forged := hex.EncodeToString(mac.Sum(nil))
+
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", forged)
+	rec := httptest.NewRecorder()
+
+	h.HandleWebhook(rec, req)
+
+	// Still 200 — Razorpay must not retry — so the status says nothing. What
+	// matters is that the event was not acted on.
+	if repo.updated {
+		t.Error("a forged subscription.activated was processed: the subscription was activated")
+	}
+}
+
+// The same forged event, against a CONFIGURED secret, must also be rejected —
+// and this proves the test above fails for the signature and not because the
+// plumbing never reaches Update.
+func TestBillingHandler_HandleWebhook_ValidSignatureIsProcessed(t *testing.T) {
+	const secret = "whsec_real"
+	repo := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 uuid.New(),
+		RazorpaySubscriptionID: "sub_abandoned",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: uuid.New()}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+
+	body := []byte(`{"event":"subscription.activated","payload":{"subscription":{"entity":{"id":"sub_abandoned"}}}}`)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	good := hex.EncodeToString(mac.Sum(nil))
+
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", good)
+	h.HandleWebhook(httptest.NewRecorder(), req)
+
+	if !repo.updated {
+		t.Fatal("a correctly signed event was NOT processed — the rejection test above would pass for the wrong reason")
 	}
 }

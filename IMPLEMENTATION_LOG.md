@@ -3649,3 +3649,49 @@ the ownership probe, accepting a missing `app_id`, and reading `isDemo` without 
 The last produced only a compile error first and was redone behaviourally. The pre-existing
 request-id test needed updating, since the new gate nil-dereferenced its gql-less executor; its
 "all apps" subcase went with `TriggerSyncAll`.
+
+---
+
+## F102 — the Razorpay webhook authenticated the whole internet (2026-12-23)
+
+`VerifyWebhookSignature` computed `HMAC-SHA256(secret, body)` and compared it to the header.
+With `secret == ""` that is `HMAC-SHA256("", body)` — a perfectly valid MAC that **any caller
+can compute**. And an empty secret was the shipped configuration: the handler is constructed on
+`RAZORPAY_KEY_ID` plus two repository nil-guards, the webhook secret is **not among those
+conditions**, and `.env.example` ships it empty.
+
+Nothing else stood in the way — no middleware, no signature-presence check, no allowlist, no
+replay guard. `CreateCheckout` persists the billing row *before* payment and returns the
+subscription id to the caller, so an abandoned checkout supplies everything a forged
+`subscription.activated` needs.
+
+- `VerifyWebhookSignature` now returns false for an empty secret **or** an empty signature,
+  before computing anything. Rejecting is the only safe direction: there is no "unauthenticated
+  but trusted" reading of a webhook.
+- Startup logs an **Error** when `RAZORPAY_KEY_ID` is set and the secret is not, naming the
+  consequence — every webhook rejected, so no subscription ever activates. The secret is
+  deliberately *not* a construction condition, because checkout should still work while
+  webhooks are being configured; but the resulting silence had to go.
+- `.env.example` says it is required and why.
+
+### The test that would have passed for the wrong reason
+
+The first version used the existing `mockBillingSubRepoForHandler`, whose
+`FindByRazorpaySubscriptionID` returns "not found" — so the forged event would have been
+dropped at the **lookup**, several steps before the signature check, and the test would have
+been green while proving nothing.
+
+The fix was a repo that genuinely finds the subscription, plus a **positive control**: the same
+forged body, correctly signed against a real secret, must be processed. That control failed
+first (a nil `userRepo` panics `updateUserPlanTier`), which is exactly the signal that the
+rejection test was not yet load-bearing.
+
+**Unrelated, noted not fixed:** `updateUserPlanTier` dereferences `s.userRepo` with no nil
+guard. Unreachable in production — `main.go` gates construction on `userRepo != nil` — so it is
+left alone rather than widened into this change.
+
+**Still open from F102's row:** no replay guard, and the handler returns 200 on every path.
+Both are deliberate (Razorpay must not retry), but a replay guard is a real gap.
+
+**Verification:** two mutations — removing the guard entirely, and guarding only the signature
+— each fail the forgery test for its stated reason.

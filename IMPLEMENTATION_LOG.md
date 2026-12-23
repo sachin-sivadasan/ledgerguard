@@ -3953,3 +3953,41 @@ interrupted run is most likely and least convenient.
 **Verification:** two mutations — un-guarding one `CREATE INDEX`, and removing one down file's
 `DROP CONSTRAINT` — each caught by its own test, the second proving the down-file scan is real
 rather than nominal.
+
+---
+
+## F93 — the restore test verified 5 tables of 27 (2026-12-23)
+
+`restore-check.sh` is the only thing that turns a backup from a hypothesis into a fact. It
+checked `users`, `apps`, `subscriptions`, `transactions`, `daily_metrics_snapshot` — and
+**`partner_accounts` was not among them.** That is the table holding the encrypted Shopify
+tokens: the one F87 can render permanently unreadable, and the one whose loss means every
+developer re-connects their Partner account.
+
+A hardcoded list also rots. Every migration that adds a table adds one the list does not know
+about, silently.
+
+**The expected set now comes from the live database** (`pg_tables`), so a new migration is
+covered the day it ships, and a table that exists live but not in the restore fails the test —
+which is exactly the "incomplete dump" case the script exists to catch. On top of that:
+
+- the critical five (`partner_accounts` first) report row counts, because a table existing is
+  not the same as it holding data;
+- `partner_accounts` fails the test if it is empty while the live database has rows.
+
+If the live table list can't be read, it falls back to the critical set and says so, rather
+than silently checking nothing.
+
+**The test harness couldn't express the bug.** Its docker stub answered every query
+identically, so it could not represent "the live database has this table and the restore does
+not" — part of why five-of-twenty-seven went unexamined. It now distinguishes live from scratch
+by the `-d` database name. 11 assertions became 17.
+
+**Verification:** two mutations — reverting to the hardcoded five, and dropping the
+`partner_accounts` emptiness check — failing 3 and 2 assertions respectively.
+
+**F92 remains open:** §0's loss classification is still incomplete (nine unrecoverable tables
+unlisted, and `daily_metrics_snapshot` needs a fourth class — CLAUDE.md §9 calls it a
+never-deleted audit trail while `ResetAppData` deletes it by `app_id` and an `ON DELETE
+CASCADE` is a second path). That is a documentation and product-semantics question, not a
+script change.

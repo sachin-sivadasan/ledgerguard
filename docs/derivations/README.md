@@ -15,21 +15,33 @@ from the code, never from memory, and reviewed before publishing.
 | Derivation | Explains | Verified against |
 |---|---|---|
 | [logging-and-log-search.md](logging-and-log-search.md) | Why the logger is zap+ECS, why `request_id` exists in four forms to survive the hops it makes, and the nine places correlation stops (five by construction, four by accident — two of those on every request) | `bbce19b`, 2026-12-16 |
-| [sync-pipeline.md](sync-pipeline.md) | One click to a finished sync: enqueue, worker pool, locks and heartbeats, the three-wave order, crash recovery — and the lost bug numbers (the queue's "Bug N fix" comments resolve nowhere; their reasons live under a different numbering that diverges after 10) | `411b7b1`, 2026-12-16 |
-| [ledger-rebuild.md](ledger-rebuild.md) | How raw transactions become subscriptions and snapshots: the ten inference rules applied to Shopify data (two with a recorded reason), what "price" means, and why every sync destroys `subscription_events` | `9ae472e`, 2026-12-16 |
-| [risk-and-cancel-trap.md](risk-and-cancel-trap.md) | Why a Shopify cancel is not churn, which of seven rules actually writes `risk_state`, and why CLAUDE.md §13 documents a function with no production caller | `67c0a95`, 2026-12-16 |
-| [demo-mode.md](demo-mode.md) | The mock/live boundary across 33 providers and two server-side handlers: what demo mode is for (recorded three times, incompatibly), and the seven places fabricated data reaches a paying user | `cd1b7a4`, 2026-12-17 |
+| [sync-pipeline.md](sync-pipeline.md) | One click to a finished sync: enqueue, worker pool, locks and heartbeats, the three-wave order, crash recovery — and the lost bug numbers (the queue's "Bug N fix" comments resolve nowhere; their reasons live under a different numbering) | `411b7b1`, 2026-12-16 · **re-verified `de15eef`, 12-24** |
+| [ledger-rebuild.md](ledger-rebuild.md) | How raw transactions become subscriptions and snapshots: the inference rules applied to Shopify data, what "price" means, and why the daily snapshot is a derived cache rather than the audit trail four documents called it | `9ae472e`, 2026-12-16 · **re-verified `de15eef`, 12-24** |
+| [risk-and-cancel-trap.md](risk-and-cancel-trap.md) | Why a Shopify cancel is not churn, and which rule actually writes `risk_state` — one classifier since ADR-058, and a fourth webhook writer that bypasses it on an unauthenticated route (F146) | `67c0a95`, 2026-12-16 · **re-verified `de15eef`, 12-24** |
+| [demo-mode.md](demo-mode.md) | The mock/live boundary: what demo mode is for (recorded three times, incompatibly), and why fabricated data reaching a paying user is worse than an empty screen — the argument the seeded-app rewrite carried out | `cd1b7a4`, 2026-12-16 · **re-verified `de15eef`, 12-24** |
 | [auth-and-tenancy.md](auth-and-tenancy.md) | Firebase sign-in → org membership → partner account → one app's financials: the fifteen points that resolve who may see what, four denial codes for one question, and the admin gate that cannot say no | `0fefb4b`, 2026-12-17 |
-| [plan-and-price.md](plan-and-price.md) | What a "plan" and a "price" mean when the Partner API supplies neither: five referents for one word, a price that is one truncated charge, and the fifteen surfaces that emit a plan name that is always empty | `039e96b`, 2026-12-17 |
+| [plan-and-price.md](plan-and-price.md) | What a "plan" and a "price" mean when the Partner API supplies no plan name: five referents for one word, a price that is one charge, and why the interval stopped being a guess (F132) | `039e96b`, 2026-12-17 · **re-verified `de15eef`, 12-24** |
 | [freshness-and-refresh.md](freshness-and-refresh.md) | How old a number on screen is, what would update it, and how a user would know: four refresh triggers behind one 2-minute clock, a date that survives in the trend and dies in the headline, and a sync-completion reload that cannot fire | `9d17aca`, 2026-12-17 |
 | [degradation-policy.md](degradation-policy.md) | What happens when a dependency is missing, and who finds out: ten optional subsystems, a missing env var that silently deletes API surface, and a health check that cannot report the one condition it was written for | `7ba3f53`, 2026-12-17 |
 | [reports-layer.md](reports-layer.md) | How a report request becomes rows on a screen: seven different answers to "how many reports are there", the conventions all 21 handlers share that nothing documents, and the reconciliation report that silently drops a month it could not read | `45182e1`, 2026-12-17 |
 | [earnings-and-fees.md](earnings-and-fees.md) | What "Shopify underpaid you" rests on: the Fee Guard derives its expected figure from the fee it is auditing, so it flags an off-tier month and cannot see a consistent overcharge at a legal rate | `7c719e3`, 2026-12-17 |
 | [log-store-postgres-proposed.md](log-store-postgres-proposed.md) | Where logs would be kept and searched if ADR-052 is adopted, and why a log sink gated off by default is data loss rather than a feature flag | `bbce19b`, 2026-12-16 |
-| [identity-and-keys.md](identity-and-keys.md) | What identifies a shop, a subscription and a transaction at each level — the keys, the grains, and what happens on the four merchant events that move a key — plan change, rename, reinstall, cancel-then-resubscribe — and the fifth that is not a merchant action at all, an app-row re-creation | `055892d`, 2026-12-20 |
-| [durability-and-recovery.md](durability-and-recovery.md) | Which data is re-derivable from Shopify and which is not, what preserves the rest, and how anyone would find out it had stopped — including why "not re-derivable" is the wrong verdict on the one table the runbook writes off | `54b5c85`, 2026-12-21 |
-| [sync-truthfulness.md](sync-truthfulness.md) | What "completed" means, what a partial failure looks like from outside, and who finds out — seven ways a sync ends, three causes of a row stuck in `processing`, and the one the recovery sweeps cannot reach | `1a50d01`, 2026-12-21 |
-| [free-to-paid.md](free-to-paid.md) | What a plan tier is, what it gates, and what happens when payment stops — seven gates, of which paying can move one, and that one never executes | `53197c3`, 2026-12-21 |
+| [identity-and-keys.md](identity-and-keys.md) | What identifies a shop, a subscription and a transaction at each level — the keys, the grains, and what happens on the merchant events that move a key: plan change, rename, reinstall, cancel-then-resubscribe, and the one that is not a merchant action at all | `7e4d225`, 2026-12-20 · **re-verified `de15eef`, 12-24** |
+| [durability-and-recovery.md](durability-and-recovery.md) | Which data is re-derivable from Shopify and which is not, what preserves the rest, and how anyone would find out it had stopped — including why "not re-derivable" was the wrong verdict on the one table the runbook wrote off (settled by ADR-062) | `055892d`, 2026-12-20 |
+| [sync-truthfulness.md](sync-truthfulness.md) | What "completed" means, what a partial failure looks like from outside, and who finds out — the ways a sync ends, the causes of a row stuck in `processing`, and the one the recovery sweeps cannot reach | `54b5c85`, 2026-12-21 · **re-verified `de15eef`, 12-24** |
+| [free-to-paid.md](free-to-paid.md) | What a plan tier is, what it gates, and what happens when payment stops — paying moves exactly one gate, and that one answers 501 | `1a50d01`, 2026-12-21 · **re-verified `de15eef`, 12-24** |
+
+> **The anchor column was wrong for four consecutive rows until 2026-12-24.** Each carried the
+> *next* file's commit — `identity-and-keys` showed `durability`'s, and so on down to
+> `free-to-paid`, which showed `53197c3`, an anchor belonging to no file in the table. A
+> copy-paste-down error, and invisible because every value in the column looked like a
+> plausible commit. Corrected against each file's own header, which is the source of truth.
+>
+> **A note on these blurbs.** Several used to lead with a count — "seven rules", "seven
+> gates", "the seven places", "fifteen surfaces". Those are the statements the skill warns
+> decay first, and four of them had: the rules are now one, the gates answer 501, the
+> fabrications are deleted. The counts that survive are ones where the number *is* the point.
+> Prefer saying what a thing is for.
 
 ### The observability decision trail
 

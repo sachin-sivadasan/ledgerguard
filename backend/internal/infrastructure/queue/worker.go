@@ -385,5 +385,16 @@ func (wp *WorkerPool) cleanup(ctx context.Context, jobID uuid.UUID, payload *Syn
 	_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
 	_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 	_ = wp.lockManager.CleanupCancellation(ctx, jobID)
-	wp.progress.Cleanup(ctx, jobID)
+
+	// The progress key is deliberately NOT deleted here.
+	//
+	// Deleting it destroyed the job's final message at the moment the job
+	// became worth asking about — "nothing to do", or the "N shops failed"
+	// count behind a partial_failure. The key already carries a 2h TTL
+	// (ForceUpdate sets it), so it expires on its own; the only cost is that
+	// Redis holds a three-field hash per job for two hours after it ends.
+	//
+	// Progress.Message has no DB column, so this TTL is the whole lifetime of
+	// that message. Persisting it properly needs a migration (F97).
+	wp.progress.Forget(ctx, jobID)
 }

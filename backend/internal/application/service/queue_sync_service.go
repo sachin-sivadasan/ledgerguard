@@ -251,14 +251,21 @@ func (s *QueueSyncService) GetJobProgress(ctx context.Context, jobID uuid.UUID) 
 		Completed: job.CompletedItems,
 	}
 
-	// Overlay Redis progress if job is still processing
-	if job.Status == entity.SyncJobStatusProcessing {
-		redisProgress, err := s.progress.GetProgress(ctx, jobID)
-		if err == nil && redisProgress != nil {
-			progress.Total = redisProgress.Total
-			progress.Completed = redisProgress.Completed
-			progress.Message = redisProgress.Message
-		}
+	// Overlay Redis progress whatever the status.
+	//
+	// This was gated on `processing`, and cleanup deleted the Redis key at
+	// termination — two independent reasons a finished job's final message was
+	// unreadable, so neither alone could be fixed. The message is where
+	// "nothing to do" and the "N shops failed" count behind a partial_failure
+	// live, and Progress.Message has no DB column: UpdateProgress persists
+	// only Total/Completed (F97).
+	//
+	// When the key has expired (2h TTL) GetProgress returns nil and the DB's
+	// counts stand, which is why this overlays rather than replaces.
+	if redisProgress, err := s.progress.GetProgress(ctx, jobID); err == nil && redisProgress != nil {
+		progress.Total = redisProgress.Total
+		progress.Completed = redisProgress.Completed
+		progress.Message = redisProgress.Message
 	}
 
 	// Include children for full_sync jobs

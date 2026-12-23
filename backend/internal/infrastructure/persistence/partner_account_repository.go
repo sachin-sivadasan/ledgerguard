@@ -62,10 +62,20 @@ func (r *PostgresPartnerAccountRepository) FindByUserID(ctx context.Context, use
 }
 
 func (r *PostgresPartnerAccountRepository) FindByOrgID(ctx context.Context, orgID uuid.UUID) (*entity.PartnerAccount, error) {
+	// Deterministic: an org CAN hold more than one partner account, and this
+	// resolution is what every tenant check downstream depends on. Without an
+	// ORDER BY, Postgres was free to return a different one between calls, so
+	// the same request could be scoped to a different account (F73).
+	//
+	// Oldest first — the original account — with id as the tie-break so the
+	// answer is stable even for rows created in the same transaction. WHICH
+	// one is less important than it being the SAME one every time.
 	query := `
 		SELECT id, user_id, org_id, integration_type, name, partner_id, encrypted_access_token, created_at
 		FROM partner_accounts
 		WHERE org_id = $1
+		ORDER BY created_at ASC, id ASC
+		LIMIT 1
 	`
 
 	return r.scanOne(ctx, query, orgID)

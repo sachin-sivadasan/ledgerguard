@@ -51,8 +51,15 @@ func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	if s := r.URL.Query().Get("storeDomain"); s != "" {
 		filters.StoreDomain = s
-		// Resolve domain → shop GIDs via subscriptions so the query matches
-		// the shopify_shop_gid column (which stores GIDs, not domains).
+		// Resolve domain → shop GIDs via subscriptions.
+		//
+		// shopify_shop_gid does NOT store only GIDs: the writer prefers the
+		// shop's DOMAIN when it has a subscription, else the shop NAME, else
+		// the GID. This resolution succeeds exactly for shops WITH a
+		// subscription — i.e. the ones stored under their domain — so the
+		// repository matches on the GIDs and the domain together. It used to
+		// match on whichever resolved first, which meant a charged shop's
+		// events never matched at all (F78).
 		if h.subRepo != nil {
 			subs, _ := h.subRepo.FindByAppID(r.Context(), app.ID)
 			for _, sub := range subs {

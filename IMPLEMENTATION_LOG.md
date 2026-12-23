@@ -4192,3 +4192,46 @@ guard that makes the vacuous case invisible.
 errors, and one (F95's worker branch) passed because **no test covered that branch at all**,
 which is itself the finding's point. A mutation that does not apply looks exactly like a test
 that does not bind.
+
+---
+
+## The lookup-determinism cluster — F73, F78, F83, F86 (2026-12-24)
+
+Three queries that assumed a uniqueness they do not have, and one tracker entry that said the
+opposite of the code. One commit each.
+
+**F78 is the one a user would notice.** `app_events.shopify_shop_gid` holds the shop's
+**domain** when it has a subscription, else its name, else the GID. The handler resolves a
+domain to shop GIDs *via subscriptions* — which succeeds exactly for shops that have one, i.e.
+precisely the shops stored under their domain. The repository joined those two conditions with
+an **`else if`**, so resolving any GID dropped the domain term: **a charged shop's events never
+matched.** The comment called the ILIKE branch a *"fallback … e.g. no subscriptions yet"*,
+which is backwards, and the same false claim ("stores GIDs, not domains") sat in
+`event_handler.go` and `IMPLEMENTATION_LOG.md`. The branch that was removed as redundant was
+the one that worked.
+
+**F83** — `shopify_gid` is unique only per app since migration 000045, and `GetByShopifyGID` was
+a single-row `QueryRow` with no `ORDER BY` and no `LIMIT`, with the access check run against
+whichever row came back. Now scoped to the caller's apps, as the batch sibling already was.
+
+Two answers are preserved deliberately: another org's GID reads **not found** (a refusal would
+confirm it exists elsewhere, and the batch path already answers not_found), while the caller's
+**own demo app** still reads **access denied** — they own it, so there is nothing to conceal.
+That second distinction was argued in a comment on the demo test, and keeping it is why
+`getUserAppsIncludingDemo` exists. Flattening it would have been easier and worse.
+
+**F73** — `FindByOrgID` had no ordering, and that resolution is what every tenant check depends
+on. Stable now; *which* account matters less than it being the same one each call.
+
+**F86** — the tracker said `partnerAPIVersion` "is currently `2025-07`" and bumping was "not
+urgent". It is `2026-04`, and 2025-07 now 404s with `Invalid API version`.
+
+### The guard poisoned itself, again
+
+`TestFindByOrgID_IsDeterministic` greps the function for `ORDER BY` — and **my own comment
+explaining why an ORDER BY is needed contains those words**, so the assertion passed with the
+clause deleted. Only the mutation showed it. `funcBody` strips `//` comments now.
+
+That is the second time in two days a guard matched its own prose: the TEST_PLAN symbol guard
+named the deleted functions it forbade. **A text-matching guard must not be allowed to read its
+own explanation.**

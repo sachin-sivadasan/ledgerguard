@@ -3609,3 +3609,43 @@ values appear in no compose file.
 **Verification:** 36 assertions, up from 20. Two mutations: restoring the warn-and-continue
 branch fails exit-code, success-heartbeat and failure-ping; removing the `gzip -t` gate fails
 five. Both for their stated reasons.
+
+---
+
+## F72 — the one chat tool with no ownership check (2026-12-23)
+
+Every module on the chat surface reaches data through the internal GraphQL, and every
+app-scoped resolver calls `authorizeApp`. That is why no executor carries an ownership check:
+the gate lives one layer down, and routing through GraphQL is what inherits it.
+
+`trigger_sync` did not route through GraphQL. It called `SyncTrigger.TriggerSync` directly with
+a client-supplied `app_id`, so it was the single tool on that surface with no check at all —
+and a sync is a **write**: it rebuilds the ledger and spends the owner's Partner API rate
+limit. Its sibling `get_sync_status` *does* go through GraphQL and was always safe, which is
+what made the gap easy to miss.
+
+**The check is an `app(id:)` query, deliberately.** Not a new code path: that query resolves
+through the same `authorizeApp` the rest of the surface uses, so it cannot drift from it.
+
+**`TriggerSyncAll` is gone.** Omitting `app_id` meant "sync every app in the database", from
+one tenant's chat message, with no per-caller equivalent to narrow it to. It also had **no
+implementation anywhere in the repository** — only the interface line and the call site — so no
+`SyncTrigger` could be satisfied and the module could never have been wired. `app_id` is now
+required, in the tool schema as well, so the model stops emitting calls without it.
+
+**A demo app is answered, not dropped.** The probe selects `isDemo` because the sync service
+refuses demo apps (`refuseUnsyncableApp`), so firing one reported `sync_started` for a sync
+that was then silently discarded. It now says the sample app's data is seeded. An existing
+guard test — `TestChatModuleQueriesSelectIsDemo` — is what required `isDemo` in the selection;
+acting on it rather than merely selecting it was the better way to satisfy it.
+
+**Still unregistered.** `main.go` registers apps, risk, subscriptions, metrics, store_health
+and earnings. CLAUDE.md §12 listed `sync/` as part of the design with no indication it was
+unwired, which is how F145's pattern reproduces — it now says so explicitly, with a note for
+whoever wires it.
+
+**Verification:** three mutations, each failing a different test for its own reason — skipping
+the ownership probe, accepting a missing `app_id`, and reading `isDemo` without acting on it.
+The last produced only a compile error first and was redone behaviourally. The pre-existing
+request-id test needed updating, since the new gate nil-dereferenced its gql-less executor; its
+"all apps" subcase went with `TriggerSyncAll`.

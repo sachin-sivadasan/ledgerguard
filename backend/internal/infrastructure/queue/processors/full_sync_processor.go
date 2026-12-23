@@ -3,6 +3,7 @@ package processors
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -109,6 +110,9 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 		{entity.SyncJobTypeReviewSync, "review"},
 	}
 
+	// Every child created by THIS run, enqueued or not — an enqueue failure
+	// marks a child failed without adding it to a wait list.
+	var createdChildIDs []string
 	var wave1JobIDs []string
 	for _, w := range wave1Types {
 		childJob := entity.NewChildSyncJob(parentJob, w.jobType, w.entityType)
@@ -139,6 +143,7 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			LookbackDays: payload.LookbackDays,
 		}
 
+		createdChildIDs = append(createdChildIDs, childJob.ID.String())
 		if err := queue.Enqueue(ctx, p.redisClient, childPayload); err != nil {
 			_ = p.syncJobRepo.MarkFailed(ctx, childJob.ID, err.Error())
 			continue
@@ -206,6 +211,7 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 			LookbackDays: payload.LookbackDays,
 		}
 
+		createdChildIDs = append(createdChildIDs, childJob.ID.String())
 		if err := queue.Enqueue(ctx, p.redisClient, childPayload); err != nil {
 			_ = p.syncJobRepo.MarkFailed(ctx, childJob.ID, err.Error())
 			continue
@@ -245,34 +251,55 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 		EnqueuedAt:       time.Now().UTC(),
 		RequestID:        payload.RequestID, // inherit parent sync's request id
 	}
+	createdChildIDs = append(createdChildIDs, snapshotJob.ID.String())
 	if err := queue.Enqueue(ctx, p.redisClient, snapshotPayload); err != nil {
 		_ = p.syncJobRepo.MarkFailed(ctx, snapshotJob.ID, err.Error())
 	} else if err := p.waitForChildren(ctx, payload, []string{snapshotJob.ID.String()}, "Waiting for daily snapshot..."); err != nil {
 		return err
 	}
 
-	// Check children for final status
+	// Final status, judged ONLY on the children this run created.
+	//
+	// FindByParentJobID returns every child ever recorded against this parent,
+	// and RecoverOnStartup marks a recovered parent's previous children failed
+	// ("parent recovered — will be recreated") before the re-run recreates
+	// them. Scanning all of them therefore reported every recovered sync as
+	// partial, however cleanly the re-run went (F141).
 	children, err := p.syncJobRepo.FindByParentJobID(ctx, payload.JobID)
 	if err != nil {
 		return fmt.Errorf("failed to find children: %w", err)
 	}
+	thisRun := make(map[string]bool, len(createdChildIDs))
+	for _, id := range createdChildIDs {
+		thisRun[id] = true
+	}
 
-	hasFailure := false
+	// Anything that did not reach `completed` counts. The old scan matched
+	// `failed` alone, so a CANCELLED child — a wave that did not run — still
+	// reported the whole sync as clean.
+	var unfinished []string
 	for _, child := range children {
-		if child.Status == entity.SyncJobStatusFailed {
-			hasFailure = true
-			break
+		if !thisRun[child.ID.String()] {
+			continue
+		}
+		if child.Status != entity.SyncJobStatusCompleted {
+			unfinished = append(unfinished, fmt.Sprintf("%s=%s", child.JobType, child.Status))
 		}
 	}
 
-	if hasFailure {
+	if len(unfinished) > 0 {
 		p.progress.ForceUpdate(ctx, payload.JobID, queue.Progress{
-			Total:     6,
-			Completed: 6,
+			Total:     totalChildren,
+			Completed: totalChildren,
 			Message:   "Full sync completed with some failures",
 		})
-		// Use UpdateStatus directly for partial_failure — worker won't call MarkCompleted for this case
-		return p.syncJobRepo.UpdateStatus(ctx, payload.JobID, entity.SyncJobStatusPartialFailure)
+		lg.Warn("full sync completed with unfinished children",
+			zap.Strings("children", unfinished))
+		// The worker records partial_failure from this sentinel. Setting the
+		// status here and returning nil, as this did, meant the worker's
+		// MarkCompleted overwrote it immediately (F141).
+		return fmt.Errorf("%d of %d children did not complete (%s): %w",
+			len(unfinished), len(createdChildIDs), strings.Join(unfinished, ", "), queue.ErrPartialFailure)
 	}
 
 	p.progress.ForceUpdate(ctx, payload.JobID, queue.Progress{

@@ -3421,3 +3421,42 @@ nothing was updated. That is correct as far as it goes, but those three silences
 Seven mutations, each failing a different test for its own stated reason: reverting the
 webhook to `payload.Status` + the old switch (3 tests), restoring `default: return ACTIVE`,
 removing the republish, republishing unconditionally, and making a republish failure fatal.
+
+---
+
+## F141 — `partial_failure` was written on every partial sync and observable on none (2026-12-23)
+
+Four defects, and the first makes the other three moot until it is fixed.
+
+**1. The worker overwrote it immediately.** `FullSyncProcessor` ended with
+`return p.syncJobRepo.UpdateStatus(..., SyncJobStatusPartialFailure)` under a comment reading
+*"worker won't call MarkCompleted for this case"*. `UpdateStatus` returns nil on success, so
+`Process` returned nil, so the worker took the success branch and called `MarkCompleted` on the
+very next line. The status was written every time and survived never — which is the real reason
+nothing read it.
+
+The worker owns state transitions (its own "Bug 3 fix" comment says so), so the processor now
+returns `queue.ErrPartialFailure` and the **worker** records the status. A partial failure is
+routed before the generic error branch, because it is not a failed job: the parent's own work
+succeeded.
+
+**2. A cancelled child counted as success.** The scan matched `SyncJobStatusFailed` only, so a
+CANCELLED child — a wave that did not run — still reported the sync clean. It now treats
+anything that did not reach `completed` as unfinished, and names the offenders in the error.
+
+**3. A clean recovery was always reported partial.** `RecoverOnStartup` marks a recovered
+parent's previous children failed (*"parent recovered — will be recreated"*) before the re-run
+recreates them, and `FindByParentJobID` returns both generations. The scan now considers only
+children **this run created**, tracked at creation time — not at enqueue time, because an
+enqueue failure marks a child failed without adding it to any wait list, and that is a real
+failure that must still count.
+
+**4. Nothing reads it.** Half-closed. It is now readable from the job row and the API, and
+`SyncJob.isActive` correctly excludes it so polling stops. No client displays it — see
+`future.md`; that is a UI decision, not a code fix.
+
+**Verification.** Eight tests across the processor and a real worker pool. Four mutations, each
+failing a different test for its own reason: the worker ignoring the sentinel, the processor
+restored to set-status-and-return-nil, the scan narrowed back to `failed` only, and the
+this-run filter removed. One mutation produced only a compile error and was redone
+behaviourally.

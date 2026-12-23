@@ -1068,6 +1068,23 @@ flutter test --watch
 
 ## 10. AI Chat + GraphQL
 
+> **Four of the six registered modules have no test files at all** — `metrics`, `store_health`,
+> `subscriptions`, `earnings` (verified 2026-12-23, F117). The directory holds **seven**;
+> `main.go:949-954` registers six — `apps`, `risk`, `subscriptions`, `metrics`, `store_health`,
+> `earnings`. So:
+>
+> | Module | Tests | Registered |
+> |---|---|---|
+> | `apps` | ✓ 1 file | ✓ |
+> | `risk` | ✓ 1 file | ✓ |
+> | `sync` | ✓ 2 files | **no** |
+> | `metrics`, `store_health`, `subscriptions`, `earnings` | **none** | ✓ |
+>
+> `sync` is the only module with tests that is not registered, and the only one documented in
+> CLAUDE.md §12 that does not run — §12 was corrected on 2026-12-23 to say so (F72). The rows
+> below were **not sampled** in the 2026-12-21 audit, so their ✓s carry no verdict either way.
+
+
 ### 10.1 GraphQL Resolvers
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|

@@ -227,13 +227,20 @@
 #### 3.1 Shopify OAuth
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| O-001 | Generate OAuth URL | Valid URL with client_id, redirect_uri, state | ✓ |
-| O-002 | Exchange code for token (success) | Access token returned | ✓ |
-| O-003 | Exchange code for token (error) | Error returned | ✓ |
-| O-004 | StartOAuth handler | 302 redirect to Shopify | ✓ |
-| O-005 | Callback missing code | 400 bad request | ✓ |
-| O-006 | Callback no user in context | 401 unauthorized | ✓ |
-| O-007 | Callback success | 200, account created | ✓ |
+> **This whole flow was deleted.** Commit `76dc996` removed it; `shopify_oauth.go:14-16` records
+> that the Partner API has no OAuth authorization flow and tokens are entered manually. The
+> functions these rows describe — `StartOAuth`, `OAuthCallback`, `GenerateOAuthURL`,
+> `ExchangeCode` — return **zero hits** across `backend/`, so no surviving test is possible. The
+> rows outlived their code by one commit and nobody swept the table (F114). Kept, struck through,
+> because the history of what was once tested is the useful part.
+
+| O-001 | ~~Generate OAuth URL~~ | — | **DELETED CODE** (F114) |
+| O-002 | ~~Exchange code for token (success)~~ | — | **DELETED CODE** (F114) |
+| O-003 | ~~Exchange code for token (error)~~ | — | **DELETED CODE** (F114) |
+| O-004 | ~~StartOAuth handler~~ | — | **DELETED CODE** (F114) |
+| O-005 | ~~Callback missing code~~ | — | **DELETED CODE** (F114) |
+| O-006 | ~~Callback no user in context~~ | — | **DELETED CODE** (F114) |
+| O-007 | ~~Callback success~~ | — | **DELETED CODE** (F114) |
 
 #### 3.2 Encryption
 | ID | Scenario | Expected Result | Status |

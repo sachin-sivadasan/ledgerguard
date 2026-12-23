@@ -3695,3 +3695,47 @@ Both are deliberate (Razorpay must not retry), but a replay guard is a real gap.
 
 **Verification:** two mutations — removing the guard entirely, and guarding only the signature
 — each fail the forgery test for its stated reason.
+
+---
+
+## F96 — a panicked job was stuck forever, and the hardening caused it (2026-12-23)
+
+`defer logging.Recover(ctx, "queue-process-job")` logged the panic and **returned**. Everything
+after `processor.Process` is a plain statement, not a defer: `cancelHeartbeat()`, the
+`MarkCompleted`/`MarkFailed` branch, and `cleanup`. None of them ran.
+
+`heartbeatCtx` derives from the **pool** context, so the orphaned goroutine kept beating every
+10m and extending the lock every hour. Both recovery sweeps `continue` on a live heartbeat, and
+`StealLock` is only reached when the holder has none — so the job was **never reclaimed**:
+permanently `processing`, lock held forever, 409 on every retry. A panicking *child* also
+blocks its parent's `waitForChildren`, and with `FullSyncWorkers=1` that wedges full syncs for
+every tenant. Only a process restart cleared it.
+
+It is a **regression**: before `3c81394` added the recover, a panic crashed the process — loud,
+and self-healing. The hardening traded that for quiet survival that wedges. `a7117ca`, the same
+day, reasons about exactly this trade-off for the *heartbeat* loop and does not carry it one
+function across.
+
+Surviving the panic is still right — losing a worker shrinks the pool for the process's
+lifetime. Surviving it without releasing anything is not. The recover is now a closure that
+cancels the heartbeat first, then marks the job failed with the panic value, then cleans up,
+on a fresh context because `ctx` may already be cancelled.
+
+### The test lied twice before it was true
+
+1. **The heartbeat assertion didn't bind.** `cleanup` deletes the heartbeat key, so checking it
+   once after a panic says nothing about whether the goroutine is alive. Removing the cancel
+   still passed. Fixed by deleting the key and checking whether anything writes it back —
+   which needed a test-only cadence override (`SetIntervalsForTest`), since the production
+   10-minute beat is unobservable inside a test.
+2. **`wp.Stop()` masked the leak.** `heartbeatCtx` descends from the pool context, so stopping
+   the pool cancels an orphan as a side effect. The mutation passed a *second* time. In
+   production that context lives for the whole process, which is precisely why the orphan
+   survives there — so the assertions now run while the pool is still going.
+
+That is three attempts at one mutation before it failed honestly. The lesson is narrower than
+"write better tests": a test that tears down the thing whose lifetime is the bug cannot observe
+the bug.
+
+**Verification:** four mutations, each failing for its own reason — no heartbeat cancel, no
+`MarkFailed`, no `cleanup`, and the original bare `logging.Recover`.

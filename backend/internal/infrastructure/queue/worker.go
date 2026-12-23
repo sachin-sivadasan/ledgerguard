@@ -136,14 +136,61 @@ func (wp *WorkerPool) workerLoop(ctx context.Context, workerID string) {
 }
 
 func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *SyncJobPayload) {
+	jobID := payload.JobID
+
 	// Per-job recovery: a panic in one job must not take down the worker (which would
 	// shrink the pool for the process's lifetime) or the process.
+	//
+	// This used to be a bare `defer logging.Recover(ctx, "queue-process-job")`, which
+	// logged the panic and returned — leaving everything after the Process call
+	// unrun, because cancelHeartbeat() and the Mark*/cleanup branch are plain
+	// statements, not defers. heartbeatCtx derives from the POOL context, so the
+	// orphaned goroutine kept beating every 10m and extending the lock every hour.
+	// Both recovery sweeps `continue` on a live heartbeat and StealLock is only
+	// reached when the holder has none, so the job was never reclaimed: permanently
+	// `processing`, lock held forever, 409 on every retry, and a panicking child
+	// blocking its parent's waitForChildren — with FullSyncWorkers=1, that wedges
+	// full syncs for every tenant until the process restarts (F96).
+	//
+	// Before the recover existed a panic crashed the process, which was loud and
+	// self-healing. Surviving the panic is still right; surviving it without
+	// releasing anything is not.
+	//
 	// NOTE: this ctx is the worker-pool context — the pool never rebinds a job-scoped
-	// logger (only the processors do, see processors/logging.go), so this line carries
+	// logger (only the processors do, see processors/logging.go), so these lines carry
 	// no job_id/app_id. Correcting that is a follow-up, not a claim made here.
-	defer logging.Recover(ctx, "queue-process-job")
+	//
+	// cancelHeartbeat is captured by reference: it does not exist yet, and on the
+	// paths that return before the heartbeat starts it stays nil.
+	var cancelHeartbeat context.CancelFunc
+	defer func() {
+		r := recover()
+		if r == nil {
+			return // normal path; the code below has already done its own cleanup
+		}
+		logging.FromContext(ctx).Error("panic recovered while processing a job — failing the job and releasing its lock",
+			zap.String("goroutine", "queue-process-job"),
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("job_type", payload.JobType),
+			zap.String("panic", fmt.Sprint(r)),
+			zap.String("stack", string(debug.Stack())))
 
-	jobID := payload.JobID
+		// Stop the heartbeat FIRST. While it beats, nothing can reclaim the job.
+		if cancelHeartbeat != nil {
+			cancelHeartbeat()
+		}
+
+		// A fresh context: ctx may be cancelled, and the final state must be
+		// persisted regardless — that is the whole point.
+		panicCtx, panicCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer panicCancel()
+		if err := wp.syncJobRepo.MarkFailed(panicCtx, jobID, fmt.Sprintf("panic: %v", r)); err != nil {
+			logging.FromContext(ctx).Error("failed to mark a panicked job failed — it will stay processing",
+				zap.String("job_id", jobID.String()), zap.Error(err))
+		}
+		wp.cleanup(panicCtx, jobID, payload, workerID)
+	}()
 
 	// Bug 2 fix: Acquire lock BEFORE MarkStarted to avoid bouncing processing→pending
 	locked, err := wp.lockManager.AcquireLock(ctx, payload.AppID, payload.JobType, workerID)
@@ -196,7 +243,8 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 	}
 
 	// Start heartbeat goroutine (continues renewing the heartbeat we just wrote)
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
+	heartbeatCtx, hbCancel := context.WithCancel(ctx)
+	cancelHeartbeat = hbCancel
 	go wp.heartbeatLoop(heartbeatCtx, jobID, payload.AppID, payload.JobType, workerID)
 
 	// Look up processor

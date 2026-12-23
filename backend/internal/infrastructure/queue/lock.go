@@ -19,6 +19,10 @@ const (
 // LockManager manages distributed locks and heartbeats for sync jobs
 type LockManager struct {
 	client *redis.Client
+
+	// Test-only cadence overrides; see SetIntervalsForTest.
+	heartbeatOverride  time.Duration
+	lockExtendOverride time.Duration
 }
 
 // NewLockManager creates a new lock manager
@@ -168,10 +172,28 @@ func (lm *LockManager) CleanupCancellation(ctx context.Context, jobID uuid.UUID)
 
 // HeartbeatInterval returns the interval between heartbeats
 func (lm *LockManager) HeartbeatInterval() time.Duration {
+	if lm.heartbeatOverride > 0 {
+		return lm.heartbeatOverride
+	}
 	return heartbeatInterval
 }
 
 // LockExtensionInterval returns the interval between lock extensions
 func (lm *LockManager) LockExtensionInterval() time.Duration {
+	if lm.lockExtendOverride > 0 {
+		return lm.lockExtendOverride
+	}
 	return lockExtensionInterval
+}
+
+// SetIntervalsForTest shortens the heartbeat and lock-extension cadence.
+//
+// Tests only. The production values are 10m and 1h, which makes an ORPHANED
+// heartbeat goroutine unobservable inside a test: its next beat is ten minutes
+// away, so "the heartbeat key is absent" right after a panic says nothing
+// about whether the goroutine is still alive and will rewrite it. That orphan
+// is the whole of F96 — a live heartbeat is what both recovery sweeps skip on.
+func (lm *LockManager) SetIntervalsForTest(heartbeat, lockExtension time.Duration) {
+	lm.heartbeatOverride = heartbeat
+	lm.lockExtendOverride = lockExtension
 }

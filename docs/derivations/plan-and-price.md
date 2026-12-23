@@ -1,6 +1,34 @@
 # Plan and price
 
 Verified against ledgerguard@039e96b, 2026-12-17.
+Re-verified against ledgerguard@de15eef, 2026-12-24 — **the chain's opening premise is now
+half false, in the direction that makes the product better.**
+
+> **F132 changed where the interval comes from, 2026-12-22.** This chain opens by saying every
+> plan is "synthesised from a billing interval and a last-charged amount", and ⑦ rests on
+> `detectBillingInterval` inferring that interval from the average gap between charges.
+> **Shopify was telling us all along.** `AppSubscriptionSale` exposes
+> `billingInterval: AppPricingInterval` and the transaction query simply did not request it.
+> It does now, and the rebuild prefers Shopify's answer over its own
+> (`ledger_service.go:229-237`).
+>
+> So the sentence should now read: the *amount* is still one particular transaction's, but
+> the *interval* is a fact rather than a guess. The chain's conclusion — that a "plan" here is
+> a reconstruction, not a thing Shopify names — is unchanged, because Shopify still carries no
+> plan name. One of the two inputs got solid.
+>
+> ⑦'s ⚠ "the empty-interval case cannot occur" **still holds**, and now for two reasons.
+> `detectBillingInterval` is unchanged, and the Shopify override falls through to it on any
+> value it does not recognise rather than writing an empty one. That fallthrough is silent,
+> which would be the F76/F131 shape — an unmodelled upstream value quietly treated as a
+> known one — except that `AppPricingInterval` is a closed enum of exactly two members
+> (`ANNUAL`, `EVERY_30_DAYS`), both mapped. Worth re-checking if the enum ever grows.
+>
+> **Also closed since:** F10 (the rebuild is one transactional `ReplaceForApp`), F14/F15
+> (the fabricated KPIs are gone), F24 (migration 000049), and the whole billing cluster
+> F101–F110 that `free-to-paid.md` carries. **F16 is still open** — base price is the last
+> charge amount, so a prorated upgrade becomes the plan price MRR sums — and it is the one
+> that still makes "what MRR means" a live question.
 
 > **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
 > *"What MRR means — the system disagrees with itself"* — resolves across this chain and
@@ -87,6 +115,10 @@ to the >180-day average-gap inference. Everything below is what those two facts 
                   ⚠ Only ANNUAL is special-cased; every other interval, including an empty
                     one, renders "/mo", deliberately matching MRRCents()'s monthly default
                     (entity/subscription.go:204-211). Recorded at plan_label.go:37-38.
+                  ⚠ Updated 2026-12-24 (F132): the interval is now taken from Shopify's
+                    AppSubscriptionSale.billingInterval where present, falling back to the
+                    inference below (ledger_service.go:229-237). The claim that follows is
+                    unaffected — the override cannot produce an empty interval either.
                   ⚠ The empty-interval case cannot occur. detectBillingInterval returns
                     MONTHLY or ANNUAL and nothing else (ledger_service.go:296-313), and ②
                     showed there is exactly one constructor call. So the "an empty interval

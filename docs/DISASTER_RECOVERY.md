@@ -136,7 +136,7 @@ Then an app dashboard shows synced MRR/subscriptions after the full sync complet
 |---|---|---|
 | `scripts/backup/pg-backup.sh` | One backup: dump → verify → copy off-box → prune → ping | cron, nightly |
 | `scripts/backup/install-backup.sh` | Installs the above to `/usr/local/sbin` + `/etc/cron.d` | you, once, as root |
-| `scripts/backup/restore-check.sh` | Restores the newest archive into a throwaway DB and checks it | you, quarterly |
+| `scripts/backup/restore-check.sh` | Restores the newest archive into a throwaway DB and checks **every** table survived | you, quarterly |
 | `scripts/backup/test-pg-backup.sh`, `test-restore-check.sh` | Tests, with docker stubbed — no DB needed | anyone, anytime |
 
 ### What the backup script refuses to do
@@ -197,6 +197,17 @@ docker logs ledgerguard-api 2>&1 | grep -i "ENCRYPTION_MASTER_KEY"
 
 **Do the restore test quarterly.** Put it in a calendar, because nothing else will remind
 you — a backup that has never been restored is a hypothesis.
+
+**What the restore test checks** (corrected 2026-12-23, F93 — it used to check five tables,
+and `partner_accounts` was not one of them):
+
+1. every table the **live** database has exists in the restore — the expected set is read from
+   `pg_tables` rather than hardcoded, so a new migration is covered the day it ships;
+2. the critical five — `partner_accounts`, `users`, `apps`, `subscriptions`, `transactions` —
+   report row counts, because a table existing is not the same as it holding data;
+3. `partner_accounts` specifically is non-empty whenever the live database has rows in it.
+   Losing that one table means every developer re-connects their Shopify Partner account —
+   the same outcome as restoring under the wrong `ENCRYPTION_MASTER_KEY` (§2a).
 
 ### Also, separately from any script
 

@@ -3739,3 +3739,55 @@ the bug.
 
 **Verification:** four mutations, each failing for its own reason — no heartbeat cancel, no
 `MarkFailed`, no `cleanup`, and the original bare `logging.Recover`.
+
+---
+
+## F94 / F82 — one app's revenue was landing in another app's ledger (2026-12-23)
+
+```go
+// Pass app GID so the API returns only this app's transactions
+if appGID := c.getPartnerAppGID(ctx); appGID != "" {
+    variables["appId"] = appGID
+}
+```
+
+The query declares `($first, $after, $createdAtMin, $createdAtMax)`. The `transactions(...)`
+field takes **no app argument**, and the string `appId` appears nowhere in the query. The
+variable was sent, accepted and ignored — so every request returned the **organization's entire
+transaction stream**, and `parseTransaction` stamped each surviving node with the **caller's**
+appID.
+
+Within one partner org, every app's ledger therefore contained every other app's transactions:
+MRR, usage revenue and earnings all inflated, with no error anywhere.
+
+`entity.FilterTransactionsByApp` exists, its doc comment says *"The Shopify Partner API returns
+transactions for all apps in the org, so callers must filter to the requested app"*, and it had
+**zero callers tree-wide**. The hazard was written down and the guard against it was dead code.
+
+- The misleading variable and comment are gone, replaced by a note that there is no
+  server-side filter to ask for.
+- Each page is filtered on the `app { id }` the node itself carries.
+- A missing context GID **fails closed**. Both production callers set it, so this can only
+  fire on a new caller that forgot — which is when it should.
+
+### The existing tests asserted the bug
+
+`TestFetchTransactions_Success` expected **2 transactions** from a fixture whose two nodes
+belong to different apps. Not an oversight in the test so much as the same misunderstanding,
+written twice. The fixtures turned out to be internally consistent (`App/99` for both), so once
+the tests supply the GID production always supplies, the counts still hold — and a new test
+serves a genuinely mixed stream and asserts the other app's $999 charge is excluded.
+
+**Also noted:** the new test fails if the query ever gains a real `appId` argument, so a future
+server-side filter is a deliberate revisit rather than silent redundancy.
+
+### F82's remaining half
+
+Tenancy no longer rests on Shopify honouring a variable it ignores. But `Transaction.PartnerAppGID`
+is still **dropped before persistence** — no `partner_app_gid` column exists in any migration —
+so the filter cannot be re-verified from stored rows. That needs migration 000052 and is
+deferred alongside F70 until after the host rebuild, since seven migrations are still
+unexecuted.
+
+**Verification:** two mutations — removing the filter (3 transactions instead of 2) and letting
+a missing GID pass through — each failing for its stated reason.

@@ -266,7 +266,7 @@ func TestFetchTransactions_Success(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
 
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	transactions, err := client.FetchTransactions(ctx, "test-token", appID, from, to)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -403,7 +403,7 @@ func TestFetchTransactions_Pagination(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
 
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	transactions, err := client.FetchTransactions(ctx, "test-token", appID, from, to)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -461,7 +461,7 @@ func TestFetchTransactions_GraphQLError(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
 
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	_, err := client.FetchTransactions(ctx, "invalid-token", appID, from, to)
 	if err == nil {
 		t.Fatal("expected error, got nil")
@@ -488,7 +488,7 @@ func TestFetchTransactions_HTTPError(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
 
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	_, err := client.FetchTransactions(ctx, "test-token", appID, from, to)
 	if err == nil {
 		t.Fatal("expected error, got nil")
@@ -522,7 +522,7 @@ func TestFetchTransactions_EmptyTransactions(t *testing.T) {
 	from := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)
 
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	transactions, err := client.FetchTransactions(ctx, "test-token", appID, from, to)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -601,7 +601,7 @@ func TestFetchAppEvents_PaginatesForwardWithFirstAfter(t *testing.T) {
 	defer server.Close()
 
 	client := &ShopifyPartnerClient{httpClient: server.Client(), baseURL: server.URL}
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 
 	events, err := client.FetchAppEvents(ctx, "org123", "test-token", "gid://partners/App/99", "gid://partners/Shop/1")
 	if err != nil {
@@ -640,7 +640,7 @@ func TestFetchAppEvents_SinglePageStops(t *testing.T) {
 	defer server.Close()
 
 	client := &ShopifyPartnerClient{httpClient: server.Client(), baseURL: server.URL}
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 	events, err := client.FetchAppEvents(ctx, "org123", "test-token", "gid://partners/App/99", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -694,7 +694,7 @@ func TestExecuteWithRetry_RewindsBodyOnRetry(t *testing.T) {
 		baseURL:    server.URL,
 		config:     RateLimiterConfig{MaxRetries: 2, BaseBackoff: time.Millisecond, MaxBackoff: time.Millisecond},
 	}
-	ctx := WithOrganizationID(context.Background(), "org123")
+	ctx := WithPartnerAppGID(WithOrganizationID(context.Background(), "org123"), "gid://partners/App/99")
 
 	events, err := client.FetchAppEvents(ctx, "org123", "test-token", "gid://partners/App/99", "gid://partners/Shop/1")
 	if err != nil {

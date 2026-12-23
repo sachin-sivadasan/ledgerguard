@@ -78,10 +78,12 @@ func (r *PostgresAppEventRepository) FindByAppID(ctx context.Context, appID uuid
 	return r.scanEvents(rows)
 }
 
-func (r *PostgresAppEventRepository) FindByAppIDPaginated(ctx context.Context, appID uuid.UUID, filters repository.EventFilters) (*repository.EventPage, error) {
-	var conditions []string
-	var args []interface{}
-	argNum := 1
+// eventFilterConditions builds the WHERE terms for an app-events query.
+//
+// Extracted so the domain/GID matching below can be tested without a
+// database — it was wrong in a way no caller could see (F78).
+func eventFilterConditions(appID uuid.UUID, filters repository.EventFilters) (conditions []string, args []interface{}, argNum int) {
+	argNum = 1
 
 	conditions = append(conditions, fmt.Sprintf("app_id = $%d", argNum))
 	args = append(args, appID)
@@ -93,6 +95,19 @@ func (r *PostgresAppEventRepository) FindByAppIDPaginated(ctx context.Context, a
 		argNum++
 	}
 
+	// Shop matching is an OR, not a choice.
+	//
+	// app_events.shopify_shop_gid holds three kinds of value: the writer
+	// prefers the shop's DOMAIN when it has a subscription, else the shop
+	// NAME, else the GID. The handler resolves a domain to shop GIDs via
+	// subscriptions — which succeeds only for shops that HAVE a subscription,
+	// i.e. exactly the shops stored under their domain.
+	//
+	// These were an `else if`, so whenever GIDs resolved the domain term was
+	// dropped — and the events of every charged shop never matched. The
+	// comment called the ILIKE branch a "fallback … e.g. no subscriptions
+	// yet", which is backwards (F78).
+	var shopTerms []string
 	if len(filters.ShopGIDs) > 0 {
 		placeholders := make([]string, len(filters.ShopGIDs))
 		for i, gid := range filters.ShopGIDs {
@@ -100,12 +115,15 @@ func (r *PostgresAppEventRepository) FindByAppIDPaginated(ctx context.Context, a
 			args = append(args, gid)
 			argNum++
 		}
-		conditions = append(conditions, fmt.Sprintf("shopify_shop_gid IN (%s)", strings.Join(placeholders, ", ")))
-	} else if filters.StoreDomain != "" {
-		// Fallback: ILIKE match if no GIDs resolved (e.g., no subscriptions yet)
-		conditions = append(conditions, fmt.Sprintf("shopify_shop_gid ILIKE $%d", argNum))
+		shopTerms = append(shopTerms, fmt.Sprintf("shopify_shop_gid IN (%s)", strings.Join(placeholders, ", ")))
+	}
+	if filters.StoreDomain != "" {
+		shopTerms = append(shopTerms, fmt.Sprintf("shopify_shop_gid ILIKE $%d", argNum))
 		args = append(args, "%"+filters.StoreDomain+"%")
 		argNum++
+	}
+	if len(shopTerms) > 0 {
+		conditions = append(conditions, "("+strings.Join(shopTerms, " OR ")+")")
 	}
 
 	if !filters.Since.IsZero() {
@@ -113,6 +131,12 @@ func (r *PostgresAppEventRepository) FindByAppIDPaginated(ctx context.Context, a
 		args = append(args, filters.Since)
 		argNum++
 	}
+
+	return conditions, args, argNum
+}
+
+func (r *PostgresAppEventRepository) FindByAppIDPaginated(ctx context.Context, appID uuid.UUID, filters repository.EventFilters) (*repository.EventPage, error) {
+	conditions, args, argNum := eventFilterConditions(appID, filters)
 
 	whereClause := strings.Join(conditions, " AND ")
 

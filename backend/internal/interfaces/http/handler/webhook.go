@@ -38,7 +38,6 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	topic := r.Header.Get("X-Shopify-Topic")
 	shopID := r.Header.Get("X-Shopify-Shop-Domain")
 	hmacSignature := r.Header.Get("X-Shopify-Hmac-Sha256")
-	appID := r.Header.Get("X-Shopify-API-Version") // We'll use shop domain to look up app
 
 	if topic == "" {
 		logging.FromContext(r.Context()).Warn("missing X-Shopify-Topic header")
@@ -56,7 +55,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	event := service.WebhookEvent{
 		Topic:     topic,
 		ShopID:    shopID,
-		AppID:     appID,
+		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
 		Payload:   body,
 		Timestamp: time.Now().UTC(),
 	}
@@ -86,7 +85,7 @@ func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Reque
 	event := service.WebhookEvent{
 		Topic:     "app/installed",
 		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		AppID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
 		Payload:   body,
 		Timestamp: time.Now().UTC(),
 	}
@@ -110,7 +109,7 @@ func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http
 	event := service.WebhookEvent{
 		Topic:     "app_subscriptions/update",
 		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		AppID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
 		Payload:   body,
 		Timestamp: time.Now().UTC(),
 	}
@@ -134,7 +133,7 @@ func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Req
 	event := service.WebhookEvent{
 		Topic:     "app/uninstalled",
 		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		AppID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
 		Payload:   body,
 		Timestamp: time.Now().UTC(),
 	}
@@ -158,7 +157,7 @@ func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Req
 	event := service.WebhookEvent{
 		Topic:     "subscription_billing_attempts/failure",
 		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		AppID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
 		Payload:   body,
 		Timestamp: time.Now().UTC(),
 	}

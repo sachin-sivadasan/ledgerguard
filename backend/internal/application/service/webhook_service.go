@@ -21,9 +21,19 @@ import (
 
 // WebhookEvent represents a parsed webhook event from Shopify
 type WebhookEvent struct {
-	Topic     string          // e.g., "app_subscriptions/update", "app/uninstalled"
-	ShopID    string          // Shopify shop GID
-	AppID     string          // Shopify app GID
+	Topic  string // e.g., "app_subscriptions/update", "app/uninstalled"
+	ShopID string // Shopify shop GID
+	// WebhookID is the delivery id (X-Shopify-Webhook-Id). It is NOT an app
+	// identity and must never be used as one.
+	//
+	// This field was called AppID and documented "Shopify app GID", and no
+	// caller ever put an app GID in it: four handlers set the delivery UUID
+	// and the generic one set X-Shopify-API-Version. Both webhook handlers
+	// then looked an app up by it, against a column holding
+	// gid://partners/App/N, so neither could ever match — the uninstall
+	// handler's soft delete, lifecycle event and churn notification were all
+	// unreachable (F80). Renamed so the mistake cannot be made silently.
+	WebhookID string
 	Payload   json.RawMessage // Raw event payload
 	Timestamp time.Time
 }
@@ -135,10 +145,11 @@ func (s *WebhookService) ProcessAppInstalled(ctx context.Context, event WebhookE
 	domain := payload.MyshopifyDomain
 	logging.FromContext(ctx).Info("Processing app installed", zap.String("shop", domain))
 
-	// Find apps matching this webhook's app ID
-	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, event.AppID)
+	// Find apps matching this webhook's app — see appGIDFromWebhook: there is
+	// no app identity on a Shopify webhook, so this matches nothing (F80).
+	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, appGIDFromWebhook(ctx, event))
 	if err != nil || len(apps) == 0 {
-		logging.FromContext(ctx).Warn("App installed webhook: no matching app found", zap.String("app_id", event.AppID), zap.String("shop", domain))
+		logging.FromContext(ctx).Warn("App installed webhook: no matching app found", zap.String("shop", domain))
 		return nil
 	}
 
@@ -340,6 +351,29 @@ func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event We
 	return nil
 }
 
+// appGIDFromWebhook returns the Shopify app GID a webhook belongs to.
+//
+// There isn't one. Shopify's webhook headers carry the shop domain, the topic,
+// the delivery id and the API version — no app identity — and the payload does
+// not carry it either. Both callers below need it to scope their write to the
+// right app, and both previously passed the DELIVERY ID, matching nothing
+// (F80). They are therefore inert, and this function exists to say so in one
+// place instead of leaving two lookups that look like they work.
+//
+// Resolving by shop domain alone is NOT a fix: one shop can have installed
+// apps belonging to several partner accounts, so soft-deleting every
+// subscription for a domain would be a cross-tenant write. Giving webhooks a
+// real app identity is F74, and it needs a product decision (per-app webhook
+// URL, or a registration that records which app a URL serves).
+func appGIDFromWebhook(ctx context.Context, event WebhookEvent) string {
+	logging.FromContext(ctx).Warn("webhook carries no app identity, so this handler cannot act",
+		zap.String("topic", event.Topic),
+		zap.String("shop", event.ShopID),
+		zap.String("webhook_id", event.WebhookID),
+		zap.String("blocked_by", "F74 — webhooks have no app identity; see docs/DERIVATION_FINDINGS.md"))
+	return ""
+}
+
 // ProcessAppUninstalled handles app uninstallation webhooks
 func (s *WebhookService) ProcessAppUninstalled(ctx context.Context, event WebhookEvent) error {
 	var payload AppUninstalledPayload
@@ -350,9 +384,9 @@ func (s *WebhookService) ProcessAppUninstalled(ctx context.Context, event Webhoo
 	logging.FromContext(ctx).Info("Processing app uninstalled", zap.String("shop", payload.MyshopifyDomain))
 
 	// Find all apps matching this Shopify app GID (across all accounts)
-	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, event.AppID)
+	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, appGIDFromWebhook(ctx, event))
 	if err != nil {
-		logging.FromContext(ctx).Error("Failed to find app", zap.String("app_id", event.AppID), zap.Error(err))
+		logging.FromContext(ctx).Error("Failed to find app", zap.Error(err))
 		return nil
 	}
 

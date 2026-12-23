@@ -56,7 +56,16 @@ const subscriptionUpsertSQL = `
 			risk_state = EXCLUDED.risk_state,
 			activated_at = EXCLUDED.activated_at,
 			updated_at = EXCLUDED.updated_at,
-			deleted_at = EXCLUDED.deleted_at,
+			-- Never let a sync RESURRECT a deliberate soft delete.
+			--
+			-- entity.NewSubscription leaves DeletedAt nil, so every rebuild
+			-- upserted NULL here and cleared the soft delete that
+			-- ProcessAppUninstalled had written: an uninstalled store
+			-- reappeared on the next sync (F75). COALESCE keeps the existing
+			-- marker unless the incoming row carries one of its own, so an
+			-- explicit soft delete still applies and the reinstall webhook's
+			-- Restore() still clears it.
+			deleted_at = COALESCE(EXCLUDED.deleted_at, subscriptions.deleted_at),
 			stable_domain_key = EXCLUDED.stable_domain_key
 `
 

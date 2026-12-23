@@ -3827,3 +3827,51 @@ the original finding got wrong so the next reader is not misled the same way.
 
 **Verification:** two mutations — restoring the RECURRING default, and dropping without the log
 — each failing for its stated reason.
+
+---
+
+## F75 + F80 — the same story from both ends (2026-12-23)
+
+**F80: the install and uninstall webhook handlers can never match an app.** Both called
+`FindAllByPartnerAppID(ctx, event.AppID)` against a column holding `gid://partners/App/N`.
+The field was documented *"Shopify app GID"* and **no caller ever put one there**: four
+handlers set `X-Shopify-Webhook-Id` (the delivery UUID) and the generic handler set
+`X-Shopify-API-Version` — under a comment admitting *"We'll use shop domain to look up app"*.
+So the uninstall handler's soft delete, lifecycle event and churn notification were all
+unreachable.
+
+**F75: a rebuild resurrects a soft-deleted store.** `deleted_at = EXCLUDED.deleted_at` sits in
+the upsert's SET list and `entity.NewSubscription` leaves `DeletedAt` nil, so every sync wrote
+NULL and cleared the marker.
+
+They are the same story: F80 means nothing ever soft-deletes, which is the only reason F75 has
+never been observed. Fixing either alone leaves the pair broken.
+
+### What is fixed
+
+- **F75, properly.** `deleted_at = COALESCE(EXCLUDED.deleted_at, subscriptions.deleted_at)` —
+  a sync cannot clear a deliberate soft delete, while an explicit delete still applies and the
+  reinstall webhook's `Restore()` still clears it. Guarded by a SQL-text test, in the style of
+  `migration_retry_safety_test.go`, because the defect is one token in a string the Go tests
+  never execute.
+- **F80, partly.** `AppID` is renamed `WebhookID` so the delivery id cannot be mistaken for an
+  app identity again, and both handlers route through `appGIDFromWebhook`, which returns `""`
+  and logs — with the shop, the topic and `blocked_by: F74`.
+
+### What is NOT fixed, and why
+
+The handlers are **still inert**. The tempting fix is to resolve by shop domain, and it is
+wrong: one shop can have installed apps belonging to several partner accounts, so
+soft-deleting every subscription for a domain is a **cross-tenant write** — the same class of
+bug as F72 and F94, introduced while fixing a different one.
+
+Giving webhooks a real app identity is F74 and needs a product decision: a per-app webhook URL,
+or a registration that records which app each URL serves. One of those requires reconfiguring
+webhooks in the Partner dashboard, which is not mine to choose.
+
+So this change buys the honest version of the current state: the gap is named, logged and
+tested, and the resurrection behind it is fixed so that uninstall actually sticks the day F74
+lands.
+
+**Verification:** two mutations — restoring `deleted_at = EXCLUDED.deleted_at`, and making the
+identity gap silent again — each failing for its stated reason.

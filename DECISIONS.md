@@ -1809,3 +1809,38 @@ child remains: if `MarkStarted` fails, the worker releases the lock and returns 
 two-hour one plus a failed job — which is the right trade for a nightly, but the underlying
 job can still fail every night without anything escalating, because there is no alerting on
 any of this. F140 stays open for those.
+
+## ADR-061: Daily AI insights answer 501 until something generates them
+
+**Date:** 2026-12-23
+**Status:** Accepted
+
+**Context.** `GET /api/v1/apps/{appID}/insights/daily` is routed and `InsightHandler` is
+constructed. It reads `daily_insight`, whose only writer tree-wide is `AIInsightService` —
+which has five call sites, all inside its own test file. `main.go` never constructs it. So the
+endpoint served an empty table and answered **200** with:
+
+> "No insights available yet. Insights are generated daily after your first sync."
+
+They are not generated daily, or at all. That sentence promised a future nothing brings about
+(F103).
+
+**Options.** (a) Remove the endpoint. (b) Construct and schedule `AIInsightService`. (c) Keep
+the endpoint and answer honestly.
+
+**Decision: (c).** AI insights are a planned feature, so removing the route would have to be
+undone. (b) is a product commitment with a recurring per-app AI bill, which is not a decision a
+bug fix should make. The endpoint therefore returns **501 Not Implemented** with
+"daily insights are not generated on this deployment", gated on
+`InsightHandler.WithGenerator()` — call it once something writes the table, and the 200 path
+returns.
+
+**Consequence.** No client change: `InsightsService.fetchInsights` catches every
+`DioException` and returns `[]`, so the UI shows the same empty state it showed before. The
+501 is for monitoring and API consumers, which previously could not distinguish "no insights
+today" from "this never runs".
+
+*This client-side safety is established by reading the catch-all in `fetchInsights`, not by a
+test: `ApiClient` installs an auth interceptor that calls `FirebaseAuth.instance`, so any test
+making a request through it needs Firebase bootstrapped — disproportionate for a two-line catch
+block.*

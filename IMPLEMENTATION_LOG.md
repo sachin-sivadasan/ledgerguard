@@ -4099,3 +4099,57 @@ stated reason. Two of mine had to be redone — one produced only a compile erro
 identical string in the wrong function (`handleActivated` instead of `handleCharged`). A
 mutation that does not apply is indistinguishable from a test that does not bind, which is why
 each one's failure message is read rather than just its exit code.
+
+---
+
+## The TEST_PLAN accuracy cluster — F99, F111, F113–F117 (2026-12-23)
+
+`TEST_PLAN.md` already carried an honest banner from the 2026-12-21 audit saying *"a ✓ in this
+file does not, on its own, mean the behaviour is covered"* — and then presented **597 bare ✓s**.
+A reader scanning one row saw a tick. The work was moving the truth out of the banner and into
+the rows it is about, using the annotation pattern the file already used at RC-004.
+
+| Finding | Rows | Now |
+|---|---|---|
+| F114 | O-001…O-007 | struck through, **DELETED CODE** — the flow went in `76dc996` and the rows outlived it by one commit |
+| F115 | Q-080…Q-084 | **NOT TESTED — needs a DB harness**: `ErrStatusConflict` is in zero test files, and every `MarkFailed` in a test is a mock, one of them literally `return nil`. A mock cannot return a conflict its SQL never ran |
+| F116 | Q-024, Q-062 | ✓ **mechanism only**, with the untested configuration named — the intervals are passed *equal* in every test, and no test advances miniredis time |
+| F113 | FW-065 | corrected: the row said "Form hidden", its test is named `shows Manual Token section even when role not loaded` |
+| F117 | §10 | a table of which chat modules have tests — four of the six registered have none |
+| F99, F115 | Q-034, Q-090 | genuinely covered **as of today**, by the F141 and F139 fixes, with files cited |
+| F111 | banner | a dated record of all the above |
+
+### Two things I refused to do
+
+- **Re-estimate the sampled percentages.** They were measured with a recorded seed over the file
+  as it stood on 2026-12-21. Restating them without re-drawing the sample would be precisely the
+  failure this file documents.
+- **Delete the stale rows.** The history of what was once believed tested is the useful part.
+  Struck through, not removed.
+
+### The guard, and how it defeated itself
+
+`TestPlanNamesNoDeletedSymbols` fails if TEST_PLAN names a backticked Go- or Dart-shaped
+identifier that exists nowhere in the tree. That is exactly the F114 / RC-004 class, and it is
+the only part of the ✓ column a scan can honestly check.
+
+**It took three attempts, and CI caught the one I missed.**
+
+1. The first version's doc comment named the four deleted OAuth functions as its motivating
+   example. The scan reads every `.go` file, so it found them **in itself** and concluded they
+   existed — the guard passed while TEST_PLAN still claimed `StartOAuth` was real. A guard that
+   cites the thing it forbids will always find it.
+2. The fix was to skip its own file. That broke differently, and **CI found it, not me**: the
+   banner cites the test *by name*, and the only definition of that name is in the file being
+   skipped. A guard that excludes itself cannot vouch for itself.
+3. The working version names nothing it forbids and skips nothing. Except the comment explaining
+   that still named one of them, which a third mutation caught.
+
+**Why the local run missed step 2:** `go test` reported `ok (cached)`. Go's cache keys on Go
+source and declared inputs, not on an arbitrary file a test reads at runtime — so editing
+`TEST_PLAN.md` does not invalidate it. Every re-verification of this guard now uses `-count=1`.
+That is a general trap for any test that asserts against a non-Go file.
+
+Two limits stated in the banner rather than implied: the guard makes **no** claim about whether a
+✓ means tested, and **nothing** detects the reverse drift — a row marked NOT TESTED that later
+gains a test stays marked.

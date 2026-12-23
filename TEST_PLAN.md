@@ -19,8 +19,34 @@
 > | FALSE — unreachable | 1 | A test exists whose fixture cannot reach the claimed path (RC-002) |
 > | FALSE — no test | 0 | Nothing in the sample was fabricated outright |
 >
-> Plus two rows found false **before** the sample and therefore not in it: **Q-034** (no test at all)
+> Plus two rows found false **before** the sample and therefore not in it: **Q-034** (no test at all
+> *— covered as of 2026-12-23, see the row*)
 > and **Q-035** (its test builds a job type that cannot enter the branch it claims).
+>
+> ### What changed since that audit — 2026-12-23
+>
+> **The sampled figures above were NOT re-estimated.** They were measured with a recorded seed
+> over the 597 ✓ rows as the file stood on 2026-12-21; re-stating them without re-drawing the
+> sample would be the exact failure this banner is about. They still describe the file as of
+> that date.
+>
+> What has been corrected row-by-row since, each with the row itself now carrying the truth
+> rather than the banner carrying it for them:
+>
+> | Rows | Was | Now |
+> |---|---|---|
+> | O-001…O-007 | ✓ for a flow deleted in `76dc996` | struck through, **DELETED CODE** (F114) |
+> | Q-080…Q-084 | ✓ | **NOT TESTED — needs a DB harness** (F115) |
+> | Q-024, Q-062 | ✓ for constants no test uses | ✓ **mechanism only**, with the untested part named (F116) |
+> | FW-065 | claimed the opposite of its own test | corrected to what the test asserts (F113) |
+> | Q-034, Q-090 | ✓ with no test | genuinely covered as of 2026-12-23, with the files cited (F99, F115) |
+> | §10 | unsampled | a table showing which chat modules have tests (F117) |
+>
+> **One guard now runs on every build:** `TestPlanNamesNoDeletedSymbols` fails if this file names
+> a backticked identifier that exists nowhere in the tree. That is the F114 / RC-004 class, and
+> it is the only part of the ✓ column a scan can honestly check — it makes **no** claim about
+> whether a ✓ means the behaviour is tested. Nothing detects the reverse drift, either: a row
+> marked NOT TESTED that later gains a test stays marked. Said plainly rather than implied.
 >
 > **Three systematic causes, not one bad section:**
 > 1. **The app switch was never recorded.** **No test in `frontend-flutter/test/` pumps a real
@@ -226,13 +252,21 @@
 #### 3.1 Shopify OAuth
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| O-001 | Generate OAuth URL | Valid URL with client_id, redirect_uri, state | ✓ |
-| O-002 | Exchange code for token (success) | Access token returned | ✓ |
-| O-003 | Exchange code for token (error) | Error returned | ✓ |
-| O-004 | StartOAuth handler | 302 redirect to Shopify | ✓ |
-| O-005 | Callback missing code | 400 bad request | ✓ |
-| O-006 | Callback no user in context | 401 unauthorized | ✓ |
-| O-007 | Callback success | 200, account created | ✓ |
+> **This whole flow was deleted.** Commit `76dc996` removed it; `shopify_oauth.go:14-16` records
+> that the Partner API has no OAuth authorization flow and tokens are entered manually. The
+> functions these rows describe — StartOAuth, OAuthCallback, GenerateOAuthURL, ExchangeCode (named
+> without backticks deliberately: they are not symbols in this codebase any more) — return **zero
+> hits** across the tree, so no surviving test is possible. The
+> rows outlived their code by one commit and nobody swept the table (F114). Kept, struck through,
+> because the history of what was once tested is the useful part.
+
+| O-001 | ~~Generate OAuth URL~~ | — | **DELETED CODE** (F114) |
+| O-002 | ~~Exchange code for token (success)~~ | — | **DELETED CODE** (F114) |
+| O-003 | ~~Exchange code for token (error)~~ | — | **DELETED CODE** (F114) |
+| O-004 | ~~StartOAuth handler~~ | — | **DELETED CODE** (F114) |
+| O-005 | ~~Callback missing code~~ | — | **DELETED CODE** (F114) |
+| O-006 | ~~Callback no user in context~~ | — | **DELETED CODE** (F114) |
+| O-007 | ~~Callback success~~ | — | **DELETED CODE** (F114) |
 
 #### 3.2 Encryption
 | ID | Scenario | Expected Result | Status |
@@ -634,7 +668,7 @@ go test ./... -race
 | FW-062 | Dispatches ConnectWithOAuth | Event added on button tap | ✓ Bloc |
 | FW-063 | Shows Manual Token for admin | Form fields visible for admin | ✓ Bloc |
 | FW-064 | Shows Manual Token for owner | Form fields visible for owner | ✓ Bloc |
-| FW-065 | Hides Manual Token when role not loaded | Form hidden | ✓ Bloc |
+| FW-065 | Manual Token section when role not loaded | **Form SHOWN** | ✓ Bloc — *corrected 2026-12-23 (F113)*: the row claimed "Form hidden" and its covering test is named `shows Manual Token section even when role not loaded` and asserts `findsOneWidget`. The test comment records the change ("shown to all users for development convenience"); the row was never updated. The test matched the code; the row did not |
 | FW-066 | Dispatches SaveManualToken | Event added with form values | ✓ Bloc |
 | FW-067 | Validates Partner ID required | Error message shown | ✓ Bloc |
 | FW-068 | Validates API Token required | Error message shown | ✓ Bloc |
@@ -1060,6 +1094,23 @@ flutter test --watch
 
 ## 10. AI Chat + GraphQL
 
+> **Four of the six registered modules have no test files at all** — `metrics`, `store_health`,
+> `subscriptions`, `earnings` (verified 2026-12-23, F117). The directory holds **seven**;
+> `main.go:949-954` registers six — `apps`, `risk`, `subscriptions`, `metrics`, `store_health`,
+> `earnings`. So:
+>
+> | Module | Tests | Registered |
+> |---|---|---|
+> | `apps` | ✓ 1 file | ✓ |
+> | `risk` | ✓ 1 file | ✓ |
+> | `sync` | ✓ 2 files | **no** |
+> | `metrics`, `store_health`, `subscriptions`, `earnings` | **none** | ✓ |
+>
+> `sync` is the only module with tests that is not registered, and the only one documented in
+> CLAUDE.md §12 that does not run — §12 was corrected on 2026-12-23 to say so (F72). The rows
+> below were **not sampled** in the 2026-12-21 audit, so their ✓s carry no verdict either way.
+
+
 ### 10.1 GraphQL Resolvers
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
@@ -1148,7 +1199,7 @@ flutter test --watch
 | Q-021 | Worker acquires lock | SETNX succeeds, heartbeat renews | ✓ |
 | Q-022 | Worker releases lock on completion | DEL lock key | ✓ |
 | Q-023 | Worker handles processing error | Job marked failed with error_message | ✓ |
-| Q-024 | Progress tracker dual-writes | Redis updated every 2s, DB every 30s | ✓ |
+| Q-024 | Progress tracker dual-writes | Both stores are written; **the 2s/30s cadence is NOT tested** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: every test passes the two intervals **equal** (`0,0` or `1h,1h`), so swapping them would pass. The real values live only at `main.go:755`. The ✓ was awarded for the dual-write and the row was written about the configuration |
 
 #### 11.4 Full Sync Orchestration
 | ID | Scenario | Expected Result | Status |
@@ -1157,7 +1208,7 @@ flutter test --watch
 | Q-031 | full_sync waits for transaction_sync | Polls until complete before Wave 2 | ✓ |
 | Q-032 | full_sync dispatches Wave 2 | snapshot_sync, status_sync, store_sync enqueued | ✓ |
 | Q-033 | All children complete | Parent marked completed | ✓ |
-| Q-034 | Some children fail | Parent marked partial_failure | ✓ |
+| Q-034 | Some children fail | Parent marked partial_failure | ✓ **as of 2026-12-23** — `queue/partial_failure_worker_test.go`, `queue/processors/partial_failure_test.go`. Was a bare ✓ with **no test at all** when audited (F99), and the mechanism that finding described is gone: the processor returned the status and the worker's `MarkCompleted` predicate matched zero rows, which is what accidentally preserved it. It now returns `queue.ErrPartialFailure` and the worker records the status (F141) |
 | Q-035 | Cancellation propagates to children | All non-terminal children cancelled | ✓ |
 
 #### 11.5 Auto-Sync on App Selection
@@ -1181,7 +1232,7 @@ flutter test --watch
 |----|----------|-----------------|--------|
 | Q-060 | Startup recovery with stuck jobs | Orphaned processing jobs re-enqueued | ✓ |
 | Q-061 | Periodic recovery | 10-min check finds stale heartbeats | ✓ |
-| Q-062 | Heartbeat expiry detection | Job recovered when TTL expires | ✓ |
+| Q-062 | Heartbeat expiry detection | Recovery acts on an **absent** heartbeat key; **expiry itself is not exercised** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: `heartbeatTTL = 20m` is asserted nowhere and **no test in the repo advances miniredis time**, so expiry is inferred from key-absence rather than driven |
 
 #### 11.8 Lock Ownership (Hardening)
 | ID | Scenario | Expected Result | Status |
@@ -1195,18 +1246,29 @@ flutter test --watch
 | Q-076 | GetLockHolder returns current value | Correct workerID or empty | ✓ |
 
 #### 11.9 Status Guards (Hardening)
+
+> **None of these is tested, and none can be without a database harness** (verified
+> 2026-12-23, F115). `ErrStatusConflict` appears in **zero** test files. The guard it reports is
+> SQL — `WHERE id = $1 AND status IN ('pending','processing')` plus `RowsAffected() == 0` — and
+> every `MarkFailed` in a test is a mock: three mutate local state and one literally
+> `return nil`. A mock cannot return a conflict its SQL never ran.
+>
+> The ✓s below are **retained as the intent**, re-marked so no reader takes them as evidence.
+> Closing them needs a Postgres-backed test (testcontainers or a CI service container), which is
+> a harness this repo does not yet have.
+
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| Q-080 | MarkStarted on non-pending job | Returns ErrStatusConflict | ✓ |
-| Q-081 | MarkCompleted on non-processing job | Returns ErrStatusConflict | ✓ |
-| Q-082 | MarkFailed on terminal job | Returns ErrStatusConflict | ✓ |
-| Q-083 | MarkPendingIfProcessing on processing job | Status reset to pending | ✓ |
-| Q-084 | MarkPendingIfProcessing on non-processing job | Returns ErrStatusConflict | ✓ |
+| Q-080 | MarkStarted on non-pending job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-081 | MarkCompleted on non-processing job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-082 | MarkFailed on terminal job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
+| Q-083 | MarkPendingIfProcessing on processing job | Status reset to pending | **NOT TESTED — needs a DB harness** (F115) |
+| Q-084 | MarkPendingIfProcessing on non-processing job | Returns ErrStatusConflict | **NOT TESTED — needs a DB harness** (F115) |
 
 #### 11.10 Recovery Hardening
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
-| Q-090 | Grace period skips recently-started jobs | Jobs started < 2 min ago not recovered | ✓ |
+| Q-090 | Grace period skips recently-started jobs | Jobs started < 2 min ago not recovered | ✓ **as of 2026-12-23** — `queue/pending_orphan_recovery_test.go` calls `recoverStuckJobs` directly; it was called by no test when F115 was written |
 | Q-091 | Pending jobs re-enqueued without lock release | Locks untouched for pending jobs | ✓ |
 | Q-092 | Conditional status update in reEnqueueJob | Already-completed jobs not reset | ✓ |
 

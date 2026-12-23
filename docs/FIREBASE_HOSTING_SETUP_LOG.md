@@ -178,3 +178,34 @@ firebase deploy --only hosting
 # API target: https://ledgerspear-api-ineifpjrdq-uc.a.run.app
 ```
 ```
+
+## 2026-12-23 — the auto-deploy workflow was pointed at the wrong app
+
+Found while checking CI on a backend commit: the `Deploy` workflow has failed on **every**
+push to main for at least six commits. Two faults, one hiding the other.
+
+1. `flutter-version: '3.24.0'`, whose Dart SDK is below the `^3.10.7` both Flutter apps
+   require → `version solving failed` at `flutter pub get`. `ci.yml` had moved to 3.38.7;
+   `deploy.yml` had not.
+2. Behind that, `working-directory: frontend/app` and `entryPoint: frontend/app` — the
+   **stale Bloc app**, not `frontend-flutter/`. It also built `lib/main_staging.dart` with no
+   `--dart-define=API_BASE_URL`, so the API URL would have fallen back to its compile-time
+   default.
+
+Had fault 1 not existed, every merge to main would have published the wrong application to
+app.ledgerspear.com. The broken SDK pin is the only reason production was not overwritten.
+
+**Fixed** in `fix/frontend-deploy-targets-live-app`: `frontend-flutter`, Flutter 3.38.7 (same
+as ci.yml), `--dart-define=API_BASE_URL=https://api.ledgerspear.com`.
+
+Verified locally — the exact build command the workflow runs:
+```
+cd frontend-flutter && flutter build web --release --dart-define=API_BASE_URL=https://api.ledgerspear.com
+✓ Built build/web
+```
+
+**Merging this re-arms automatic production deploys on every push to main**, which have been
+dormant for the whole period above. That is the workflow's intent, but it is a live change.
+
+> The other red job, `Deploy to Hetzner` → `Error: missing server host`, is the backend and is
+> expected while the box is down.

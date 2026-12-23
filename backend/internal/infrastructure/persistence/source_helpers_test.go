@@ -17,8 +17,12 @@ func readRepoSource(t *testing.T, name string) string {
 	return string(b)
 }
 
-// funcBody returns the source of the named function, so a guard asserts
-// against one query rather than the whole file.
+// funcBody returns the named function's source with // comments stripped.
+//
+// Comments are removed because a guard that greps for "ORDER BY" matches the
+// COMMENT explaining why an ORDER BY is needed — so the assertion passed with
+// the clause deleted. Caught by mutation; the same shape as a guard that
+// names the symbol it forbids.
 func funcBody(t *testing.T, src, funcName string) string {
 	t.Helper()
 	marker := ") " + funcName + "("
@@ -28,7 +32,18 @@ func funcBody(t *testing.T, src, funcName string) string {
 	}
 	rest := src[i:]
 	if j := strings.Index(rest, "\n}\n"); j >= 0 {
-		return rest[:j]
+		rest = rest[:j]
 	}
-	return rest
+	return stripLineComments(rest)
+}
+
+func stripLineComments(src string) string {
+	var out []string
+	for _, line := range strings.Split(src, "\n") {
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }

@@ -43,9 +43,10 @@ docker builder prune -f && docker image prune -f   # disk hygiene (ADR-049)
 `QUEUE_ENABLED/NUM_WORKERS/FULL_SYNC_WORKERS`, `RAZORPAY_*`, `SHOPIFY_*`.
 
 Plus the five **`BACKUP_*`** values used by §5 — `BACKUP_DIR`, `BACKUP_REMOTE`,
-`BACKUP_MIN_BYTES`, `BACKUP_RETAIN_DAYS`, `BACKUP_HEARTBEAT_URL`. They are read by the scripts,
+`BACKUP_MIN_BYTES`, `BACKUP_RETENTION_DAYS`, `BACKUP_HEARTBEAT_URL`. They are read by the scripts,
 appear in **no compose file**, and so "grep the compose for the full list" surfaces none of
-them. `BACKUP_REMOTE` in particular: see §5's warning about the shipped default.
+them. **`BACKUP_REMOTE` is required** — `pg-backup.sh` refuses to run without it (see §5). Set
+`BACKUP_ALLOW_LOCAL_ONLY=1` only if you genuinely want a backup that dies with the box.
 
 - **Migrations run automatically** on API startup (`cmd/server/main.go` → `migrator.Up()` when
   `MigrationsPath` is set), so the schema is created on first boot. Confirm in the logs.
@@ -151,6 +152,13 @@ also silences the monitor. So `pg-backup.sh` will not report success unless:
 4. it actually contains `CREATE TABLE` — a dump with no schema restores clean and empty;
 5. it reached `BACKUP_REMOTE`. **A local-only backup is the September failure**, so the
    heartbeat is not pinged if the off-box copy fails.
+
+**And it refuses to start at all if `BACKUP_REMOTE` is unset.** Gate 5 used to live inside
+`if [[ -n "$REMOTE" ]]`, so an *unset* remote skipped the copy, skipped the gate, and still
+pinged the success heartbeat — with the archive on the box and nowhere else. That was the
+shipped default, since `BACKUP_REMOTE` is empty in `.env.example`, and no test covered it
+because the harness hardcoded a remote (F89). Local-only now requires saying so:
+`BACKUP_ALLOW_LOCAL_ONLY=1`.
 
 Any failure pings `<heartbeat>/fail` immediately rather than waiting for the grace period.
 

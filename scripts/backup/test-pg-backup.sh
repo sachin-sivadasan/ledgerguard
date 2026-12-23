@@ -48,13 +48,20 @@ EOF
 	chmod +x "$CASE_DIR/bin/"*
 }
 
+# REMOTE_OVERRIDE / EXTRA_ENV let a case exercise configurations this harness
+# used to make unreachable: run_case hardcoded BACKUP_REMOTE, which is why the
+# unset-remote path — the SHIPPED DEFAULT — had never been executed by any
+# test (F89).
 run_case() {
-	PATH="$CASE_DIR/bin:$PATH" \
+	local remote=${REMOTE_OVERRIDE-remote:lg}
+	# shellcheck disable=SC2086
+	env PATH="$CASE_DIR/bin:$PATH" \
 		BACKUP_ENV_FILE=/nonexistent \
 		BACKUP_DIR="$CASE_DIR/backups" \
-		BACKUP_REMOTE="remote:lg" \
+		${remote:+BACKUP_REMOTE="$remote"} \
 		BACKUP_HEARTBEAT_URL="https://hc.example/abc" \
 		BACKUP_MIN_BYTES=120 \
+		${EXTRA_ENV:-} \
 		bash "$SCRIPT" >"$CASE_DIR/out.log" 2>&1
 	echo $?
 }
@@ -125,6 +132,56 @@ rc=$(run_case)
 check "exit code" "$rc" "1"
 check "success heartbeat NOT sent" "$(heartbeats)" "0"
 check "failure ping sent" "$(failpings)" "1"
+
+echo "== BACKUP_REMOTE unset — the SHIPPED DEFAULT — must refuse, not succeed =="
+# .env.example ships BACKUP_REMOTE empty. The off-box gate lived inside
+# `if [[ -n "$REMOTE" ]]`, so unset skipped the copy, skipped the gate's die,
+# and reached the success heartbeat with nothing copied anywhere — the exact
+# state the gate exists to refuse (F89).
+setup_case noremote "$GOOD_DUMP" 0 0
+rc=$(REMOTE_OVERRIDE= run_case)
+check "exit code" "$rc" "1"
+check "success heartbeat NOT sent" "$(heartbeats)" "0"
+check "failure ping sent" "$(failpings)" "1"
+check "no off-box copy attempted" "$([[ -s "$CASE_DIR/rclone.log" ]] && echo yes || echo no)" "no"
+check "refusal names BACKUP_REMOTE" \
+	"$(grep -qi 'BACKUP_REMOTE is unset' "$CASE_DIR/out.log" && echo yes || echo no)" "yes"
+
+echo "== BACKUP_ALLOW_LOCAL_ONLY: an explicit opt-out still works =="
+# Unset is not an opt-out; saying so out loud is.
+setup_case localonly "$GOOD_DUMP" 0 0
+rc=$(REMOTE_OVERRIDE= EXTRA_ENV='BACKUP_ALLOW_LOCAL_ONLY=1' run_case)
+check "exit code" "$rc" "0"
+check "one archive kept" "$(archives)" "1"
+check "heartbeat pinged" "$(heartbeats)" "1"
+check "no off-box copy attempted" "$([[ -s "$CASE_DIR/rclone.log" ]] && echo yes || echo no)" "no"
+check "warns that it is local-only" \
+	"$(grep -qi 'no off-box copy' "$CASE_DIR/out.log" && echo yes || echo no)" "yes"
+
+echo "== gate 2: the archive fails gzip -t =="
+# This gate had NO test, while the runbook claimed every gate was covered
+# (F89). It guards corruption between writing and verifying, so the stub
+# compresses normally and fails only the integrity check.
+setup_case gziptest "$GOOD_DUMP" 0 0
+# Absolute path to the real gzip: `env gzip` would re-resolve through PATH,
+# which starts with this stub directory, and recurse forever.
+REAL_GZIP="$(PATH=/usr/bin:/bin command -v gzip)"
+cat >"$CASE_DIR/bin/gzip" <<EOS
+#!/usr/bin/env bash
+for a in "\$@"; do
+	[[ "\$a" == "-t" ]] && exit 1   # the archive is corrupt
+done
+exec "$REAL_GZIP" "\$@"
+EOS
+chmod +x "$CASE_DIR/bin/gzip"
+rc=$(run_case)
+check "exit code" "$rc" "1"
+check "no archive kept" "$(archives)" "0"
+check "no .part left behind" "$(partials)" "0"
+check "success heartbeat NOT sent" "$(heartbeats)" "0"
+check "failure ping sent" "$(failpings)" "1"
+check "names the integrity check" \
+	"$(grep -qi 'integrity check' "$CASE_DIR/out.log" && echo yes || echo no)" "yes"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

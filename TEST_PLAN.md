@@ -1156,7 +1156,7 @@ flutter test --watch
 | Q-021 | Worker acquires lock | SETNX succeeds, heartbeat renews | ✓ |
 | Q-022 | Worker releases lock on completion | DEL lock key | ✓ |
 | Q-023 | Worker handles processing error | Job marked failed with error_message | ✓ |
-| Q-024 | Progress tracker dual-writes | Redis updated every 2s, DB every 30s | ✓ |
+| Q-024 | Progress tracker dual-writes | Both stores are written; **the 2s/30s cadence is NOT tested** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: every test passes the two intervals **equal** (`0,0` or `1h,1h`), so swapping them would pass. The real values live only at `main.go:755`. The ✓ was awarded for the dual-write and the row was written about the configuration |
 
 #### 11.4 Full Sync Orchestration
 | ID | Scenario | Expected Result | Status |
@@ -1189,7 +1189,7 @@ flutter test --watch
 |----|----------|-----------------|--------|
 | Q-060 | Startup recovery with stuck jobs | Orphaned processing jobs re-enqueued | ✓ |
 | Q-061 | Periodic recovery | 10-min check finds stale heartbeats | ✓ |
-| Q-062 | Heartbeat expiry detection | Job recovered when TTL expires | ✓ |
+| Q-062 | Heartbeat expiry detection | Recovery acts on an **absent** heartbeat key; **expiry itself is not exercised** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: `heartbeatTTL = 20m` is asserted nowhere and **no test in the repo advances miniredis time**, so expiry is inferred from key-absence rather than driven |
 
 #### 11.8 Lock Ownership (Hardening)
 | ID | Scenario | Expected Result | Status |

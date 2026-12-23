@@ -652,6 +652,16 @@ func (c *ShopifyPartnerClient) fetchTransactionPage(
 		lastCursor = edge.Cursor
 		tx := c.parseTransaction(edge.Node, appID)
 		if tx == nil {
+			// Dropped because the node carries no app — which, for a
+			// __typename the query requests no fragment for, means Shopify has
+			// added a revenue type we do not model. The money is real and it is
+			// NOT in the ledger, so totals understate with nothing to explain
+			// the gap. Say so (F76).
+			if !knownTransactionTypes[edge.Node.Typename] {
+				logging.FromContext(ctx).Warn("dropped a transaction of an unmodelled type — revenue is missing from the ledger until a fragment and a charge-type mapping are added for it",
+					zap.String("typename", edge.Node.Typename),
+					zap.String("transaction_gid", edge.Node.ID))
+			}
 			continue
 		}
 		// The response is the whole organization's stream (see the query
@@ -831,8 +841,30 @@ func (c *ShopifyPartnerClient) inferChargeType(node transactionNode) valueobject
 		// metrics_engine / earnings resolver). Both fragments are fetched above.
 		return valueobject.ChargeTypeRefund
 	default:
-		return valueobject.ChargeTypeRecurring
+		// NOT recurring. RECURRING is the one answer that corrupts MRR, which
+		// CLAUDE.md §7 requires to be recurring charges only, and an
+		// unmodelled type is precisely the case with no evidence for it.
+		// ONE_TIME keeps the money in total revenue — it was really received —
+		// while keeping it out of the recurring figure.
+		//
+		// This branch is unreachable for a type Shopify adds on its own:
+		// `app` is selected only inside the five fragments the query requests,
+		// so an unrequested type arrives with no app and parseTransaction drops
+		// it first (see fetchTransactionPage, which logs that). It becomes
+		// reachable the moment someone adds a fragment and forgets to add the
+		// case here, which is how F76 would become real.
+		return valueobject.ChargeTypeOneTime
 	}
+}
+
+// knownTransactionTypes are the __typename values the query requests
+// fragments for. Anything else arrives with no app and no amounts.
+var knownTransactionTypes = map[string]bool{
+	"AppSubscriptionSale": true,
+	"AppUsageSale":        true,
+	"AppOneTimeSale":      true,
+	"AppSaleAdjustment":   true,
+	"AppSaleCredit":       true,
 }
 
 // parseAmounts extracts both gross and net amounts in cents and currency from the transaction

@@ -56,17 +56,31 @@ func TestInferChargeType(t *testing.T) {
 // adds later is silently counted as recurring revenue, feeding MRR, with no log and no
 // classification error.
 //
-// This test pins the CURRENT behaviour, not the desired behaviour. If F76 is ever
-// fixed, this test should fail and be rewritten — that failure is the point.
-func TestInferChargeType_UnknownTypenameSilentlyBecomesRecurring_F76(t *testing.T) {
+// FIXED 2026-12-23 (F76). This test used to pin the bug and said: "If F76 is ever
+// fixed, this test should fail and be rewritten — that failure is the point." It did,
+// and this is the rewrite.
+//
+// An unrecognised __typename no longer maps to RECURRING. RECURRING is the one answer
+// that corrupts MRR, which CLAUDE.md §7 requires to be recurring charges only, and an
+// unmodelled type is exactly the case with no evidence for it. ONE_TIME keeps real
+// money in total revenue while keeping it out of the recurring figure.
+//
+// Note what the original finding got wrong about the CONSEQUENCE: this default is
+// unreachable for a type Shopify adds on its own, because `app` is selected only inside
+// the five fragments the query requests, so such a node arrives with no app and
+// parseTransaction drops it before reaching here. The real failure today is silent
+// DROPPING, not inflation — see TestFetchTransactions_UnknownTypeIsDroppedAndReported.
+// This branch becomes reachable when someone adds a fragment and forgets the mapping.
+func TestInferChargeType_UnknownTypenameIsNotRecurring(t *testing.T) {
 	c := &ShopifyPartnerClient{}
 
 	for _, typename := range []string{"", "AppSubscriptionSaleV2", "SomethingShopifyAddsIn2027"} {
-		if got := c.inferChargeType(transactionNode{Typename: typename}); got != valueobject.ChargeTypeRecurring {
-			t.Errorf("inferChargeType(%q) = %s, want RECURRING.\n"+
-				"This test PINS A KNOWN BUG (F76): an unrecognised __typename is silently counted as\n"+
-				"recurring revenue. If you have fixed F76, REWRITE this test to assert the new\n"+
-				"behaviour — do not delete it, and do not revert the fix to make it green.", typename, got)
+		got := c.inferChargeType(transactionNode{Typename: typename})
+		if got == valueobject.ChargeTypeRecurring {
+			t.Errorf("inferChargeType(%q) = RECURRING — an unmodelled charge type must not feed MRR", typename)
+		}
+		if got != valueobject.ChargeTypeOneTime {
+			t.Errorf("inferChargeType(%q) = %s, want ONE_TIME", typename, got)
 		}
 	}
 }

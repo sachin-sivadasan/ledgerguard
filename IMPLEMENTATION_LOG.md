@@ -3791,3 +3791,39 @@ unexecuted.
 
 **Verification:** two mutations — removing the filter (3 transactions instead of 2) and letting
 a missing GID pass through — each failing for its stated reason.
+
+---
+
+## F76 — the finding was right about the code and wrong about the consequence (2026-12-23)
+
+F76: *"Any unrecognised Partner API `__typename` becomes recurring revenue"* — `inferChargeType`
+ends `default: return ChargeTypeRecurring`, so a charge type Shopify adds later is silently
+counted as MRR.
+
+The code is exactly as described. The consequence is not.
+
+`app { id name }` is selected **only inside the five fragments** the query requests
+(`AppSubscriptionSale`, `AppUsageSale`, `AppOneTimeSale`, `AppSaleAdjustment`, `AppSaleCredit`).
+A node of any other type therefore arrives with `__typename` and nothing else — and
+`parseTransaction` returns nil on `node.App == nil` at its first line, **before**
+`inferChargeType` is called. So a new Shopify revenue type is **silently dropped**, not
+inflated: the ledger *understates*, and nothing explains the gap.
+
+Opposite direction, same silence. Both halves fixed:
+
+- **The drop is now logged** at Warn, naming the `__typename` and the transaction GID, so a new
+  revenue type is noticed rather than quietly missing.
+- **The default returns `ONE_TIME`**, not `RECURRING`. The branch is unreachable today, but it
+  becomes reachable the moment someone adds a fragment and forgets the mapping — and RECURRING
+  is the single answer that corrupts MRR, which CLAUDE.md §7 requires to be recurring charges
+  only. ONE_TIME keeps real money in total revenue while keeping it out of the recurring
+  figure. No fifth `ChargeType` was added: that is a core value object and §6 says to confirm
+  first.
+
+**The bug-pinning test did its job.** `TestInferChargeType_UnknownTypenameSilentlyBecomesRecurring_F76`
+asserted the broken behaviour on purpose and said *"If F76 is ever fixed, this test should fail
+and be rewritten — that failure is the point."* It failed. It is rewritten, and it records what
+the original finding got wrong so the next reader is not misled the same way.
+
+**Verification:** two mutations — restoring the RECURRING default, and dropping without the log
+— each failing for its stated reason.

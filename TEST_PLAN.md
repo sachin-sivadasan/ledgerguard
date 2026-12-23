@@ -19,7 +19,8 @@
 > | FALSE — unreachable | 1 | A test exists whose fixture cannot reach the claimed path (RC-002) |
 > | FALSE — no test | 0 | Nothing in the sample was fabricated outright |
 >
-> Plus two rows found false **before** the sample and therefore not in it: **Q-034** (no test at all)
+> Plus two rows found false **before** the sample and therefore not in it: **Q-034** (no test at all
+> *— covered as of 2026-12-23, see the row*)
 > and **Q-035** (its test builds a job type that cannot enter the branch it claims).
 >
 > **Three systematic causes, not one bad section:**
@@ -1157,7 +1158,7 @@ flutter test --watch
 | Q-031 | full_sync waits for transaction_sync | Polls until complete before Wave 2 | ✓ |
 | Q-032 | full_sync dispatches Wave 2 | snapshot_sync, status_sync, store_sync enqueued | ✓ |
 | Q-033 | All children complete | Parent marked completed | ✓ |
-| Q-034 | Some children fail | Parent marked partial_failure | ✓ |
+| Q-034 | Some children fail | Parent marked partial_failure | ✓ **as of 2026-12-23** — `queue/partial_failure_worker_test.go`, `queue/processors/partial_failure_test.go`. Was a bare ✓ with **no test at all** when audited (F99), and the mechanism that finding described is gone: the processor returned the status and the worker's `MarkCompleted` predicate matched zero rows, which is what accidentally preserved it. It now returns `queue.ErrPartialFailure` and the worker records the status (F141) |
 | Q-035 | Cancellation propagates to children | All non-terminal children cancelled | ✓ |
 
 #### 11.5 Auto-Sync on App Selection

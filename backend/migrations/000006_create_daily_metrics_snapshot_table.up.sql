@@ -1,5 +1,11 @@
--- Daily metrics snapshots - immutable audit trail
--- One snapshot per app per day, never deleted
+-- Daily metrics snapshots.
+--
+-- NOTE (2026-12-24, migration 000054 / ADR-062): the two lines that used to be here
+-- said "immutable audit trail" and "never deleted". Both were wrong from the start --
+-- the series is replayed from transactions and overwritten on every sync, and two
+-- code paths delete it. Migration 000054 corrects the COMMENT ON TABLE below; this
+-- file is left otherwise untouched because it has already been applied everywhere.
+-- One snapshot per app per day.
 CREATE TABLE IF NOT EXISTS daily_metrics_snapshot (
     id UUID PRIMARY KEY,
     app_id UUID NOT NULL REFERENCES apps(id) ON DELETE CASCADE,

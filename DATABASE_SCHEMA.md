@@ -551,15 +551,16 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000051_sync_job_lookback_days | Add lookback_days to sync_jobs — a catch-up sync fetches a delta, not the full history | ✓ Implemented |
 | 000052_usage_status_app_scope | Add app_id to api_usage_status; UNIQUE (app_id, shopify_gid) replaces the global one, which let one app's rebuild overwrite another's row in the public read model (F70) | ✓ Implemented |
 | 000053_revenue_share_tier_no_default | DROP DEFAULT on apps.revenue_share_tier — 000017's `DEFAULT_20` never fired (the INSERT always binds) and contradicted two other defaults. NULL now means **not stated**, and the tier is inferred from observed Shopify fees (F91) | ✓ Implemented |
+| 000054_snapshot_is_derived_not_audit | Comment-only: daily_metrics_snapshot is a derived cache, not the immutable audit trail 000006 declared — four code paths overwrite or delete it (ADR-062, F92) | ✓ Implemented |
 
 ---
 
 ## Notes
 
-1. **Immutability:** `transactions` and `daily_metrics_snapshot` are append-only
+1. **Immutability:** `transactions` is append-only. `daily_metrics_snapshot` is **not** — it is a derived cache, replayed in full from `transactions` on every sync and deleted by `ResetAppData` and by `ON DELETE CASCADE` (ADR-062, F92)
 2. **Encryption:** `encrypted_access_token` uses AES-256-GCM with app-level master key
 3. **Soft Delete:** Implemented for subscriptions via `deleted_at` column; use `tracking_enabled` for apps
-4. **Retention:** Transactions kept for 12 months; snapshots kept permanently
+4. **Retention:** Transactions kept for 12 months; snapshots are kept indefinitely but are rebuildable, so retention is a convenience, not a guarantee
 6. **Granularity:** `daily_metrics_snapshot` stores daily rows only. Weekly/monthly views are computed at query time via `DownsampleSnapshots()` (ADR-041). ~365 rows/year/app is trivial for PostgreSQL. `UpsertBatch` writes snapshots in multi-row batches of 50 for efficient backfill.
 5. **Timezone:** All timestamps in UTC (TIMESTAMPTZ)
 

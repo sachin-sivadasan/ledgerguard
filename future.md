@@ -575,3 +575,23 @@ What is not decided: **may two LedgerGuard users each connect the same Shopify P
 
 Deliberately not answered by a bug fix. `TestPartnerID_HasNoUniqueConstraint` fails if a
 migration adds the constraint, so the question gets reopened rather than silently settled.
+
+---
+
+## Injectable clock on `LedgerService` (from ADR-062 / F92)
+
+ADR-062 makes "a later replay reproduces earlier days exactly" a load-bearing property —
+the disaster-recovery plan depends on it. `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays`
+pins the leakage half of it (later transactions must not change earlier days) but **cannot**
+pin the other half: a `time.Now()` creeping into the historical derivation path. Both
+replays in a test run milliseconds apart, so the wall-clock mutation produces the same
+wrong answer twice and the test passes. Confirmed by mutation, and stated in the test's
+own comment rather than papered over.
+
+Closing it means a clock seam on `LedgerService` (`func() time.Time`, defaulting to
+`time.Now`), so the second replay can be run "a month later" and the historical rows
+compared. Touches the rebuild path, so CLAUDE.md §6 applies — confirm before doing it.
+
+Until then the defence is review: anything under `BackfillHistoricalSnapshots` must derive
+from `snapshotDate`, never from the wall clock. The one legitimate `time.Now()` is the cap
+that stops the loop running into the future.

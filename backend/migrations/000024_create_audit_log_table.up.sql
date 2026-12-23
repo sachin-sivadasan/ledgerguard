@@ -13,16 +13,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 -- Index for user-based queries (most common pattern)
-CREATE INDEX idx_audit_log_user_created ON audit_log(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_user_created ON audit_log(user_id, created_at DESC);
 
 -- Index for time-based queries
-CREATE INDEX idx_audit_log_created ON audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);
 
 -- Index for action-based queries
-CREATE INDEX idx_audit_log_action ON audit_log(action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action, created_at DESC);
 
 -- Index for resource-based queries
-CREATE INDEX idx_audit_log_resource ON audit_log(resource_type, resource_id) WHERE resource_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_audit_log_resource ON audit_log(resource_type, resource_id) WHERE resource_id IS NOT NULL;
 
 -- Comments
 COMMENT ON TABLE audit_log IS 'General audit trail for user actions. Used for compliance, debugging, and activity monitoring.';

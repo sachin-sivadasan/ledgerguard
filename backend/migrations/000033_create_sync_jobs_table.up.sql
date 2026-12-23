@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS sync_jobs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_sync_jobs_app_id ON sync_jobs(app_id);
-CREATE INDEX idx_sync_jobs_status ON sync_jobs(status);
-CREATE INDEX idx_sync_jobs_parent_job_id ON sync_jobs(parent_job_id);
-CREATE INDEX idx_sync_jobs_app_id_type_status ON sync_jobs(app_id, job_type, status);
-CREATE INDEX idx_sync_jobs_created_at ON sync_jobs(created_at);
+CREATE INDEX IF NOT EXISTS idx_sync_jobs_app_id ON sync_jobs(app_id);
+CREATE INDEX IF NOT EXISTS idx_sync_jobs_status ON sync_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_sync_jobs_parent_job_id ON sync_jobs(parent_job_id);
+CREATE INDEX IF NOT EXISTS idx_sync_jobs_app_id_type_status ON sync_jobs(app_id, job_type, status);
+CREATE INDEX IF NOT EXISTS idx_sync_jobs_created_at ON sync_jobs(created_at);

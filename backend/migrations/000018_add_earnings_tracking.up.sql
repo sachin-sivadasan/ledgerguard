@@ -28,8 +28,8 @@ ALTER TABLE transactions ALTER COLUMN earnings_status SET NOT NULL;
 ALTER TABLE transactions ALTER COLUMN earnings_status SET DEFAULT 'PENDING';
 
 -- Add index for querying by earnings status
-CREATE INDEX idx_transactions_earnings_status ON transactions(app_id, earnings_status);
-CREATE INDEX idx_transactions_available_date ON transactions(app_id, available_date);
+CREATE INDEX IF NOT EXISTS idx_transactions_earnings_status ON transactions(app_id, earnings_status);
+CREATE INDEX IF NOT EXISTS idx_transactions_available_date ON transactions(app_id, available_date);
 
 -- Add comment explaining the fields
 COMMENT ON COLUMN transactions.created_date IS 'When the charge was created in Shopify';

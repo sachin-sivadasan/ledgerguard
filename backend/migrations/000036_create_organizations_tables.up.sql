@@ -34,9 +34,9 @@ CREATE TABLE org_members (
     UNIQUE(org_id, user_id)
 );
 
-CREATE INDEX idx_org_members_user ON org_members(user_id);
-CREATE INDEX idx_org_members_org ON org_members(org_id);
-CREATE INDEX idx_org_members_status ON org_members(org_id, status);
+CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_org_members_org ON org_members(org_id);
+CREATE INDEX IF NOT EXISTS idx_org_members_status ON org_members(org_id, status);
 
 -- 3. Org Invitations — pending invites
 CREATE TABLE org_invitations (
@@ -67,8 +67,8 @@ CREATE TABLE org_audit_log (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_audit_log_org ON org_audit_log(org_id, created_at DESC);
-CREATE INDEX idx_audit_log_actor ON org_audit_log(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_org ON org_audit_log(org_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON org_audit_log(actor_id, created_at DESC);
 
 -- 5. Add org_id to partner_accounts (nullable first, backfilled later)
 ALTER TABLE partner_accounts ADD COLUMN org_id UUID REFERENCES organizations(id) ON DELETE CASCADE;

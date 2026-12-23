@@ -21,4 +21,4 @@ CREATE TABLE users (
 );
 
 -- Index for Firebase UID lookups
-CREATE INDEX idx_users_firebase_uid ON users(firebase_uid);
+CREATE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid);

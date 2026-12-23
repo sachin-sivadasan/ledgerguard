@@ -10,13 +10,13 @@ CREATE TABLE api_keys (
 );
 
 -- Unique index on key hash (for fast lookups during authentication)
-CREATE UNIQUE INDEX idx_api_keys_hash ON api_keys(key_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 
 -- Index for user's keys
-CREATE INDEX idx_api_keys_user_id ON api_keys(user_id);
+CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
 
 -- Partial index for active keys only
-CREATE INDEX idx_api_keys_active ON api_keys(user_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_api_keys_active ON api_keys(user_id) WHERE revoked_at IS NULL;
 
 -- Comment on table
 COMMENT ON TABLE api_keys IS 'API keys for Revenue API external access. key_hash is SHA-256 of raw key.';

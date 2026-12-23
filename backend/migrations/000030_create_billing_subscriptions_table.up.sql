@@ -15,6 +15,6 @@ CREATE TABLE IF NOT EXISTS billing_subscriptions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_billing_subscriptions_user_id ON billing_subscriptions(user_id);
-CREATE INDEX idx_billing_subscriptions_razorpay_sub_id ON billing_subscriptions(razorpay_subscription_id);
-CREATE INDEX idx_billing_subscriptions_status ON billing_subscriptions(status);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_user_id ON billing_subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_razorpay_sub_id ON billing_subscriptions(razorpay_subscription_id);
+CREATE INDEX IF NOT EXISTS idx_billing_subscriptions_status ON billing_subscriptions(status);

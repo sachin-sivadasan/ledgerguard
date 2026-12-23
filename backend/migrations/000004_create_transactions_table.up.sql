@@ -12,10 +12,10 @@ CREATE TABLE transactions (
 );
 
 -- Index for app and date queries (most common)
-CREATE INDEX idx_transactions_app_date ON transactions(app_id, transaction_date DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_app_date ON transactions(app_id, transaction_date DESC);
 
 -- Index for domain queries
-CREATE INDEX idx_transactions_domain ON transactions(app_id, myshopify_domain);
+CREATE INDEX IF NOT EXISTS idx_transactions_domain ON transactions(app_id, myshopify_domain);
 
 -- Index for charge type queries
-CREATE INDEX idx_transactions_type ON transactions(app_id, charge_type);
+CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(app_id, charge_type);

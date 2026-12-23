@@ -10,7 +10,7 @@ CREATE TABLE apps (
 );
 
 -- Index for partner account lookups
-CREATE INDEX idx_apps_partner_account_id ON apps(partner_account_id);
+CREATE INDEX IF NOT EXISTS idx_apps_partner_account_id ON apps(partner_account_id);
 
 -- Index for tracking enabled apps
-CREATE INDEX idx_apps_tracking_enabled ON apps(partner_account_id, tracking_enabled);
+CREATE INDEX IF NOT EXISTS idx_apps_tracking_enabled ON apps(partner_account_id, tracking_enabled);

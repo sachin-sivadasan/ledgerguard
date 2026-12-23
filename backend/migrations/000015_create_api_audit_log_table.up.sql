@@ -13,13 +13,13 @@ CREATE TABLE api_audit_log (
 );
 
 -- Index for key + time queries (most common query pattern)
-CREATE INDEX idx_api_audit_key_created ON api_audit_log(api_key_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_api_audit_key_created ON api_audit_log(api_key_id, created_at DESC);
 
 -- Index for time-based queries
-CREATE INDEX idx_api_audit_created ON api_audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_api_audit_created ON api_audit_log(created_at DESC);
 
 -- Partial index for error investigation (status >= 400)
-CREATE INDEX idx_api_audit_errors ON api_audit_log(response_status, created_at DESC) WHERE response_status >= 400;
+CREATE INDEX IF NOT EXISTS idx_api_audit_errors ON api_audit_log(response_status, created_at DESC) WHERE response_status >= 400;
 
 -- Comment on table
 COMMENT ON TABLE api_audit_log IS 'Audit log for all Revenue API requests. Used for debugging, analytics, and compliance.';

@@ -37,7 +37,12 @@ func TestMigrationsThatAddConstraintsAreRetrySafe(t *testing.T) {
 
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".up.sql") {
+		// BOTH directions. The guard scanned *.up.sql only, and 45/48/49's
+		// rollbacks each dropped a differently NAMED constraint and added one
+		// whose own name was never dropped — the exact F128 shape, surviving
+		// in the down files because nothing looked at them. A dirty `down` is
+		// the harder state to recover from (F129).
+		if e.IsDir() || !strings.HasSuffix(name, ".sql") {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join(dir, name))
@@ -73,6 +78,57 @@ func TestMigrationsThatAddConstraintsAreRetrySafe(t *testing.T) {
 		t.Fatal("found no ADD CONSTRAINT statements; the guard matched nothing and would pass vacuously")
 	}
 	t.Logf("checked %d ADD CONSTRAINT statements across the migration set", checked)
+}
+
+// Every CREATE INDEX must be IF NOT EXISTS, in both directions.
+//
+// Same hazard as the constraints above, and it was missed for the same
+// reason the constraint guard existed at all: that guard matches
+// ADD CONSTRAINT only, so ~70 CREATE INDEX statements across 28 files went
+// unexamined. A run interrupted after a CREATE INDEX leaves golang-migrate's
+// version dirty and the retry fails with `relation "…" already exists`,
+// recoverable only by editing schema_migrations by hand (F129).
+//
+// Unlike ADD CONSTRAINT, CREATE INDEX *has* an IF NOT EXISTS form, so this
+// one is a one-token fix per statement.
+func TestMigrationIndexesAreRetrySafe(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "migrations")
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+
+	// Matches CREATE [UNIQUE] INDEX not followed by IF NOT EXISTS.
+	unguarded := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?`)
+	guarded := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF\s+NOT\s+EXISTS\s+`)
+
+	total, bad := 0, 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		sql := stripSQLComments(string(body))
+
+		all := unguarded.FindAllString(sql, -1)
+		ok := guarded.FindAllString(sql, -1)
+		total += len(all)
+		if len(all) != len(ok) {
+			bad += len(all) - len(ok)
+			t.Errorf("%s has %d CREATE INDEX statement(s) without IF NOT EXISTS; an interrupted run leaves the version dirty and the retry fails with \"already exists\"",
+				name, len(all)-len(ok))
+		}
+	}
+
+	if total == 0 {
+		t.Fatal("found no CREATE INDEX statements; the guard matched nothing and would pass vacuously")
+	}
+	t.Logf("checked %d CREATE INDEX statements across both directions (%d unguarded)", total, bad)
 }
 
 // stripSQLComments removes -- line comments, leaving the statements.

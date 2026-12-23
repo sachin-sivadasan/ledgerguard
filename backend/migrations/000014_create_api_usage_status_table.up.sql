@@ -12,19 +12,19 @@ CREATE TABLE api_usage_status (
 );
 
 -- Unique index on Shopify GID (primary lookup)
-CREATE UNIQUE INDEX idx_api_usage_status_gid ON api_usage_status(shopify_gid);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_usage_status_gid ON api_usage_status(shopify_gid);
 
 -- Index for subscription lookups
-CREATE INDEX idx_api_usage_status_subscription ON api_usage_status(subscription_id);
+CREATE INDEX IF NOT EXISTS idx_api_usage_status_subscription ON api_usage_status(subscription_id);
 
 -- Index for subscription GID lookups (for nested queries)
-CREATE INDEX idx_api_usage_status_sub_gid ON api_usage_status(subscription_shopify_gid);
+CREATE INDEX IF NOT EXISTS idx_api_usage_status_sub_gid ON api_usage_status(subscription_shopify_gid);
 
 -- Index for billed status filtering
-CREATE INDEX idx_api_usage_status_billed ON api_usage_status(subscription_id, billed);
+CREATE INDEX IF NOT EXISTS idx_api_usage_status_billed ON api_usage_status(subscription_id, billed);
 
 -- Index for sync timestamp
-CREATE INDEX idx_api_usage_status_sync ON api_usage_status(last_synced_at);
+CREATE INDEX IF NOT EXISTS idx_api_usage_status_sync ON api_usage_status(last_synced_at);
 
 -- Comment on table
 COMMENT ON TABLE api_usage_status IS 'CQRS read model for usage billing status. Populated after ledger sync.';

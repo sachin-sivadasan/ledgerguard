@@ -134,6 +134,25 @@ func (r *PostgresSubscriptionStatusRepository) GetByShopifyGID(ctx context.Conte
 	return r.scanStatus(r.pool.QueryRow(ctx, query, shopifyGID, isNumeric))
 }
 
+// GetByShopifyGIDForApps resolves a GID within the caller's apps.
+//
+// Deterministic by construction: scoped to app_ids the caller owns, ordered,
+// and limited. See the port for why the unscoped version was not (F83).
+func (r *PostgresSubscriptionStatusRepository) GetByShopifyGIDForApps(ctx context.Context, shopifyGID string, appIDs []uuid.UUID) (*entity.SubscriptionStatus, error) {
+	query := `
+		SELECT id, shopify_gid, app_id, myshopify_domain, shop_name, plan_name,
+			risk_state, is_paid_current_cycle, months_overdue,
+			last_successful_charge_date, expected_next_charge_date, status, last_synced_at
+		FROM api_subscription_status
+		WHERE app_id = ANY($3)
+		  AND (shopify_gid = $1 OR ($2 AND shopify_gid LIKE '%/' || $1))
+		ORDER BY last_synced_at DESC, id ASC
+		LIMIT 1
+	`
+	isNumeric := !strings.HasPrefix(shopifyGID, "gid://")
+	return r.scanStatus(r.pool.QueryRow(ctx, query, shopifyGID, isNumeric, appIDs))
+}
+
 // GetByShopifyGIDs retrieves multiple subscription statuses by Shopify GIDs.
 // Accepts full GIDs (gid://partners/...) or plain numeric IDs (suffix match).
 func (r *PostgresSubscriptionStatusRepository) GetByShopifyGIDs(ctx context.Context, shopifyGIDs []string) ([]*entity.SubscriptionStatus, error) {

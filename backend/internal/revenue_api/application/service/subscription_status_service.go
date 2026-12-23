@@ -39,18 +39,50 @@ func NewSubscriptionStatusService(
 // GetByShopifyGID retrieves a subscription status by Shopify GID
 // Returns ErrAppAccessDenied if the user doesn't own the app
 func (s *SubscriptionStatusService) GetByShopifyGID(ctx context.Context, userID uuid.UUID, shopifyGID string) (*entity.SubscriptionStatus, error) {
-	// Get the subscription status
-	status, err := s.statusRepo.GetByShopifyGID(ctx, shopifyGID)
+	// Resolve the caller's apps FIRST, then look the GID up within them.
+	//
+	// This used to fetch one row by GID and check access against whichever
+	// row came back. shopify_gid is unique only per app (migration 000045),
+	// and the query had no ORDER BY and no LIMIT — so with the same GID under
+	// two apps, a caller owning one of them was served or denied by row
+	// order. The batch sibling already does it this way (F83).
+	// Scope the lookup to EVERY app the caller owns, demo included, then
+	// decide. Two different answers are owed here, and both are deliberate:
+	//
+	//   - another org's app  → ErrSubscriptionNotFound. "Access denied" would
+	//     confirm the GID exists in someone else's account; the batch sibling
+	//     already answers not_found for exactly this.
+	//   - the caller's own DEMO app → ErrAppAccessDenied. The caller owns it,
+	//     so there is nothing to conceal and the accurate answer is better.
+	//
+	// Scoping first is what makes this deterministic. It used to fetch one row
+	// by GID — no ORDER BY, no LIMIT, over a column unique only per app since
+	// migration 000045 — and check access against whichever row came back, so
+	// a GID held by two apps was served or denied by row order (F83).
+	ownedIDs, err := s.getUserAppsIncludingDemo(ctx, userID)
 	if err != nil {
+		return nil, err
+	}
+	if len(ownedIDs) == 0 {
 		return nil, ErrSubscriptionNotFound
 	}
 
-	// Verify user has access to this app
-	if err := s.verifyAppAccess(ctx, userID, status.AppID); err != nil {
-		return nil, err
+	status, err := s.statusRepo.GetByShopifyGIDForApps(ctx, shopifyGID, ownedIDs)
+	if err != nil || status == nil {
+		return nil, ErrSubscriptionNotFound
 	}
 
-	return status, nil
+	// Owned, but is it servable? The public Revenue API never serves demo data.
+	servable, err := s.getUserApps(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range servable {
+		if id == status.AppID {
+			return status, nil
+		}
+	}
+	return nil, ErrAppAccessDenied
 }
 
 // GetByDomain retrieves a subscription status by myshopify domain
@@ -121,6 +153,28 @@ func (s *SubscriptionStatusService) GetByShopifyGIDs(ctx context.Context, userID
 		Results:  results,
 		NotFound: notFound,
 	}, nil
+}
+
+// getUserAppsIncludingDemo returns every app the user owns, demo included.
+//
+// getUserApps excludes the demo app because the public API must never serve
+// its data. But a lookup needs the full set first, so that "your own demo
+// app" can be answered differently from "another org's app" — see
+// GetByShopifyGID (F83).
+func (s *SubscriptionStatusService) getUserAppsIncludingDemo(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	partnerAccount, err := s.partnerRepo.FindByUserID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := s.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
+	if err != nil {
+		return nil, err
+	}
+	appIDs := make([]uuid.UUID, len(apps))
+	for i, app := range apps {
+		appIDs[i] = app.ID
+	}
+	return appIDs, nil
 }
 
 // getUserApps returns all app IDs the user has access to

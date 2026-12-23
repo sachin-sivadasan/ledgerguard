@@ -16,6 +16,11 @@ import (
 type mockStatusRepo struct {
 	byGID map[string]*reventity.SubscriptionStatus
 
+	// byGIDPerApp: the same GID under several apps, which is legal since
+	// migration 000045 made shopify_gid unique only per app (F83).
+	byGIDPerApp   map[string][]*reventity.SubscriptionStatus
+	scopedLookups int
+
 	// Prune bookkeeping (F79).
 	prunedKeep   []string
 	pruneCalls   int
@@ -60,6 +65,26 @@ func (m *mockStatusRepo) GetByAppIDAndRiskState(context.Context, uuid.UUID, valu
 	return nil, nil
 }
 func (m *mockStatusRepo) DeleteByAppID(context.Context, uuid.UUID) error { return nil }
+
+// GetByShopifyGIDForApps resolves within the given apps, which is the whole
+// point of the method — the unscoped sibling returned whichever row the DB
+// happened to give (F83).
+func (m *mockStatusRepo) GetByShopifyGIDForApps(_ context.Context, gid string, appIDs []uuid.UUID) (*reventity.SubscriptionStatus, error) {
+	m.scopedLookups++
+	allowed := map[uuid.UUID]bool{}
+	for _, id := range appIDs {
+		allowed[id] = true
+	}
+	for _, st := range m.byGIDPerApp[gid] {
+		if allowed[st.AppID] {
+			return st, nil
+		}
+	}
+	if s, ok := m.byGID[gid]; ok && allowed[s.AppID] {
+		return s, nil
+	}
+	return nil, errors.New("not found")
+}
 
 // prunedKeep records what the last prune was told to keep, so a test can
 // assert the read model mirrors the write model (F79).
@@ -166,11 +191,23 @@ func TestGetByShopifyGID_OwnApp_Succeeds(t *testing.T) {
 
 // TestGetByShopifyGID_CrossOrg_Denied is the S6 isolation guard: user A must NOT be
 // able to read a subscription that belongs to another org's app (appB).
+//
+// The error changed from ErrAppAccessDenied to ErrSubscriptionNotFound on
+// 2026-12-24 (F83), deliberately and in two senses:
+//
+//  1. The lookup is now scoped to the caller's apps, so another org's row is
+//     never fetched — there is nothing to deny access TO. Previously one row
+//     was fetched by GID with no ORDER BY and no LIMIT, and access was checked
+//     against whichever row came back.
+//  2. "Access denied" confirms the GID exists in someone else's account.
+//     "Not found" does not. The BATCH sibling already answers not_found for
+//     exactly this case (see TestGetByShopifyGIDs_Batch_ExcludesOtherOrg), so
+//     this makes the single-GID path consistent rather than inventing a rule.
 func TestGetByShopifyGID_CrossOrg_Denied(t *testing.T) {
 	f := newIsoFixture()
 	got, err := f.svc.GetByShopifyGID(context.Background(), f.userA, "gidB")
-	if !errors.Is(err, ErrAppAccessDenied) {
-		t.Fatalf("expected ErrAppAccessDenied for cross-org access, got %v", err)
+	if !errors.Is(err, ErrSubscriptionNotFound) {
+		t.Fatalf("expected ErrSubscriptionNotFound for cross-org access, got %v", err)
 	}
 	if got != nil {
 		t.Error("expected no data leaked on cross-org access")

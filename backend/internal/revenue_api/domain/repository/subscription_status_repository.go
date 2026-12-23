@@ -19,6 +19,16 @@ type SubscriptionStatusRepository interface {
 	// GetByShopifyGID retrieves a subscription status by Shopify GID
 	GetByShopifyGID(ctx context.Context, shopifyGID string) (*entity.SubscriptionStatus, error)
 
+	// GetByShopifyGIDForApps is GetByShopifyGID scoped to a set of apps.
+	//
+	// shopify_gid is unique only PER APP since migration 000045, and the
+	// unscoped version is a single-row QueryRow with no ORDER BY and no
+	// LIMIT. With the same GID under two apps, a caller owning one of them
+	// was served or denied by row order (F83). The batch sibling already
+	// filters by the caller's apps; this gives the single-GID path the same
+	// guarantee.
+	GetByShopifyGIDForApps(ctx context.Context, shopifyGID string, appIDs []uuid.UUID) (*entity.SubscriptionStatus, error)
+
 	// GetByShopifyGIDs retrieves multiple subscription statuses by Shopify GIDs
 	GetByShopifyGIDs(ctx context.Context, shopifyGIDs []string) ([]*entity.SubscriptionStatus, error)
 

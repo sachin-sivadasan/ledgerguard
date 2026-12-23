@@ -585,9 +585,24 @@ func (c *ShopifyPartnerClient) fetchTransactionPage(
 	if cursor != "" {
 		variables["after"] = cursor
 	}
-	// Pass app GID so the API returns only this app's transactions
-	if appGID := c.getPartnerAppGID(ctx); appGID != "" {
-		variables["appId"] = appGID
+	// The Partner API's `transactions` field takes NO app argument, so this
+	// request returns the ORGANIZATION'S ENTIRE transaction stream. There is no
+	// server-side per-app filter to ask for; filtering happens below, on the
+	// `app { id }` each node carries.
+	//
+	// A variable named appId used to be set here under the comment "Pass app
+	// GID so the API returns only this app's transactions". The query declares
+	// only ($first, $after, $createdAtMin, $createdAtMax) and the string appId
+	// appears nowhere in it, so the variable was accepted and ignored — every
+	// node in the org's stream was then stamped with the CALLER's appID,
+	// putting one app's revenue in another app's ledger (F94/F82).
+	appGID := c.getPartnerAppGID(ctx)
+	if appGID == "" {
+		// Fail closed. Without the GID there is no way to tell this app's
+		// transactions from the rest of the organization's, and the failure
+		// mode is silent mis-attribution rather than an error. Both production
+		// callers set it (sync_service and transaction_processor).
+		return nil, "", false, fmt.Errorf("partner app GID missing from context: cannot attribute transactions to app %s", appID)
 	}
 
 	url := fmt.Sprintf("%s/%s/api/%s/graphql.json", c.baseURL, organizationID, partnerAPIVersion)
@@ -632,12 +647,33 @@ func (c *ShopifyPartnerClient) fetchTransactionPage(
 	var transactions []*entity.Transaction
 	var lastCursor string
 
+	foreign := 0
 	for _, edge := range result.Data.Transactions.Edges {
 		lastCursor = edge.Cursor
 		tx := c.parseTransaction(edge.Node, appID)
-		if tx != nil {
-			transactions = append(transactions, tx)
+		if tx == nil {
+			continue
 		}
+		// The response is the whole organization's stream (see the query
+		// above), and parseTransaction has just stamped this node with the
+		// CALLER's appID. Keep only the nodes whose own app GID matches the app
+		// being synced, or another app's revenue lands in this app's ledger.
+		//
+		// entity.FilterTransactionsByApp documents exactly this and had zero
+		// callers tree-wide — the hazard was written down and the guard against
+		// it was dead code (F94/F82).
+		if tx.PartnerAppGID != appGID {
+			foreign++
+			continue
+		}
+		transactions = append(transactions, tx)
+	}
+
+	if foreign > 0 {
+		logging.FromContext(ctx).Debug("dropped transactions belonging to other apps in this organization",
+			zap.Int("dropped", foreign),
+			zap.Int("kept", len(transactions)),
+			zap.String("app_gid", appGID))
 	}
 
 	return transactions, lastCursor, result.Data.Transactions.PageInfo.HasNextPage, nil

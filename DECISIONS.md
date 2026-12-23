@@ -358,7 +358,16 @@ Postmark will be called from n8n workflows (or directly from custom webhook endp
 
 ### ADR-017: Stripe for Billing (Not Shopify Billing)
 **Date:** 2026-03-09
-**Status:** Accepted
+**Status:** Accepted — **superseded in practice, and never formally superseded** *(annotated 2026-12-23, F109)*
+
+> **What is not true of the code.** Billing is **Razorpay**, not Stripe
+> (`external/razorpay_client.go`, `RAZORPAY_*` in `.env.example`) — ADR-020 chose it and never
+> marked this ADR superseded, so both read Accepted while describing different providers. The
+> `plans` and `plan_features` tables this ADR specifies exist in **no migration**; tiers are a
+> `plan_tier` column with a CHECK constraint. **ENTERPRISE** appears nowhere in code: not in
+> `valueobject.PlanTier` (FREE / STARTER / PRO) and not in either CHECK constraint — guarded by
+> `TestPlanTier_SetIsExactlyThreeTiers`. The decision below is kept verbatim as the record of
+> what was chosen in March 2026.
 
 **Context:**
 LedgerGuard needs a billing system for its own SaaS subscription plans (FREE, PRO, ENTERPRISE). Evaluated Stripe vs Shopify Billing API.
@@ -389,7 +398,15 @@ Use Stripe as the billing provider:
 
 ### ADR-018: Trial-Freemium Billing Model
 **Date:** 2026-03-09
-**Status:** Accepted
+**Status:** Accepted — **substantially unimplemented** *(annotated 2026-12-23, F109)*
+
+> **What is not true of the code.** None of the following exists: the **14-day trial**, the
+> **`EXPIRED` tier**, the **read-only mode**, and PRO-gating for **chat, API keys, Slack and
+> export** — `/chat` and `/api-keys` take `AuthMW` alone (`router.go:507-524`), with no tier
+> check. **ENTERPRISE** is named here and absent from the enum and both CHECK constraints.
+> What *is* implemented of plan gating: team size (`MaxMembers`), org webhooks
+> (`CanUseWebhooks`), and — since 2026-12-23 — the PRO portfolio view (F101). `CanUseSSO`
+> exists and is called by nothing (F104).
 
 **Context:**
 Need to decide on pricing model for LedgerGuard SaaS. Options: pure freemium, trial-only, or trial + freemium hybrid.
@@ -415,7 +432,14 @@ Feature configuration stored in database (`plans` + `plan_features` tables) for 
 
 ### ADR-019: Auto-Deduct Billing Behaviors
 **Date:** 2026-03-09
-**Status:** Accepted
+**Status:** Accepted — **the downgrade automation does not exist** *(annotated 2026-12-23, F109)*
+
+> **What is not true of the code.** There is **no daily past-due downgrade cron** and **no
+> past-due query** anywhere. A subscription that stops paying moves to HALTED on the webhook
+> and stays there; entitlement is only dropped on `subscription.cancelled` and (since
+> 2026-12-23) `subscription.completed`. Related, now fixed: a *recovered* payment used to stay
+> HALTED forever, and three surfaces disagreed about it (F105). Refunds and chargebacks are
+> still neither responded to nor recorded (F108 — structural half fixed, recording deferred).
 
 **Context:**
 Need to document how recurring charges, payment failures, trial conversions, and RBI compliance are handled automatically.
@@ -1809,3 +1833,38 @@ child remains: if `MarkStarted` fails, the worker releases the lock and returns 
 two-hour one plus a failed job — which is the right trade for a nightly, but the underlying
 job can still fail every night without anything escalating, because there is no alerting on
 any of this. F140 stays open for those.
+
+## ADR-061: Daily AI insights answer 501 until something generates them
+
+**Date:** 2026-12-23
+**Status:** Accepted
+
+**Context.** `GET /api/v1/apps/{appID}/insights/daily` is routed and `InsightHandler` is
+constructed. It reads `daily_insight`, whose only writer tree-wide is `AIInsightService` —
+which has five call sites, all inside its own test file. `main.go` never constructs it. So the
+endpoint served an empty table and answered **200** with:
+
+> "No insights available yet. Insights are generated daily after your first sync."
+
+They are not generated daily, or at all. That sentence promised a future nothing brings about
+(F103).
+
+**Options.** (a) Remove the endpoint. (b) Construct and schedule `AIInsightService`. (c) Keep
+the endpoint and answer honestly.
+
+**Decision: (c).** AI insights are a planned feature, so removing the route would have to be
+undone. (b) is a product commitment with a recurring per-app AI bill, which is not a decision a
+bug fix should make. The endpoint therefore returns **501 Not Implemented** with
+"daily insights are not generated on this deployment", gated on
+`InsightHandler.WithGenerator()` — call it once something writes the table, and the 200 path
+returns.
+
+**Consequence.** No client change: `InsightsService.fetchInsights` catches every
+`DioException` and returns `[]`, so the UI shows the same empty state it showed before. The
+501 is for monitoring and API consumers, which previously could not distinguish "no insights
+today" from "this never runs".
+
+*This client-side safety is established by reading the catch-all in `fetchInsights`, not by a
+test: `ApiClient` installs an auth interceptor that calls `FirebaseAuth.instance`, so any test
+making a request through it needs Firebase bootstrapped — disproportionate for a two-line catch
+block.*

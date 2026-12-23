@@ -194,6 +194,24 @@ type RazorpaySubscriptionPayload struct {
 	} `json:"subscription"`
 }
 
+// subscriptionEvents are the Razorpay events whose payload carries a
+// `subscription` entity. Anything else — payment- and refund-level events —
+// has no subscription to look up.
+//
+// Kept beside the switch in HandleWebhookEvent deliberately: the two must
+// agree, and the switch's default branch exists to make a disagreement
+// visible.
+var subscriptionEvents = map[string]bool{
+	"subscription.activated": true,
+	"subscription.charged":   true,
+	"subscription.pending":   true,
+	"subscription.halted":    true,
+	"subscription.cancelled": true,
+	"subscription.completed": true,
+}
+
+func isSubscriptionEvent(event string) bool { return subscriptionEvents[event] }
+
 // HandleWebhookEvent verifies the webhook signature and routes to the appropriate handler.
 // Always returns nil (logs errors) to prevent Razorpay retries on processing failures.
 func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, signature string) error {
@@ -204,6 +222,25 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 	var event RazorpayWebhookPayload
 	if err := json.Unmarshal(body, &event); err != nil {
 		logging.FromContext(ctx).Error("Failed to parse billing webhook event", zap.Error(err))
+		return nil
+	}
+
+	// Decide on the event type BEFORE unmarshalling a subscription.
+	//
+	// This used to unmarshal first, so a payment-level payload — which has no
+	// `subscription` key at all (refund.created, payment.captured,
+	// payment.failed) — produced an empty id, missed the lookup, and exited at
+	// "Billing subscription not found". Every such event stopped there,
+	// indistinguishable from a webhook naming a subscription we do not have
+	// (F108).
+	//
+	// Refunds and chargebacks are still not RECORDED: there is no column, no
+	// table and no entity field for them. That needs a migration and is
+	// recorded in future.md. What this fixes is the silence.
+	if !isSubscriptionEvent(event.Event) {
+		logging.FromContext(ctx).Warn("billing webhook event type is not handled",
+			zap.String("event", event.Event),
+			zap.String("note", "no handler for this event type; this is NOT a missing subscription"))
 		return nil
 	}
 
@@ -236,6 +273,8 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 	case "subscription.completed":
 		s.handleCompleted(ctx, bs)
 	default:
+		// Unreachable while isSubscriptionEvent and this switch agree; kept so
+		// that adding one without the other is visible rather than silent.
 		logging.FromContext(ctx).Warn("Unhandled billing webhook event type", zap.String("event", event.Event))
 	}
 

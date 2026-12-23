@@ -425,6 +425,26 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The portfolio view is a PRO feature (ADR-037 point 5), and the gate
+	// lived ONLY in the Flutter chip — this endpoint had no tier check of any
+	// kind, so any authenticated FREE caller got per-app MRR, at-risk cents,
+	// and subscription and at-risk counts for every app under the partner
+	// account. Hiding a chip is not a gate (F101).
+	//
+	// Fails CLOSED with no org: OrgContextMW is applied conditionally in the
+	// router, and no org means entitlement cannot be established, which is not
+	// the same as being entitled.
+	//
+	// Note: entitlement reads the ORG's plan tier, which is not coupled to
+	// billing status — a PRO org whose subscription later HALTs still passes
+	// here. That coupling is a separate product decision (see F105).
+	org := middleware.OrgFromContext(r.Context())
+	if org == nil || org.PlanTier != valueobject.PlanTierPro {
+		writeJSONError(w, http.StatusPaymentRequired,
+			"the portfolio view across all apps requires the PRO plan")
+		return
+	}
+
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {

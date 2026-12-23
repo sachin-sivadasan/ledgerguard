@@ -51,6 +51,16 @@ func (o *Organization) MaxMembers() int {
 }
 
 // CanUseSSO returns true if the org's plan supports SSO/SAML.
+//
+// UNSHIPPED, and nothing calls this (F104). `sso_provider` and `sso_config`
+// are carried through PostgresOrgRepository and assigned by nothing — no
+// handler, no service, no request body — so SSO is not enforced anywhere and
+// this predicate gates nothing today. ADR-034 point 9 is the commitment; the
+// feature has not been built.
+//
+// Kept rather than deleted because SSO is planned: its semantics are pinned by
+// TestCanUseSSO_IsPROOnly so whoever ships it inherits a decided gate. Do not
+// read a call to it as proof the feature works.
 func (o *Organization) CanUseSSO() bool {
 	return o.PlanTier == valueobject.PlanTierPro
 }

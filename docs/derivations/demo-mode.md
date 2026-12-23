@@ -1,6 +1,24 @@
 # Demo mode
 
 Verified against ledgerguard@cd1b7a4, 2026-12-16.
+Re-verified against ledgerguard@de15eef, 2026-12-24.
+
+> **F17 and F18 are both fixed, 2026-12-22 (Stages A–B3).** The header below says they
+> "still stand exactly as written here, and those are what reach a paying user". They no
+> longer do. Demo mode is a **seeded app** now rather than invented numbers: the client's
+> demo machinery was deleted outright, and four live fabrications fell out with it — the
+> chat and API-key fabrications (F17/F18), the Earnings screen's hardcoded "CURRENT" badge
+> on Shopify's 0% tier (F143), and the subscription detail screen's invented payment history
+> and risk timeline for **real** stores (F144).
+>
+> **What the chain still explains, and why it is worth keeping:** the reason a seeded demo
+> app is the right shape is exactly this chain's argument — that a fabrication indistinguishable
+> from data is worse than an empty screen, because nothing on the screen tells the reader
+> which one they are looking at. The fix is the chain's conclusion carried out.
+>
+> One consequence is recorded in `ledger-rebuild.md` and belongs here too: a demo app must be
+> excluded from the nightly catch-up, or its seeded charges stay fixed while the rebuild ages
+> them against today, and the demo decays into a dead app.
 
 > **Partly superseded 2026-12-21 (Stage A, ADR-055).** Demo mode is now a *seeded app*: an
 > ordinary `apps` row flagged `is_demo`, holding real rows derived by the production ledger

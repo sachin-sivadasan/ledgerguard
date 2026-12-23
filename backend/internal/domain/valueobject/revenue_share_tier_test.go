@@ -209,8 +209,13 @@ func TestParseRevenueShareTier(t *testing.T) {
 		{"valid SMALL_DEV_0", "SMALL_DEV_0", RevenueShareTierSmallDev0},
 		{"valid SMALL_DEV_15", "SMALL_DEV_15", RevenueShareTierSmallDev15},
 		{"valid LARGE_DEV_15", "LARGE_DEV_15", RevenueShareTierLargeDev},
-		{"invalid returns SMALL_DEV_0", "INVALID", RevenueShareTierSmallDev0},
-		{"empty returns SMALL_DEV_0", "", RevenueShareTierSmallDev0},
+		// Changed 2026-12-24 (F91): an unparseable or absent tier is UNSET, not
+		// a guess. Returning SMALL_DEV_0 "for most indie devs" made 0% the Fee
+		// Audit's silent baseline for every app whose tier nobody had set —
+		// and the tier MOVES when a developer crosses $1M lifetime, so no
+		// static answer is right for them.
+		{"invalid returns UNSET", "INVALID", RevenueShareTierUnset},
+		{"empty returns UNSET", "", RevenueShareTierUnset},
 	}
 
 	for _, tt := range tests {
@@ -219,5 +224,54 @@ func TestParseRevenueShareTier(t *testing.T) {
 				t.Errorf("ParseRevenueShareTier(%s) = %v, want %v", tt.input, got, tt.expected)
 			}
 		})
+	}
+}
+
+// InferTierFromObservedRate derives the tier from what Shopify ACTUALLY
+// deducted, because lifetime gross alone cannot decide it: 0% vs 20% turns on
+// whether the developer registered for the Reduced Revenue Share Plan, which
+// the Partner API does not tell us. The deductions do (F91).
+func TestInferTierFromObservedRate(t *testing.T) {
+	tests := []struct {
+		name       string
+		gross, fee int64
+		want       RevenueShareTier
+	}{
+		{"0% — under the $1M threshold", 1_000_000, 0, RevenueShareTierSmallDev0},
+		{"15% — past the threshold", 1_000_000, 150_000, RevenueShareTierSmallDev15},
+		{"20% — not on the reduced plan", 1_000_000, 200_000, RevenueShareTierDefault},
+
+		// Refunds, adjustments and rounding move the effective rate a point or
+		// two; the real rates are 15 apart, so a band cannot straddle them.
+		{"14.2% still reads as 15", 1_000_000, 142_000, RevenueShareTierSmallDev15},
+		{"20.8% still reads as 20", 1_000_000, 208_000, RevenueShareTierDefault},
+		{"1.1% still reads as 0", 1_000_000, 11_000, RevenueShareTierSmallDev0},
+
+		// Nothing to infer from, and nothing that IS a Shopify rate: both must
+		// answer UNSET so the caller can report "unknown" rather than present
+		// a wrong baseline as fact.
+		{"no revenue yet", 0, 0, RevenueShareTierUnset},
+		{"negative gross (net refunds)", -5000, -1000, RevenueShareTierUnset},
+		{"40% is not a Shopify rate", 1_000_000, 400_000, RevenueShareTierUnset},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := InferTierFromObservedRate(tt.gross, tt.fee); got != tt.want {
+				t.Errorf("InferTierFromObservedRate(%d, %d) = %q, want %q", tt.gross, tt.fee, got, tt.want)
+			}
+		})
+	}
+}
+
+// UNSET must not masquerade as a real tier: it is not valid, and its rate is
+// not a number anyone should audit against.
+func TestRevenueShareTierUnset_IsNotValid(t *testing.T) {
+	if RevenueShareTierUnset.IsValid() {
+		t.Error("UNSET reports IsValid() = true, so it can reach code expecting a real tier")
+	}
+	if RevenueShareTierUnset.RevenueSharePercent() != 0 {
+		t.Errorf("UNSET has a non-zero rate (%v); callers must check the tier, not the rate",
+			RevenueShareTierUnset.RevenueSharePercent())
 	}
 }

@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
 
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
@@ -33,6 +35,45 @@ func NewFeeHandler(
 
 // GetFeeSummary returns aggregated fee information for an app
 // GET /api/v1/apps/{appID}/fees/summary?start=YYYY-MM-DD&end=YYYY-MM-DD
+
+// resolveTier decides which revenue-share tier to audit against, and says
+// where the answer came from.
+//
+// The tier used to be read straight off the app — a value guessed when the app
+// was connected, which three places disagreed about and which is wrong for any
+// developer who later crosses $1M lifetime and moves from 0% to 15%. The Fee
+// Audit then compared Shopify's real deductions against that guess, so the
+// report shouted about a discrepancy the baseline had invented (F91).
+//
+// Order: an explicit override wins; otherwise infer from what Shopify actually
+// deducted across the app's whole history; otherwise say we do not know. The
+// third case is the point — "unknown" is a usable answer and a wrong baseline
+// is not.
+func (h *FeeHandler) resolveTier(ctx context.Context, app *entity.App) (valueobject.RevenueShareTier, string) {
+	if app.RevenueShareTier != valueobject.RevenueShareTierUnset {
+		return app.RevenueShareTier, "override"
+	}
+
+	txns, err := h.transactionRepo.FindByAppID(ctx, app.ID, service.SyncHistoryStart, time.Now())
+	if err != nil {
+		return valueobject.RevenueShareTierUnset, "unknown"
+	}
+
+	var gross, fees int64
+	for _, t := range txns {
+		// Refunds carry negative amounts; including them keeps the ratio
+		// honest, since Shopify's cut is refunded with the charge.
+		gross += t.GrossAmountCents
+		fees += t.ShopifyFeeCents
+	}
+
+	tier := valueobject.InferTierFromObservedRate(gross, fees)
+	if tier == valueobject.RevenueShareTierUnset {
+		return tier, "unknown"
+	}
+	return tier, "observed"
+}
+
 // appID is numeric Shopify app ID (e.g., "4599915")
 func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
@@ -40,7 +81,7 @@ func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 		writeFeeError(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
-	tier := app.RevenueShareTier
+	tier, tierSource := h.resolveTier(r.Context(), app)
 
 	// Parse date range (default to last 30 days)
 	now := time.Now()
@@ -79,6 +120,7 @@ func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 		},
 		"tier": map[string]interface{}{
 			"code":               tier.String(),
+			"source":             tierSource,
 			"display_name":       tier.DisplayName(),
 			"description":        tier.Description(),
 			"revenue_share_pct":  tier.RevenueSharePercent(),
@@ -203,7 +245,7 @@ func (h *FeeHandler) GetMonthlyProfitBreakdown(w http.ResponseWriter, r *http.Re
 	}
 
 	now := time.Now()
-	tier := app.RevenueShareTier
+	tier, tierSource := h.resolveTier(r.Context(), app)
 	type monthBreakdown struct {
 		Month           string  `json:"month"`
 		GrossCents      int64   `json:"gross_cents"`
@@ -241,7 +283,13 @@ func (h *FeeHandler) GetMonthlyProfitBreakdown(w http.ResponseWriter, r *http.Re
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
+		// Where `configured_tier` came from: "override" (set explicitly),
+		// "observed" (inferred from what Shopify actually deducted) or
+		// "unknown". This handler already derives detected_fee_pct from the
+		// real deductions; the source says whether the figure it is being
+		// compared against is itself a guess (F91).
 		"configured_tier":    tier.String(),
+		"tier_source":        tierSource,
 		"configured_fee_pct": tier.RevenueSharePercent(),
 		"detected_fee_pct":   audit.DetectedFeePct, // derived from actual shopifyFee/gross
 		"tier_matches":       audit.TierMatches,

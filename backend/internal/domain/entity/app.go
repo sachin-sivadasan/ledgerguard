@@ -35,7 +35,12 @@ func NewApp(partnerAccountID uuid.UUID, partnerAppID, name string) *App {
 		PartnerAppID:     partnerAppID,
 		Name:             name,
 		TrackingEnabled:  true,
-		RevenueShareTier: valueobject.RevenueShareTierSmallDev0, // Default to 0% tier (most indie devs)
+		// No guess. The tier is an OVERRIDE; when unset, consumers infer it
+		// from what Shopify actually deducted. This used to write SMALL_DEV_0
+		// while the column default said DEFAULT_20 and every SELECT coalesced
+		// NULL to DEFAULT_20 — three disagreeing answers, one of them dead
+		// code (F91).
+		RevenueShareTier: valueobject.RevenueShareTierUnset,
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}

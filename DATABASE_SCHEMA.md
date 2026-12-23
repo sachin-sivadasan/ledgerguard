@@ -547,6 +547,10 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000047_create_app_mobile_links | Create app_mobile_links for iOS/Android store ids | ✓ Implemented |
 | 000048_transaction_gid_unique_per_app | UNIQUE (app_id, shopify_gid) on transactions — the follow-up ADR-048 recorded and never did | ✓ Implemented |
 | 000049_subscription_identity_per_domain | UNIQUE (app_id, myshopify_domain) and DROP UNIQUE (app_id, shopify_gid) — a store keeps one row and one id across rebuilds, so subscription_events survive (ADR-054, F3) | ✓ Implemented |
+| 000050_add_is_demo_to_apps | Add is_demo to apps — the public Revenue API must never serve seeded sample stores | ✓ Implemented |
+| 000051_sync_job_lookback_days | Add lookback_days to sync_jobs — a catch-up sync fetches a delta, not the full history | ✓ Implemented |
+| 000052_usage_status_app_scope | Add app_id to api_usage_status; UNIQUE (app_id, shopify_gid) replaces the global one, which let one app's rebuild overwrite another's row in the public read model (F70) | ✓ Implemented |
+| 000053_revenue_share_tier_no_default | DROP DEFAULT on apps.revenue_share_tier — 000017's `DEFAULT_20` never fired (the INSERT always binds) and contradicted two other defaults. NULL now means **not stated**, and the tier is inferred from observed Shopify fees (F91) | ✓ Implemented |
 
 ---
 

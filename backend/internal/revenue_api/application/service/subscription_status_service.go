@@ -207,32 +207,16 @@ func (s *SubscriptionStatusService) getUserApps(ctx context.Context, userID uuid
 	return appIDs, nil
 }
 
-// verifyAppAccess checks if a user has access to an app
-func (s *SubscriptionStatusService) verifyAppAccess(ctx context.Context, userID uuid.UUID, appID uuid.UUID) error {
-	// Get the app
-	app, err := s.appRepo.FindByID(ctx, appID)
-	if err != nil {
-		return ErrAppAccessDenied
-	}
-
-	// A seeded demo app is never accessible over the public API, even to the
-	// developer who owns it. This is a SECOND path to an app, separate from the
-	// filtered app set in getUserApps: it resolves by id and checks only
-	// ownership, so filtering the app set alone leaves every by-GID lookup open.
-	if app.IsDemo {
-		return ErrAppAccessDenied
-	}
-
-	// Get the partner account for user
-	partnerAccount, err := s.partnerRepo.FindByUserID(ctx, userID)
-	if err != nil {
-		return ErrAppAccessDenied
-	}
-
-	// Check if the app belongs to the user's partner account
-	if app.PartnerAccountID != partnerAccount.ID {
-		return ErrAppAccessDenied
-	}
-
-	return nil
-}
+// verifyAppAccess was removed on 2026-12-24 (F83).
+//
+// It checked ownership AFTER a row had been fetched by GID. Both callers now
+// resolve the caller's apps FIRST and scope the query to them, so the access
+// check is structural — the query cannot return a row the caller does not own
+// — rather than a judgement applied to whatever came back.
+//
+// Its demo-app guard is preserved at the call site in GetByShopifyGID: the
+// lookup uses getUserAppsIncludingDemo and then checks the result against the
+// demo-filtered set, so "your own demo app" is still ErrAppAccessDenied while
+// another org's app is ErrSubscriptionNotFound.
+//
+// UsageStatusService still has its own verifyAppAccess, with live callers.

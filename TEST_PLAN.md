@@ -642,7 +642,7 @@ go test ./... -race
 | FW-062 | Dispatches ConnectWithOAuth | Event added on button tap | ✓ Bloc |
 | FW-063 | Shows Manual Token for admin | Form fields visible for admin | ✓ Bloc |
 | FW-064 | Shows Manual Token for owner | Form fields visible for owner | ✓ Bloc |
-| FW-065 | Hides Manual Token when role not loaded | Form hidden | ✓ Bloc |
+| FW-065 | Manual Token section when role not loaded | **Form SHOWN** | ✓ Bloc — *corrected 2026-12-23 (F113)*: the row claimed "Form hidden" and its covering test is named `shows Manual Token section even when role not loaded` and asserts `findsOneWidget`. The test comment records the change ("shown to all users for development convenience"); the row was never updated. The test matched the code; the row did not |
 | FW-066 | Dispatches SaveManualToken | Event added with form values | ✓ Bloc |
 | FW-067 | Validates Partner ID required | Error message shown | ✓ Bloc |
 | FW-068 | Validates API Token required | Error message shown | ✓ Bloc |

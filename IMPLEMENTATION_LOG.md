@@ -4153,3 +4153,42 @@ That is a general trap for any test that asserts against a non-Go file.
 Two limits stated in the banner rather than implied: the guard makes **no** claim about whether a
 ✓ means tested, and **nothing** detects the reverse drift — a row marked NOT TESTED that later
 gains a test stays marked.
+
+---
+
+## The sync-pipeline honesty cluster — F95, F97, F98, F100 (2026-12-23)
+
+Four findings, one theme: a job's record of itself was wrong in four directions. Planned in
+`docs/superpowers/plans/2026-12-23-sync-pipeline-honesty.md`; one commit each.
+
+**F100(c) is the only one that corrupted data.** `CountInstalls([])` returns `(0,0)` by
+construction — `CountLifecycle` over an empty slice yields a zero-valued struct — and
+`event_processor` wrote it whenever it differed from the stored value. **One empty fetch turned
+"500 installs" into "0", on a sync that then reported `completed`.** The comment beside that
+write explains the targeted single-column update exists so a minutes-long job cannot clobber a
+user-set column; `install_count` is the column it failed to protect.
+
+| | Was | Now |
+|---|---|---|
+| **F98** | `store_sync` persisted `len(newDomains)`; every-fetch-failed stored `500/500 completed` | persists the fetched count, and has the failure counter it never had (F100b) |
+| | `status_sync` persisted `len(subscriptions)` regardless of its tallies | persists `len(subscriptions) - failed` |
+| | `full_sync` wrote an identical `6/6` on the partial and clean paths | partial persists `totalChildren - len(unfinished)` |
+| **F97** | the final message died two ways: cleanup deleted the Redis key, and the overlay was gated on `processing` | `Forget` leaves the key to its 2h TTL; the overlay applies whatever the status |
+| **F95** | cancelled children got a Redis flag and no status, leaving `processing` rows with no heartbeat — the exact signature both sweeps reclaim | `cancelled` written to every non-terminal child and from the worker's cancelled branch |
+
+### The test harness was the bug, again
+
+All three F98 tests **passed for the wrong reason**, and only the mutation run showed it.
+`setupRedis` builds the `ProgressTracker` with **its own** `newMockSyncJobRepo()`, not the one
+handed to the processor — so every progress write landed in an object the assertions never read,
+`total` was always `0`, and the assertions were guarded on `total > 0`, which skips entirely at
+zero. Two failure modes stacked: a helper that silently constructs its own dependency, and a
+guard that makes the vacuous case invisible.
+
+`setupRedisWithRepo` binds both to the same repo and the vacuity check is now explicit
+(`t.Fatal` when `total == 0`). The original `setupRedis` is still there and will do this again.
+
+**Four of the eleven mutations in this batch needed redoing** — three produced only compile
+errors, and one (F95's worker branch) passed because **no test covered that branch at all**,
+which is itself the finding's point. A mutation that does not apply looks exactly like a test
+that does not bind.

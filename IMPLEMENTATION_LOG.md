@@ -3573,3 +3573,39 @@ Three mutations, each failing a different test for its own reason: the router ne
 recognising the missing-auth case, health ignoring the auth flag, and the decrypt error
 reverted to `message authentication failed`. One mutation produced only a syntax error and was
 redone behaviourally. Backend suite green.
+
+---
+
+## F89 — the backup's most important gate was skipped by its own default (2026-12-23)
+
+`pg-backup.sh` documents that it will not report success unless the archive reached
+`BACKUP_REMOTE`, "because a local-only backup is what failed last time". That gate lived
+**inside** `if [[ -n "$REMOTE" ]]`. With `BACKUP_REMOTE` unset the block was skipped entirely —
+including its `die` — and the run continued to the success heartbeat with the archive on the
+box and nowhere else. Which is precisely the state the gate exists to refuse.
+
+`BACKUP_REMOTE` is **empty in `.env.example`**, so that was the shipped default.
+
+- The script now **refuses to start** when `BACKUP_REMOTE` is unset, at preflight, before it
+  dumps anything. Unset is not an opt-out.
+- `BACKUP_ALLOW_LOCAL_ONLY=1` is the opt-out, for someone who genuinely wants a backup that
+  dies with the box. It warns twice and still pings, because at that point it is a choice.
+- `.env.example`'s comment said "If this is empty the script warns loudly and keeps going" —
+  true when written, and the problem. Corrected.
+
+**Why no test caught it:** `run_case` hardcoded `BACKUP_REMOTE="remote:lg"`, so the unset path
+had never been executed by any test. It takes a `REMOTE_OVERRIDE` now.
+
+**Gate 2 had no test either**, while §5 claimed every gate was covered. `gzip -t` guards
+corruption between writing and verifying, so the new case stubs `gzip` to compress normally and
+fail only `-t`. That stub recursed infinitely on the first attempt — `env gzip` re-resolves
+through `PATH`, which starts with the stub directory — and now calls gzip by absolute path.
+
+**Also corrected:** the runbook said `BACKUP_RETAIN_DAYS`. The variable is
+`BACKUP_RETENTION_DAYS`. I introduced that error in `ff70464` yesterday while listing the
+`BACKUP_*` values for F90 — a wrong name in the list whose entire purpose was that these
+values appear in no compose file.
+
+**Verification:** 36 assertions, up from 20. Two mutations: restoring the warn-and-continue
+branch fails exit-code, success-heartbeat and failure-ping; removing the `gzip -t` gate fails
+five. Both for their stated reasons.

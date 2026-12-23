@@ -71,6 +71,9 @@ BACKUP_DIR="${BACKUP_DIR:-/var/backups/lg}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 MIN_BYTES="${BACKUP_MIN_BYTES:-10240}"
 REMOTE="${BACKUP_REMOTE:-}"
+# An explicit, deliberate opt-out. Unset BACKUP_REMOTE is NOT an opt-out — see
+# the preflight check.
+ALLOW_LOCAL_ONLY="${BACKUP_ALLOW_LOCAL_ONLY:-}"
 HEARTBEAT_URL="${BACKUP_HEARTBEAT_URL:-}"
 
 # Log rows are not worth restoring and would dominate the dump size if the
@@ -90,9 +93,19 @@ preflight() {
 	fi
 	if [[ -n "$REMOTE" ]]; then
 		require_tool rclone
+	elif [[ -n "$ALLOW_LOCAL_ONLY" ]]; then
+		log "WARNING: BACKUP_ALLOW_LOCAL_ONLY is set — this backup stays on this box."
+		log "WARNING: If the box is lost, so is the backup. This is the September failure."
 	else
-		log "WARNING: BACKUP_REMOTE is unset — the backup stays on this box, which is"
-		log "WARNING: the exact failure that lost the data in September. Set it."
+		# Refuse, rather than warn and continue.
+		#
+		# This script will not report success unless the archive reached
+		# BACKUP_REMOTE, because a local-only backup is what lost the data in
+		# September. But that gate lived INSIDE `if [[ -n "$REMOTE" ]]`, so an
+		# unset remote skipped the copy, skipped the gate, and still reached the
+		# success heartbeat — the exact state the gate exists to refuse, and the
+		# shipped default, since BACKUP_REMOTE is empty in .env.example (F89).
+		die "BACKUP_REMOTE is unset — refusing to run. A backup that never leaves the box is not a backup; it is the September failure with extra steps. Set BACKUP_REMOTE, or set BACKUP_ALLOW_LOCAL_ONLY=1 if you really mean local-only."
 	fi
 	if [[ -z "$HEARTBEAT_URL" ]]; then
 		log "WARNING: BACKUP_HEARTBEAT_URL is unset — nothing will notice when backups stop."
@@ -167,6 +180,9 @@ if [[ -n "$REMOTE" ]]; then
 	rclone copy --no-traverse "$TARGET" "$REMOTE" ||
 		die "off-box copy failed — NOT pinging the heartbeat, because a local-only backup is what failed last time"
 	log "off-box copy done"
+else
+	# Only reachable with BACKUP_ALLOW_LOCAL_ONLY; preflight refuses otherwise.
+	log "WARNING: no off-box copy — BACKUP_ALLOW_LOCAL_ONLY is set"
 fi
 
 # Prune only after the new backup is safely written and copied, so a failed run

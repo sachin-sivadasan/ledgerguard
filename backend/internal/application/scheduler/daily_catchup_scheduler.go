@@ -2,10 +2,12 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
@@ -127,6 +129,10 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 	}
 
 	jobCount := 0
+	// Counted and logged separately: a skip and a failure are both "no sync for
+	// this app tonight", and neither should be invisible in the summary line.
+	skipped := 0
+	failed := 0
 	for _, partnerID := range partnerIDs {
 		partner, err := s.partnerRepo.FindByID(ctx, partnerID)
 		if err != nil {
@@ -183,12 +189,35 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 			// reconciliation, so the dashboard disagreed with the risk pages
 			// (RISK-1). full_sync now inherits LookbackDays, so the nightly run
 			// stays a small delta instead of re-fetching every app's full history.
-			if job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeFullSync, lookbackDays); err != nil {
+			job, err := s.queueSyncSvc.EnqueueCatchupSync(ctx, app.ID, partner.UserID, partnerID, entity.SyncJobTypeFullSync, lookbackDays)
+			var dup *service.DuplicateActiveJobError
+			switch {
+			case errors.As(err, &dup):
+				// This app gets NO nightly at all tonight: lastRunDate is set
+				// before this loop, so there is no second attempt. Logged at
+				// Warn, naming the blocking job and how long it has been in the
+				// way, because the usual cause is an orphaned row that nothing
+				// clears while the process stays up (F139).
+				skipped++
+				logging.FromContext(ctx).Warn("catch-up full_sync skipped — app already has an active job; it gets no nightly sync today",
+					zap.String("app_id", app.ID.String()),
+					zap.String("blocking_job_id", dup.Existing.ID.String()),
+					zap.String("blocking_job_status", string(dup.Existing.Status)),
+					zap.Duration("blocking_job_age", time.Since(dup.Existing.CreatedAt)))
+			case err != nil:
+				failed++
 				logging.FromContext(ctx).Warn("failed to enqueue catch-up full_sync for app", zap.String("app_id", app.ID.String()), zap.Error(err))
-			} else if job != nil {
+			case job != nil:
 				jobCount++
 			}
 		}
+	}
+
+	if skipped > 0 || failed > 0 {
+		logging.FromContext(ctx).Warn("catch-up did not cover every app",
+			zap.Int("enqueued", jobCount),
+			zap.Int("skipped_already_active", skipped),
+			zap.Int("failed", failed))
 	}
 
 	return jobCount

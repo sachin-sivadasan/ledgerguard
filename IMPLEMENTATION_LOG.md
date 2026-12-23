@@ -3324,3 +3324,41 @@ of F145: **unwired code does not get the authorization review that wired code ge
 it asserted came from the not-found branch, and the test passed with the tenant check
 mutated to a no-op. Fixed; the mutation now fails at 503, which is the guard being skipped.
 That is the seventh instance this cycle of a test constructing the input its guard assumes.
+
+---
+
+## F139 — an app could lose every nightly sync, silently and permanently (2026-12-23)
+
+Two independent defects that compounded into one failure mode.
+
+**1. The skip was invisible.** `EnqueueCatchupSync` returned `(nil, nil)` when the app already
+had a pending or processing job of that type, and the scheduler's `else if job != nil` dropped
+it. No log, no counter. Since ADR-059 the nightly is **one orchestrated `full_sync` per app**,
+so a skip costs transactions, events, status reconciliation *and* the daily snapshot — and an
+app in that state was indistinguishable from an app with nothing to do.
+
+Now a typed `DuplicateActiveJobError` carrying the blocking job. The scheduler logs it at Warn
+with the blocking job's id, status and **age** — age is what tells an operator "orphan" from
+"currently running" — and counts skips and failures separately in a summary line.
+
+**2. The block was permanent.** `FindActiveByAppIDAndType` matches `status IN ('pending',
+'processing')` with **no age bound**, and the periodic sweep scanned `processing` only. A
+`pending` row whose Redis item was lost therefore blocked its app for as long as the process
+stayed up; only `RecoverOnStartup` cleared it, i.e. a restart.
+
+The periodic sweep now reclaims them. **Membership is checked against Redis, not age alone**:
+the full_sync queue has a single worker, so a legitimate backlog leaves rows pending for hours,
+and re-enqueueing one of those runs the same sync twice. `queuedJobIDs` reads both lists
+(bounded by app count) and a pending row older than 10 minutes with no queue item is
+re-enqueued, carrying its `LookbackDays` — 0 would mean a full-history re-fetch (F138).
+
+**Why no test caught either.** `stubEnqueuer` always returned a non-nil job, so the skip branch
+had never executed in any test in that package. The new tests are mutation-verified: removing
+the sweep call, ignoring Redis membership, dropping the age floor, and zeroing `LookbackDays`
+each fail a different test for its own stated reason. One mutation first produced only a
+compile error and was redone behaviourally — a build failure proves nothing.
+
+**Not fixed:** `lastRunDate` is still set before the loop, so there is no same-day retry. The
+reasoning is in `future.md`; in short, a retry without backoff re-enters on exactly the
+persistent condition that caused the skip, and the two fixes above remove the case that made
+it matter. F141 (`partial_failure` written by one place, read by none) remains open.

@@ -493,3 +493,16 @@ place for things with no state record (panics, 5xx spikes) — a later, smaller 
 
 **Blocked on:** a running host for 2-3 (1 is not blocked). Step 2 is TDD-able offline
 against a fake clock + stub sender, so it can be built before the host returns.
+
+## F139 — the half deliberately left alone (2026-12-23)
+
+`lastRunDate` is set **before** `enqueueAll`, so an app skipped at 03:00 gets no second
+attempt that day. Left as-is: the natural fix (set it only after a successful run) makes the
+scheduler re-enter every `checkInterval` for as long as the condition persists, and the usual
+persistent condition is exactly the one that caused the skip. A retry is only worth adding
+alongside a backoff, and the two changes made instead — the skip is now logged and counted, and
+an orphaned `pending` row is reclaimed within one sweep rather than at the next process restart
+— remove the case that made a retry matter.
+
+Revisit if the Warn "catch-up did not cover every app" shows up with a non-zero
+`skipped_already_active` against apps whose blocking job is genuinely still running.

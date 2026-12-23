@@ -2,6 +2,8 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +15,12 @@ import (
 )
 
 const recoveryGracePeriod = 2 * time.Minute
+
+// pendingOrphanAfter is how old a `pending` row must be before the periodic
+// sweep will treat it as orphaned. It only has to outlast the gap between
+// Create and Enqueue in EnqueueCatchupSync, which is one Redis round trip; the
+// margin is for a paused process.
+const pendingOrphanAfter = 10 * time.Minute
 
 // RecoveryService handles recovery of stuck or lost sync jobs
 type RecoveryService struct {
@@ -196,6 +204,8 @@ func (rs *RecoveryService) Stop() {
 }
 
 func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
+	rs.recoverOrphanedPending(ctx)
+
 	processingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusProcessing)
 	if err != nil {
 		logging.FromContext(ctx).Error("recovery: periodic check failed", zap.Error(err))
@@ -267,4 +277,102 @@ func (rs *RecoveryService) reEnqueueJob(ctx context.Context, job *entity.SyncJob
 	}
 
 	return Enqueue(ctx, rs.client, payload)
+}
+
+// queuedJobIDs returns the ids of every payload currently sitting in either
+// Redis queue. Both are plain lists and their depth is bounded by the number
+// of apps, so reading them whole is cheap.
+func (rs *RecoveryService) queuedJobIDs(ctx context.Context) (map[uuid.UUID]bool, error) {
+	queued := make(map[uuid.UUID]bool)
+	for _, key := range []string{RegularQueueKey, FullSyncQueueKey} {
+		items, err := rs.client.LRange(ctx, key, 0, -1).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			var payload SyncJobPayload
+			if err := json.Unmarshal([]byte(item), &payload); err != nil {
+				// An unparseable item is not evidence that a job is absent, so
+				// treat the whole snapshot as untrustworthy rather than
+				// re-enqueueing a job that may well be in there.
+				return nil, fmt.Errorf("unparseable queue item in %s: %w", key, err)
+			}
+			queued[payload.JobID] = true
+		}
+	}
+	return queued, nil
+}
+
+// recoverOrphanedPending re-enqueues `pending` rows that no longer have a Redis
+// item behind them.
+//
+// Such a row blocks its app completely and indefinitely:
+// FindActiveByAppIDAndType matches on status IN ('pending','processing') with
+// no age bound, so EnqueueCatchupSync refuses every subsequent request for that
+// app and job type — and since ADR-059 the nightly catch-up is one full_sync
+// per app, so the app silently stops syncing altogether. Nothing cleared these
+// except RecoverOnStartup, i.e. a process restart (F139).
+//
+// Membership is checked against Redis rather than age alone, because the
+// full_sync queue is drained by a single worker and a legitimate backlog can
+// leave a row pending for a long time. Re-enqueueing one of those would run the
+// same job twice.
+func (rs *RecoveryService) recoverOrphanedPending(ctx context.Context) {
+	pendingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusPending)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: failed to list pending jobs", zap.Error(err))
+		return
+	}
+
+	// Candidates first: no point reading the queues when nothing is old enough.
+	candidates := make([]*entity.SyncJob, 0, len(pendingJobs))
+	for _, job := range pendingJobs {
+		if time.Since(job.CreatedAt) >= pendingOrphanAfter {
+			candidates = append(candidates, job)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	queued, err := rs.queuedJobIDs(ctx)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: could not read queue contents; leaving pending jobs alone", zap.Error(err))
+		return
+	}
+
+	recovered := 0
+	for _, job := range candidates {
+		if queued[job.ID] {
+			continue // still waiting its turn, not orphaned
+		}
+		payload := &SyncJobPayload{
+			JobID:            job.ID,
+			AppID:            job.AppID,
+			UserID:           job.UserID,
+			PartnerAccountID: job.PartnerAccountID,
+			JobType:          job.JobType,
+			ParentJobID:      job.ParentJobID,
+			Priority:         job.Priority,
+			EntityType:       job.EntityType,
+			// Without this a recovered catch-up silently becomes a
+			// full-history re-fetch (F138).
+			LookbackDays: job.LookbackDays,
+			EnqueuedAt:   time.Now().UTC(),
+		}
+		if err := Enqueue(ctx, rs.client, payload); err != nil {
+			logging.FromContext(ctx).Error("recovery: failed to re-enqueue orphaned pending job",
+				zap.String("job_id", job.ID.String()), zap.Error(err))
+			continue
+		}
+		recovered++
+		logging.FromContext(ctx).Warn("recovery: re-enqueued orphaned pending job — it had no queue item and was blocking its app",
+			zap.String("job_id", job.ID.String()),
+			zap.String("app_id", job.AppID.String()),
+			zap.String("job_type", job.JobType),
+			zap.Duration("age", time.Since(job.CreatedAt)))
+	}
+	if recovered > 0 {
+		logging.FromContext(ctx).Info("recovery: periodic pending reclamation", zap.Int("recovered", recovered))
+	}
 }

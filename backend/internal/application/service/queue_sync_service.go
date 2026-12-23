@@ -154,6 +154,21 @@ func (s *QueueSyncService) EnqueueSync(ctx context.Context, appID, userID, partn
 	return job, nil
 }
 
+// DuplicateActiveJobError reports that an app already has a pending or
+// processing job of the requested type, so a new one was not created.
+//
+// It is a skip, not a fault — but a skip the caller has to be able to see and
+// attribute, which a nil job cannot express. [Existing] is the job in the way.
+type DuplicateActiveJobError struct {
+	Existing *entity.SyncJob
+}
+
+func (e *DuplicateActiveJobError) Error() string {
+	return fmt.Sprintf("app %s already has a %s job in %s (job %s, created %s)",
+		e.Existing.AppID, e.Existing.JobType, e.Existing.Status,
+		e.Existing.ID, e.Existing.CreatedAt.UTC().Format(time.RFC3339))
+}
+
 // EnqueueCatchupSync enqueues a sync job with a lookback window.
 // Silently skips if a duplicate job is already running.
 func (s *QueueSyncService) EnqueueCatchupSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID, jobType string, lookbackDays int) (*entity.SyncJob, error) {
@@ -161,13 +176,20 @@ func (s *QueueSyncService) EnqueueCatchupSync(ctx context.Context, appID, userID
 		return nil, err
 	}
 
-	// Check for duplicate active job — silently skip
+	// A job of this type is already pending or processing for this app.
+	//
+	// This used to return (nil, nil) and the nightly scheduler counted it as
+	// nothing, logged nothing, and moved on — so an app losing its ENTIRE
+	// nightly (transactions, events, status reconciliation, snapshot: the
+	// catch-up is one orchestrated full_sync per app since ADR-059) was
+	// indistinguishable from an app that had nothing to do. It is reported as a
+	// typed error now so the caller can name the job that is in the way (F139).
 	existing, err := s.syncJobRepo.FindActiveByAppIDAndType(ctx, appID, jobType)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check for existing job: %w", err)
 	}
 	if existing != nil {
-		return nil, nil // already running — silently skip
+		return nil, &DuplicateActiveJobError{Existing: existing}
 	}
 
 	// Create job

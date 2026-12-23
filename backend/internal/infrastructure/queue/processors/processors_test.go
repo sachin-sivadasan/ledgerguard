@@ -95,6 +95,18 @@ func (m *mockSyncJobRepo) UpdateStatus(_ context.Context, id uuid.UUID, status e
 	}
 	return nil
 }
+
+// progressFor returns the job's persisted (total, completed) — what every
+// progress surface reports as work done (F98).
+func (m *mockSyncJobRepo) progressFor(id uuid.UUID) (total, completed int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j, ok := m.jobs[id]; ok {
+		return j.TotalItems, j.CompletedItems
+	}
+	return 0, 0
+}
+
 func (m *mockSyncJobRepo) UpdateProgress(_ context.Context, id uuid.UUID, total, completed int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -163,7 +175,8 @@ func (m *mockSyncJobRepo) completeChildren() {
 
 type mockAppRepo struct {
 	apps           map[uuid.UUID]*entity.App
-	fullRowUpdated bool // set when the full-row Update is called (a sync must NOT use it)
+	fullRowUpdated bool  // set when the full-row Update is called (a sync must NOT use it)
+	installWrites  []int // every UpdateInstallCount value, in order (F100c)
 }
 
 func (m *mockAppRepo) Create(_ context.Context, _ *entity.App) error { return nil }
@@ -1081,6 +1094,7 @@ func (m *mockTransactionRepo) GetTransactionSummary(_ context.Context, _ uuid.UU
 }
 
 func (m *mockAppRepo) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
+	m.installWrites = append(m.installWrites, count)
 	if a := m.apps[appID]; a != nil {
 		a.InstallCount = count // targeted install-count write (mirrors the Postgres impl)
 	}

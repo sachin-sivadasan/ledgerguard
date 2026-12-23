@@ -303,9 +303,18 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 		}
 		// Bug 13 fix: Check if job was cancelled — don't overwrite with "failed"
 		if cancelled, _ := wp.lockManager.IsCancelled(cleanupCtx, jobID); cancelled {
-			logging.FromContext(ctx).Warn("job was cancelled, skipping MarkFailed",
+			// Skipping MarkFailed is right — a cancelled job did not fail. But
+			// writing NOTHING left the row `processing`, and cleanup then
+			// removed the heartbeat, producing exactly the state both recovery
+			// sweeps reclaim: the cancelled work re-ran within 2h or at the
+			// next boot (F95).
+			logging.FromContext(ctx).Warn("job was cancelled; marking it cancelled rather than failed",
 				zap.String("worker_id", workerID),
 				zap.String("job_id", jobID.String()))
+			if uerr := wp.syncJobRepo.UpdateStatus(cleanupCtx, jobID, entity.SyncJobStatusCancelled); uerr != nil {
+				logging.FromContext(ctx).Error("failed to mark a cancelled job terminal; recovery will re-run it",
+					zap.String("job_id", jobID.String()), zap.Error(uerr))
+			}
 		} else {
 			logging.FromContext(ctx).Error("job failed",
 				zap.String("worker_id", workerID),
@@ -385,5 +394,16 @@ func (wp *WorkerPool) cleanup(ctx context.Context, jobID uuid.UUID, payload *Syn
 	_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
 	_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 	_ = wp.lockManager.CleanupCancellation(ctx, jobID)
-	wp.progress.Cleanup(ctx, jobID)
+
+	// The progress key is deliberately NOT deleted here.
+	//
+	// Deleting it destroyed the job's final message at the moment the job
+	// became worth asking about — "nothing to do", or the "N shops failed"
+	// count behind a partial_failure. The key already carries a 2h TTL
+	// (ForceUpdate sets it), so it expires on its own; the only cost is that
+	// Redis holds a three-field hash per job for two hours after it ends.
+	//
+	// Progress.Message has no DB column, so this TTL is the whole lifetime of
+	// that message. Persisting it properly needs a migration (F97).
+	wp.progress.Forget(ctx, jobID)
 }

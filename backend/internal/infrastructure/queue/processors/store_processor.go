@@ -118,6 +118,9 @@ func (p *StoreProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 	// Use concurrent workers for large domain lists (whale persona: 50K shops)
 	var fetched atomic.Int32
 	var completed atomic.Int32
+	// failed: this processor had no failure counter, unlike status_sync and
+	// event_sync (F100b).
+	var failed atomic.Int32
 	sem := make(chan struct{}, storeBrandWorkers)
 	var wg sync.WaitGroup
 
@@ -145,10 +148,15 @@ func (p *StoreProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 
 			shop, err := p.brandFetcher.FetchBrand(ctx, d)
 			if err != nil {
+				// This processor had NO failure counter at all; a failed fetch
+				// or upsert was a bare return, so the fan-out could lose every
+				// shop and report nothing (F100b).
+				failed.Add(1)
 				completed.Add(1)
 				return
 			}
 			if err := p.shopRepo.Upsert(ctx, shop); err != nil {
+				failed.Add(1)
 				completed.Add(1)
 				return
 			}
@@ -168,10 +176,22 @@ func (p *StoreProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 	wg.Wait()
 
 	totalFetched := int(fetched.Load())
+	totalFailed := int(failed.Load())
+
+	// completed_items must mean WORK DONE. This persisted len(newDomains)
+	// unconditionally while the real count went only to the message and the
+	// log, so a run in which every brand fetch failed stored `500/500` and
+	// `completed` (F98).
+	doneMsg := fmt.Sprintf("Fetched %d of %d shop brands", totalFetched, len(newDomains))
+	if totalFailed > 0 {
+		doneMsg = fmt.Sprintf("Fetched %d of %d shop brands, %d failed (see logs)", totalFetched, len(newDomains), totalFailed)
+		lg.Warn("some shop brands failed to fetch",
+			zap.Int("failed", totalFailed), zap.Int("total", len(newDomains)))
+	}
 	p.progress.ForceUpdate(ctx, payload.JobID, queue.Progress{
 		Total:     len(newDomains),
-		Completed: len(newDomains),
-		Message:   fmt.Sprintf("Fetched %d shop brands", totalFetched),
+		Completed: totalFetched,
+		Message:   doneMsg,
 	})
 
 	lg.Info("fetched brands",

@@ -1209,7 +1209,7 @@ flutter test --watch
 | Q-032 | full_sync dispatches Wave 2 | snapshot_sync, status_sync, store_sync enqueued | ✓ |
 | Q-033 | All children complete | Parent marked completed | ✓ |
 | Q-034 | Some children fail | Parent marked partial_failure | ✓ **as of 2026-12-23** — `queue/partial_failure_worker_test.go`, `queue/processors/partial_failure_test.go`. Was a bare ✓ with **no test at all** when audited (F99), and the mechanism that finding described is gone: the processor returned the status and the worker's `MarkCompleted` predicate matched zero rows, which is what accidentally preserved it. It now returns `queue.ErrPartialFailure` and the worker records the status (F141) |
-| Q-035 | Cancellation propagates to children | All non-terminal children cancelled | ✓ |
+| Q-035 | Cancellation propagates to children | All non-terminal children written `cancelled`; terminal ones left alone | ✓ **as of 2026-12-23** — `service.TestCancelJob_WritesCancelledToChildren`. Was a bare ✓ whose only covering test built a single `transaction_sync` job in a fake repo, so the `full_sync` cascade could not be entered even in principle; and the behaviour itself was wrong — children got a Redis flag and no status, leaving `processing` rows the recovery sweeps re-ran (F95) |
 
 #### 11.5 Auto-Sync on App Selection
 | ID | Scenario | Expected Result | Status |

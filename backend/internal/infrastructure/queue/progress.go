@@ -122,6 +122,20 @@ func (pt *ProgressTracker) GetProgress(ctx context.Context, jobID uuid.UUID) (*P
 }
 
 // Cleanup removes progress data from Redis and internal maps
+// Forget releases the tracker's in-memory throttle bookkeeping for a job and
+// LEAVES the Redis key in place to expire on its own TTL.
+//
+// Cleanup (below) deletes the key too; it destroyed a terminal job's final
+// message, which has no DB column and therefore no other home (F97). Workers
+// call Forget at termination. Cleanup remains for callers that genuinely want
+// the key gone.
+func (pt *ProgressTracker) Forget(_ context.Context, jobID uuid.UUID) {
+	pt.mu.Lock()
+	delete(pt.lastRedisWrite, jobID)
+	delete(pt.lastDBWrite, jobID)
+	pt.mu.Unlock()
+}
+
 func (pt *ProgressTracker) Cleanup(ctx context.Context, jobID uuid.UUID) {
 	_ = pt.client.Del(ctx, progressRedisKey(jobID)).Err()
 

@@ -117,7 +117,22 @@ func (p *EventProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 	// Derive install metrics from the relationship events and persist the active
 	// install count (APPS-1: the Apps card's "installs" = currently-installed shops).
 	activeInstalls, totalInstalls := external.CountInstalls(events)
-	if pCtx.App.InstallCount != activeInstalls {
+
+	// Zero events is not evidence of zero installs.
+	//
+	// CountInstalls([]) returns (0,0) by construction — CountLifecycle over an
+	// empty slice yields a zero-valued struct — and this wrote that whenever it
+	// differed from the stored value. So one empty fetch (a rate limit, an API
+	// hiccup, an out-of-support version answering nothing) turned "500
+	// installs" into "0 installs", on a sync that then reported `completed`.
+	//
+	// The targeted single-column write below exists precisely so a minutes-long
+	// job cannot clobber a user-set column. install_count is the column it
+	// failed to protect (F100c).
+	if len(events) == 0 {
+		lg.Warn("no app events returned; leaving the install count alone",
+			zap.Int("stored_install_count", pCtx.App.InstallCount))
+	} else if pCtx.App.InstallCount != activeInstalls {
 		// Targeted install-count write — NOT a full-row Update. pCtx.App was loaded at
 		// the start of this (minutes-long) job, so writing the whole row back would
 		// clobber an app_store_slug / revenue_share_tier a user set mid-sync.

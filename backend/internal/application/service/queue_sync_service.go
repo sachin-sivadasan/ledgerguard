@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go.uber.org/zap"
 	"time"
 
 	"github.com/google/uuid"
@@ -251,14 +252,21 @@ func (s *QueueSyncService) GetJobProgress(ctx context.Context, jobID uuid.UUID) 
 		Completed: job.CompletedItems,
 	}
 
-	// Overlay Redis progress if job is still processing
-	if job.Status == entity.SyncJobStatusProcessing {
-		redisProgress, err := s.progress.GetProgress(ctx, jobID)
-		if err == nil && redisProgress != nil {
-			progress.Total = redisProgress.Total
-			progress.Completed = redisProgress.Completed
-			progress.Message = redisProgress.Message
-		}
+	// Overlay Redis progress whatever the status.
+	//
+	// This was gated on `processing`, and cleanup deleted the Redis key at
+	// termination — two independent reasons a finished job's final message was
+	// unreadable, so neither alone could be fixed. The message is where
+	// "nothing to do" and the "N shops failed" count behind a partial_failure
+	// live, and Progress.Message has no DB column: UpdateProgress persists
+	// only Total/Completed (F97).
+	//
+	// When the key has expired (2h TTL) GetProgress returns nil and the DB's
+	// counts stand, which is why this overlays rather than replaces.
+	if redisProgress, err := s.progress.GetProgress(ctx, jobID); err == nil && redisProgress != nil {
+		progress.Total = redisProgress.Total
+		progress.Completed = redisProgress.Completed
+		progress.Message = redisProgress.Message
 	}
 
 	// Include children for full_sync jobs
@@ -316,13 +324,27 @@ func (s *QueueSyncService) CancelJob(ctx context.Context, jobID uuid.UUID) error
 		return fmt.Errorf("failed to request cancellation: %w", err)
 	}
 
-	// Also cancel children for full_sync
+	// Also cancel children for full_sync — flag AND status.
+	//
+	// Children used to get the Redis flag only. Their processor then returns
+	// "job cancelled", the worker deliberately skips MarkFailed, and cleanup
+	// removes the heartbeat and the flag — leaving a `processing` row with no
+	// heartbeat, which is exactly the signature both recovery sweeps reclaim.
+	// So cancelling a full sync stopped the parent and left the children to
+	// re-run within 2h or at the next boot (F95).
 	if job.JobType == entity.SyncJobTypeFullSync {
 		children, err := s.syncJobRepo.FindByParentJobID(ctx, jobID)
 		if err == nil {
 			for _, child := range children {
-				if !child.IsTerminal() {
-					_ = s.lockManager.RequestCancellation(ctx, child.ID)
+				if child.IsTerminal() {
+					// Already finished one way or another; do not overwrite a
+					// real outcome with `cancelled`.
+					continue
+				}
+				_ = s.lockManager.RequestCancellation(ctx, child.ID)
+				if uerr := s.syncJobRepo.UpdateStatus(ctx, child.ID, entity.SyncJobStatusCancelled); uerr != nil {
+					logging.FromContext(ctx).Error("failed to mark a cancelled child terminal; it will be re-run by recovery",
+						zap.String("child_job_id", child.ID.String()), zap.Error(uerr))
 				}
 			}
 		}

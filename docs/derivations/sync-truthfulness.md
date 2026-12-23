@@ -1,6 +1,23 @@
 # Sync truthfulness
 
 Verified against ledgerguard@54b5c85, 2026-12-21. Corrections applied 2026-12-21.
+Re-verified against ledgerguard@de15eef, 2026-12-24.
+
+> **F94/F82 fixed 2026-12-22.** The `appId` variable is gone, and so is the premise that it
+> was ever a filter. Filtering now happens client-side on the `app { id }` each node carries,
+> and — the part worth keeping — it **fails closed**: without the app GID the client refuses
+> rather than returning the organization's whole stream
+> (`shopify_partner_client.go:590-604`). This chain's judgement that F94 made F82's "latent
+> S1 actual" is what the fix responded to.
+>
+> The dead guard this step named — `entity.FilterTransactionsByApp`, zero callers, with a doc
+> comment stating the exact premise — is cited in the fix's own comment at `:672` as the
+> thing that documented the hazard and caught nothing. The function still has no callers; the
+> filtering was written inline. **That is the same shape this chain warns about**, so it is
+> recorded here rather than treated as closed.
+>
+> **F4 also closed.** Still open and still as written: everything in ⑬-⑮ about a failure
+> being invisible at the surface.
 
 **Review changed what this document concludes.** An independent verifier reproduced the
 centrepiece exactly, re-derived all of its counts (seven processors, twelve terminal write
@@ -267,6 +284,13 @@ keyed correctly is [`identity-and-keys.md`](identity-and-keys.md).
                   ⚠ 429 and 5xx are retried and then returned as ErrMaxRetriesExceed
                     (:267-307); a 4xx other than 429 is returned on the first attempt
                     (:300-301). No status is converted to an empty result anywhere.
+                  ⚠ FIXED 2026-12-22 — the variable is removed and filtering is
+                    client-side on each node's app { id }, failing closed when the app GID
+                    is unavailable (shopify_partner_client.go:590-604). The analysis below
+                    is kept because it is why the fix has that shape, and because its last
+                    ⚠ — a documented hazard guarded by dead code — is STILL true: the fix
+                    was written inline and entity.FilterTransactionsByApp still has zero
+                    callers.
                   ⚠ FINDING (F94): the per-app filter is sent and cannot be honoured.
                     fetchTransactionPage sets variables["appId"] under the comment "Pass
                     app GID so the API returns only this app's transactions" (:587-590),

@@ -1918,8 +1918,14 @@ DR §0 classified everything as safe / lost / rebuildable. The snapshot needs a 
 `RefreshTodaySnapshot` writes today's row from the **status-reconciled** subscriptions,
 because the replay knows only charge recency. The next sync's backfill overwrites that row
 with the timing-only derivation — and the backfill's loop runs to the latest transaction
-date, so a day is rewritten exactly when a transaction lands on or after it. For an app
-still transacting, the reconciled value survives about a day.
+date, **not to today** (`ledger_service.go:394`, `:403`), so a day is reverted only once a
+transaction dated on or after it exists. Charges are monthly, so the most recent days keep
+their corrected values until the next charge lands and are then reverted in a block.
+
+*Corrected 2026-12-24, before this ADR was built on:* an earlier wording said the reconciled
+value "survives about a day". The series is in fact a **mix** of the two derivations, and a
+row does not record which rule produced it — a worse property than a uniform one, because it
+cannot be reasoned about from the data.
 
 **Consequence, now written down:** trends older than ~a day are charge-recency-only. A store
 Shopify reported FROZEN or CANCELLED enters the historical series only once it is also late

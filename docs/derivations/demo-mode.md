@@ -1,6 +1,42 @@
 # Demo mode
 
 Verified against ledgerguard@cd1b7a4, 2026-12-16.
+Re-verified against ledgerguard@de15eef, 2026-12-24.
+
+> **F17 and F18 are both fixed, 2026-12-22 (Stages A–B3).** The header below says they
+> "still stand exactly as written here, and those are what reach a paying user". They no
+> longer do. Demo mode is a **seeded app** now rather than invented numbers: the client's
+> demo machinery was deleted outright, and three live fabrications fell out with it — the
+> chat and API-key fabrications (F17/F18) and the subscription detail screen's invented
+> payment history and risk timeline for **real** stores (F144).
+>
+> **F143 is NOT one of them, and this note said it was until review checked.** The hardcoded
+> `isCurrentTier: true` is gone, so the tier *list* no longer claims a tier. But
+> `EarningsProvider.currentTier` is
+> `tiers.firstWhere((t) => t.isCurrentTier, orElse: () => tiers.first)`
+> (`providers/earnings_provider.dart:151-153`), and `tiers` falls back to the static
+> schedule whenever the API returns empty — which `fetchTiers` does on **any**
+> `DioException`, swallowing it to `[]` (`services/earnings_service.dart:49-52`). So a failed
+> `/api/v1/tiers` still renders "Small Developer / 0%" in a card titled *Current Tier* with a
+> green success badge. **The badge was fixed; the assertion moved one line up.** Reopened.
+>
+> That is this chain's argument eating the fix: an `orElse` is a fabrication wearing the
+> syntax of a default, and the screen cannot tell the reader which branch it took. Other
+> instances of the same shape, found in the same sweep and worth their own pass: the fee
+> calculator's hardcoded 2.9% above the server's authoritative breakdown
+> (`earnings_provider.dart:128-141`); the MRR-movement waterfall synthesised client-side from
+> a net delta (`services/metrics_service.dart:178-229`); `feeGuardOk ?? true` rendering a
+> green audit verdict for a payload that never ran Fee Guard (`models/analytics_model.dart:295`);
+> and `_parseDate(...) ?? DateTime.now()` across ~10 models, so a missing date renders as today.
+>
+> **What the chain still explains, and why it is worth keeping:** the reason a seeded demo
+> app is the right shape is exactly this chain's argument — that a fabrication indistinguishable
+> from data is worse than an empty screen, because nothing on the screen tells the reader
+> which one they are looking at. The fix is the chain's conclusion carried out.
+>
+> One consequence is recorded in `ledger-rebuild.md` and belongs here too: a demo app must be
+> excluded from the nightly catch-up, or its seeded charges stay fixed while the rebuild ages
+> them against today, and the demo decays into a dead app.
 
 > **Partly superseded 2026-12-21 (Stage A, ADR-055).** Demo mode is now a *seeded app*: an
 > ordinary `apps` row flagged `is_demo`, holding real rows derived by the production ledger

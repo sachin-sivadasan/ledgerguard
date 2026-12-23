@@ -136,9 +136,13 @@ ON CONFLICT (app_id, date) DO UPDATE SET ...
 > `RefreshTodaySnapshot` rewrites TODAY's row from the status-reconciled subscriptions
 > (Wave 3, after `status_sync`), because the replay knows only charge recency. The next
 > sync's backfill overwrites that row with the timing-only derivation. So a day's
-> reconciled risk survives only until a sync whose transaction history reaches that day
-> — for an app still transacting, about a day. Trends older than that are
-> charge-recency-only by construction. See `docs/designs/05-risk-and-churn.md`.
+> reconciled risk survives until a sync whose transaction history **reaches** that day. The
+> backfill loops to the latest transaction date, not to today
+> (`ledger_service.go:394`, `:403`), so with monthly charges the most recent days keep their
+> corrected values until the next charge lands and then revert in a block. **The series is a
+> mix of the two derivations and a row does not record which rule produced it** — corrected
+> 2026-12-24; an earlier wording said "about a day", which was both too absolute and a
+> friendlier story than the truth. See `docs/designs/05-risk-and-churn.md`.
 
 ### 10. Marketing Site (Next.js)
 ```

@@ -1,6 +1,44 @@
 # Risk and the cancel trap
 
 Verified against ledgerguard@67c0a95, 2026-12-16.
+Re-verified against ledgerguard@de15eef, 2026-12-24 — see the supersession note below.
+
+> **Substantially superseded, 2026-12-24.** ADR-058 and findings F131, F135, F136 and F137
+> landed after this chain was written, and between them they close the thing it exists to
+> explain. **The centrepiece's headline — seven rules, two claims of authority, a CLAUDE.md
+> section describing dead code — is no longer the situation.** What changed:
+> - **There is one classifier now.** `service.RiskEngine.ClassifyRisk` is a one-line
+>   delegation to `entity.Subscription.RiskFromStatusAndTiming`
+>   (`domain/service/risk_engine.go:41-43`), and its doc comment says so. The "two claims of
+>   authority, both wrong" section below is **resolved**: `risk_engine.go:10-17` now states
+>   plainly that it is *not* authoritative. The duplicated mapping is gone (F118, F127, F130).
+> - **CLAUDE.md §13 now describes the live function**, FROZEN included, and was corrected
+>   again on 2026-12-21 (ADR-058) and 2026-12-23 (F131/F135/F136). The section below headed
+>   *"Does CLAUDE.md §13 match the implementation? No"* answers a question that now has the
+>   opposite answer.
+> - **The three recorded-but-wrong reasons were all corrected by F137.**
+>   `docs/developer/07-risk-engine.md` and `docs/designs/05-risk-and-churn.md` were rewritten;
+>   05's FACT paragraph now defers to CLAUDE.md §13 as normative instead of restating it, and
+>   carries its own dated correction. The section below enumerating them is a historical
+>   record, not a live report.
+> - **The PAUSED section's mechanism is gone.** `ParseSubscriptionStatus` no longer coerces an
+>   unknown status to ACTIVE — it returns `UNKNOWN`, which answers no to every predicate
+>   (`valueobject/subscription_status.go:112-117`, F131). The entity/engine divergence that
+>   section proves **cannot arise any more**, because there is only one function.
+> - **F136**: the public Revenue API read model is now republished by `status_sync` after a
+>   status correction, so ⑲'s "served pre-correction" consequence is narrower than written.
+>
+> **What the supersession did NOT close — and what this refresh found instead.** The
+> enumeration's *method* was sound and its *count* was right for its date; re-running it on
+> 2026-12-24 finds **four webhook writers, not three**, and CLAUDE.md §13's own F135
+> correction misses the fourth. `ProcessBillingFailure` escalates by pure state transition —
+> the same shape F135 removed from the sibling handler — on a live, unauthenticated route.
+> Logged as **F146 (S2)**; see the centrepiece table, which now carries it. Its headline is a
+> correctness bug, not a security one: a dunning sequence churns a paying store in three
+> deliveries, 60 days before the canonical rule would.
+>
+> The cancel trap itself — both halves — is untouched by all of this and still the reason the
+> arrangement has the shape it has.
 
 > **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
 > 000049, which re-keyed subscription identity onto `(app_id, myshopify_domain)`. It leans on
@@ -433,21 +471,86 @@ CONSUMER: fifteen HTTP handlers read the persisted risk_state and none recompute
 
 ## Which rule actually writes `risk_state`
 
-Seven distinct rules can assign the column: **two run, four sit on webhook paths nothing
-delivers to, and one is dead.** The enumeration is from grepping every assignment to
-`.RiskState` outside tests and generated code — `grep -rn "RiskState = " backend/internal`,
-minus the two persistence scans and the generated enum declarations, which assign the type
-rather than decide a value.
+**Re-run 2026-12-24.** The method below is unchanged; the answer is not. At the time of
+writing there were seven rules with two live and the engine dead. There are now **six, with
+four live, and the engine is a delegation rather than a rival.** One of the four live rules
+is new to this table and is a defect — see F146.
+
+The enumeration is from grepping every assignment to `.RiskState` outside tests and generated
+code — `grep -rn "RiskState = \|\.RiskState =" backend/internal` — minus the persistence
+scans and the generated enum declarations, which assign the type rather than decide a value.
 
 | Rule | Decides on | Where | Runs? |
 |---|---|---|---|
-| Charge-recency ladder | days past `ExpectedNextChargeDate` | `entity/subscription.go:103-116` | **Yes** — every subscription, every sync |
-| Terminal-event override | the event, unless billing outlived it | `entity/subscription.go:142-155` | **Yes** — every subscription status_sync reaches |
-| Status-aware ladder | status first, then days past due | `service/risk_engine.go:24-58` | **No** — no production caller |
-| Webhook status map | the webhook's status string | `webhook_service.go:222-228` | Reachable, no producer |
-| Webhook reinstall | the install event alone | `webhook_service.go:165` | Reachable, no producer |
-| Webhook uninstall | the uninstall event alone | `webhook_service.go:293` | Reachable, no producer |
-| Webhook failure ladder | the current state (a transition) | `webhook_service.go:356-365` | Reachable, no producer |
+| Charge-recency ladder | days past `ExpectedNextChargeDate` | `entity/subscription.go:168-188` (`riskFromTiming`) | **Yes** — every subscription, every sync |
+| Status + timing | status first, then the ladder; FROZEN takes the worse of the two | `entity/subscription.go:114-144` (`RiskFromStatusAndTiming`) | **Yes** — every subscription `status_sync` reaches |
+| `RiskEngine.ClassifyRisk` | nothing of its own | `service/risk_engine.go:41-43` | **Delegates** to the row above (ADR-058) |
+| Webhook subscription-update | status + timing, via the classifier | `webhook_service.go:318` | **Yes** — route live (F135 fixed) |
+| Webhook reinstall / uninstall | the event alone | `webhook_service.go:179`, `:405` (were `:165`, `:293`) | **Yes** — agree with the classifier by construction |
+| **Webhook billing-failure ladder** | **the current state (a transition)** | **`webhook_service.go:474-481`** | **Yes — and it is wrong (F146, S2)** |
+
+*Corrected 2026-12-16 (review round 1): this table listed five rules and claimed the
+enumeration was complete. It omitted `webhook_service.go:165` and `:293` — both returned by
+the grep method published above, both inside blocks this document already cited for their
+audit-trail writes. An enumeration that reads as exhaustive and omits the sharpest member is
+the failure mode the form warns about, and it happened here.*
+
+*Corrected 2026-12-24: and it happened a second time, to the corrected version. Re-running
+the same grep found `webhook_service.go:474-481`, which no edition of this table has ever
+carried. It is **not** one of the two the 2026-12-16 round added — those were the reinstall
+and uninstall writes — and it is not the "webhook failure ladder" row either, whose cite
+(`:356-365`) pointed at a block that has since moved to `:474-481`. **CLAUDE.md §13 repeats the omission**:
+its F135 note enumerates three webhook writes and accounts for all three. The lesson the
+first correction drew — that an exhaustive-reading list must be re-derived, not edited — was
+right, and was then not applied on the next two edits of this very table.*
+
+**Why the new row is a defect and not merely a seventh opinion (F146, S2).**
+`ProcessBillingFailure` escalates one rung per delivery, consulting neither status nor timing.
+
+**It is wrong before any security framing, and this is the part that matters.** Shopify
+dunning emits several legitimate failure events over days for one declined card. Three of
+them drive a store to CHURNED — days into a retry cycle the canonical rule deliberately does
+*not* churn until 90 days past due, because `riskFromTiming`'s 30-day grace exists precisely
+to absorb Shopify's retry window (`entity/subscription.go:179-181`). A classifier is
+idempotent: the same inputs give the same answer however often it runs. A transition is not.
+
+**The column self-heals; the consequences do not.** The next rebuild overwrites `risk_state`
+unconditionally — `risk_state = EXCLUDED.risk_state` is in the upsert's SET list
+(`persistence/subscription_repository.go:56`), the same fact ⑭'s 2026-12-21 correction
+already established. So the corruption is sync-interval-lived. But the escalation also writes
+a `subscription_events` row carrying the payload's `error_code`/`error_message` **verbatim**
+(`webhook_service.go:484-498`) and fires a risk-escalation **notification to the partner**
+(`:502-507`). Neither is ever retracted by any sync. **The durable damage is a false churn
+alert and a poisoned audit trail, not the column.**
+
+**Secondary: an unauthenticated surface with no legitimate producer.** The route is live
+(`router.go:143`; the handler is built whenever the DB is up, `main.go:717`) and validates
+nothing. `ValidateHMAC` (`webhook_service.go:123`) and `RegisterWebhookSecret` (`:118`) both
+have zero callers tree-wide — the fact ⑭ records — so the route comment "no auth - validated
+via HMAC" (`router.go:136`) describes something that does not happen. And **nothing in the
+tree registers these webhooks with Shopify**: there is no `webhookSubscriptionCreate`
+anywhere. The gate is a subscription GID plus a matching shop domain
+(`subscriptionForEvent:233-265`), which is a capability token in the normal case — except
+where the rebuild fell back to a **domain-derived** GID,
+`"lg_sub_" + uuid.NewSHA1(NameSpaceDNS, domain)` (`ledger_service.go:248-254`), for which the
+public shop domain yields both inputs. There is no dedup: `X-Shopify-Webhook-Id` is read only
+as a log field, and the handler always returns 200, absorbing a duplicate as a second
+escalation.
+
+> *Corrected 2026-12-24, before publishing, by the review this form requires.* The first
+> draft called this S1 and rested on three claims that did not survive checking: that
+> Shopify's at-least-once retries would escalate a healthy store (the handler always returns
+> 200, so the failure-retry path never fires — and nothing registers the webhook); that the
+> damage was "not reliably self-correcting" because `ApplyEventStatus` is skipped without a
+> `ShopifyShopGID` (**backwards** — if that last writer is skipped, the rebuild's timing-only
+> verdict persists, which for a healthy store is SAFE, so skipping it *completes* the
+> correction); and that any store could be churned by name. The draft also missed what is now
+> the headline. Writing a security framing around a correctness bug made the weaker argument
+> the loud one.
+
+This is the cancel trap's own lesson in a path the fix never reached: **a risk state derived
+from one event, rather than reconciled against the money, is wrong in exactly the way this
+whole chain exists to prevent.**
 
 (`NewSubscription` also seeds `SAFE` at `entity/subscription.go:67`; `ClassifyRisk` at
 `ledger_service.go:290` overwrites it before the row is ever stored, so it decides nothing.)
@@ -465,6 +568,10 @@ and knows nothing about cancellation. The second means *"the platform says this 
 the money does not contradict it"*. Every number in the product is the first rule's answer
 where the second never ran, and the second's where it did.
 
+> *Resolved 2026-12-24 (ADR-058). Kept as the record of why the engine still exists under a
+> name three documents refer to. `risk_engine.go:10-17` now states that it is not
+> authoritative, which is the one thing no version of it used to say.*
+
 **The two claims of authority are both wrong, and one is recorded.** `risk_engine.go:11`
 and `entity/subscription.go:86` carry the identical comment *"This is the authoritative
 risk classification per CLAUDE.md"*. The entity one is authoritative in fact but is not
@@ -472,6 +579,11 @@ what CLAUDE.md describes; the service one is what CLAUDE.md describes and is unr
 `future.md:155` has this right and says so plainly, including that "the directive's
 canonical rule is already out of step with the implementation". That entry is the one
 record in the repository that matches the code.
+
+> *Answer reversed 2026-12-24. §13 now publishes `RiskFromStatusAndTiming` — the function
+> that runs — and carries its own dated corrections for ADR-058, F131, F135 and F136. The
+> paragraph below is why §13 was rewritten, not a current report. One gap survives and is
+> new: §13's F135 note enumerates three webhook writers and there are four (F146).*
 
 **Does CLAUDE.md §13 match the implementation? No — and it is a faithful rendering of
 dead code.** §13's published `ClassifyRisk` is `risk_engine.go:24-58` with the two SAFE
@@ -481,6 +593,10 @@ below is significant") is exact. That function has no caller. The directive's ow
 rebuild) and persisted; read handlers use the persisted value, never re-run the engine
 (RISK-1b)" — is true, and it is true of a *different function* from the one above it in the
 same section. The two halves of §13 describe two different classifiers.
+
+> *All three corrected 2026-12-23 by F137, which also added a guard against the surface
+> drifting again. Kept because the pattern — a document stating a fact and, ninety lines
+> later, the opposite — is the thing worth recognising, not the three instances.*
 
 **A recorded-but-wrong reason is worse than an unrecorded one, and there are three here.**
 
@@ -500,6 +616,13 @@ same section. The two halves of §13 describe two different classifiers.
    in the sentence (`risk_engine.go:24-88`, cited at `:11`) runs nowhere. Everything else
    in that design's FACT paragraph — persistence, no re-running at read, RISK-1b, the
    snapshot refresh — is correct, which is what makes the one wrong noun hard to see.
+
+> *Mechanism removed 2026-12-23 (F131). `ParseSubscriptionStatus` returns `UNKNOWN` for an
+> unrecognised status, not `ACTIVE`, and `UNKNOWN` answers no to every predicate
+> (`valueobject/subscription_status.go:112-117`). With one classifier there is no longer an
+> entity-vs-engine divergence for this to be a proof of. The reason it is kept: the hazard it
+> describes — the least-evidence case receiving the healthiest verdict — is a shape, and the
+> shape outlived the instance.*
 
 **PAUSED and the non-enumerated statuses.** `docs/designs/05-risk-and-churn.md:49` (D1)
 claims these "skip the `:44` future-charge short-circuit and get classified purely by

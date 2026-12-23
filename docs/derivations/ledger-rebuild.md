@@ -1,6 +1,42 @@
 # Ledger rebuild
 
 Verified against ledgerguard@9ae472e, 2026-12-16.
+Re-verified against ledgerguard@de15eef, 2026-12-24.
+
+> **Two steps changed their conclusions, 2026-12-24.**
+> - **⑰'s ⚠ is falsified.** It says the 03:00 catch-up enqueues `transaction_sync` +
+>   `event_sync` only, so "every night ⑮ overwrites today's row with the
+>   all-time-revenue, unreconciled, per-domain variant, and nothing puts it back until the
+>   next full sync." **ADR-059 replaced that with ONE orchestrated `full_sync` per app**
+>   (`daily_catchup_scheduler.go:170-192`), which runs the waves in order — transactions,
+>   then `status_sync`, then `snapshot_sync` — so the nightly run now ends with the
+>   reconciled value, not the unreconciled one. The nightly degradation this step warns
+>   about no longer happens.
+> - **⑱'s ⚠ was half right, and the better half is now the whole answer (ADR-062, F92).**
+>   It says *"Never delete — permanent audit trail (CLAUDE.md §9) is true of DELETE and
+>   false of the value"*. The second clause was correct and is the reason §9 was rewritten.
+>   The first clause was **not**: `ResetAppData` deletes the rows by `app_id`
+>   (`admin_repository.go:238-245`) and `app_id`'s `ON DELETE CASCADE` deletes them again,
+>   so "true of DELETE" was true of neither. §9 now calls the table a **derived cache** and
+>   the DR plan was corrected with it — it had listed the snapshot history as a permanent
+>   accepted loss, mourning a table that a re-sync rebuilds.
+>
+>   The step's own insight — *"there is no history of the history"* — survives intact and is
+>   now the documented position rather than a complaint about one. What it did not reach:
+>   the replay is **not** value-identical to what was there, because `RefreshTodaySnapshot`
+>   writes today's row from the status-reconciled subscriptions and a later replay reverts it
+>   to charge-recency-only. That is the fourth loss class in `durability-and-recovery.md`'s
+>   terms, and `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins the part
+>   that is reproducible.
+>
+>   *Corrected before publishing, 2026-12-24.* A first draft said "history carries the
+>   timing-derived risk, always." Too absolute. The backfill's loop bound is the **latest
+>   transaction date**, not today (`ledger_service.go:394`, `:403`), so a reconciled day is
+>   reverted only once a transaction dated on or after it exists. Charges are monthly, so the
+>   most recent days — exactly where reconciliation matters — typically keep their corrected
+>   values until the next charge lands, and are then reverted in a block. **The series is a
+>   mix of the two derivations, not uniformly one**, which is a worse story than "always
+>   timing", not a better one: you cannot tell by looking at a row which rule produced it.
 
 > **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
 > 000049. Steps **⑨, ⑪, ⑫, ⑬ and ⑭, and the whole centrepiece** ("How many subscriptions does
@@ -434,10 +470,24 @@ double-run harmless is ⑪–⑬ below.
            ⟹ ADD: ON CONFLICT (app_id, date) DO UPDATE on both the single and batch paths
                   persistence/daily_metrics_snapshot_repository.go:30-41, :108
                   batch chunked at 50 (:66-78)
-                  ⚠ "Never delete — permanent audit trail" (CLAUDE.md §9) is true of DELETE
-                    and false of the value: DO UPDATE overwrites in place, so a historical
-                    day's number changes whenever a sync re-derives it. There is no history
-                    of the history.
+                  ⚠ Corrected 2026-12-24 (ADR-062, F92). This read: '"Never delete —
+                    permanent audit trail" (CLAUDE.md §9) is true of DELETE and false of
+                    the value.' The second clause was right and is why §9 was rewritten.
+                    The first was wrong — ResetAppData deletes these rows by app_id
+                    (admin_repository.go:238-245) and app_id's ON DELETE CASCADE deletes
+                    them again. The table is a DERIVED CACHE: DO UPDATE overwrites in
+                    place, every sync replays the whole series, and losing it costs a
+                    re-sync. There is still no history of the history — that part stands,
+                    and is now the documented position rather than an objection to one.
+                  ⚠ And the replay is not value-identical. RefreshTodaySnapshot writes
+                    TODAY's row from the status-reconciled subscriptions; a later replay
+                    reverts it to charge-recency-only, because the replay has no status to
+                    classify on. The revert is NOT immediate: the backfill loops to the
+                    latest TRANSACTION date, not to today (ledger_service.go:394, :403), so
+                    a reconciled day survives until a transaction dated on or after it
+                    exists — then everything up to that date reverts in a block. The series
+                    is therefore a MIX of the two derivations and a row does not say which
+                    rule produced it.
 
 CONSUMER: everything that shows a number. The Dashboard reads daily_metrics_snapshot
           (metrics_aggregation_service.go, per docs/designs/04-dashboard-kpis.md:16); the

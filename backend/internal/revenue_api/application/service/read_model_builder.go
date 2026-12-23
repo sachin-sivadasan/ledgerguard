@@ -84,6 +84,35 @@ func (b *ReadModelBuilder) rebuildSubscriptionStatuses(ctx context.Context, appI
 		return err
 	}
 	logging.FromContext(ctx).Info("upserted subscription statuses", zap.Int("count", len(statuses)), zap.String("app_id", appID.String()))
+
+	// Then drop whatever this rebuild did NOT produce.
+	//
+	// Upsert-only made the read model grow forever. shopify_gid is mutable
+	// (ADR-054), so each plan change stranded a row under the retired GID, and
+	// since only (app_id, shopify_gid) is unique, two rows ended up sharing
+	// (app_id, myshopify_domain): GetByDomain let Postgres pick one with no
+	// ORDER BY, and GetByDomains/GetByAppID returned the store twice with two
+	// different risk states — all HTTP 200, no staleness signal (F79).
+	//
+	// Pruning AFTER the upsert rather than deleting first: no window in which
+	// the public API sees an empty read model.
+	keep := make([]string, 0, len(statuses))
+	for _, st := range statuses {
+		keep = append(keep, st.ShopifyGID)
+	}
+	removed, err := b.subscriptionStatusRepo.DeleteStaleByAppID(ctx, appID, keep)
+	if err != nil {
+		// Non-fatal: the fresh rows are already written and correct. Stale
+		// duplicates persisting is the pre-existing behaviour, so failing the
+		// whole rebuild here would be a regression.
+		logging.FromContext(ctx).Error("failed to prune stale subscription statuses; the Revenue API may serve a store twice",
+			zap.String("app_id", appID.String()), zap.Error(err))
+		return nil
+	}
+	if removed > 0 {
+		logging.FromContext(ctx).Info("pruned stale subscription statuses",
+			zap.Int64("removed", removed), zap.Int("kept", len(statuses)), zap.String("app_id", appID.String()))
+	}
 	return nil
 }
 

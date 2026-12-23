@@ -1,6 +1,38 @@
 # Identity and keys
 
 Verified against ledgerguard@7e4d225, 2026-12-20.
+Re-verified against ledgerguard@de15eef, 2026-12-24 — **②'s and ③'s defects are both fixed,
+and ③'s was the one this chain called the sharpest.**
+
+> **Closed since, 2026-12-24.**
+> - **F73 (②)** — `partner_accounts` resolution was single-row with no `ORDER BY` and no
+>   `LIMIT`, so an org holding two partner accounts resolved an arbitrary one. Now ordered
+>   deterministically. The step's wider point stands and is why it mattered: *every* tenant
+>   check in `auth-and-tenancy` ⑨ rests on this resolution, so an arbitrary answer here is
+>   an arbitrary answer everywhere downstream.
+> - **F84** — the same table's `partner_id` has no UNIQUE constraint, only a plain index, so
+>   the uniqueness F73's fix was ordering *around* is still not enforced by the schema. Fixed
+>   as an ordering guarantee rather than a constraint, deliberately:
+>   `TestPartnerID_HasNoUniqueConstraint` fails if a migration adds one, so the question gets
+>   reopened rather than silently settled (`future.md`).
+> - **F70 (③)** — `api_usage_status` had no `app_id` and a globally unique index on
+>   `shopify_gid` alone, so two apps sharing a usage-record GID overwrote each other in the
+>   read model the **public** Revenue API serves. Migration 000052 adds `app_id`, backfills
+>   it from `subscriptions`, deletes the unresolvable rows and swaps the index to
+>   `(app_id, shopify_gid)`.
+>
+>   **Why it survived the sibling fix is the part worth keeping.** `api_subscription_status`
+>   got exactly this treatment in migration 000045, five weeks earlier, and a guard test —
+>   `TestUpsertsAreScopedByAppID` — was written to stop it recurring. The guard was
+>   package-local, and its own doc comment said so **"by design", naming the file with the
+>   same bug and citing F70**. The guard knew, and was scoped not to look. It now walks the
+>   whole backend tree.
+> - **F4, F24, F75** — closed; see the steps that cite them.
+>
+> **Still open:** ③'s second ⚠ — `api_usage_status.subscription_id` is a plain UUID with no
+> FK, and the conflict's SET list does not update it, so a row written once keeps its first
+> parent forever. Migration 000052 scoped the *upsert*; it did not give that column a
+> constraint.
 
 **Review changed what this document concludes.** An independent verifier opened every cite
 and found none wrong, and confirmed all seven new defects — but three of its corrections
@@ -44,8 +76,11 @@ who may read it.
                   backend/migrations/000037_backfill_organizations.up.sql:42-50, :75
                   ⚠ Resolution is single-row with no ORDER BY and no LIMIT
                     (partner_account_repository.go:64-72), so an org holding two partner
-                    accounts resolves an arbitrary one — finding F73, and every tenant
-                    check in auth-and-tenancy ⑨ rests on it.
+                    accounts resolves an arbitrary one — finding F73, FIXED 2026-12-23
+                    (deterministic ordering; the column still has no UNIQUE constraint,
+                    which is F84 and is deliberate — see the header note). Every tenant
+                    check in auth-and-tenancy ⑨ rests on this resolution, which is why an
+                    arbitrary answer here was an arbitrary answer everywhere downstream.
 
 ③ WANT: a partner with four apps sees each app's money separately
         └─ need: a per-app key scoped to the account, since the Partner API numbers apps
@@ -266,7 +301,11 @@ who may read it.
                   ⚠ No app_id column, and its unique index is on shopify_gid ALONE,
                     globally (migration 000014:15), with ON CONFLICT (shopify_gid) on both
                     writers (revenue_api/.../usage_status_repository.go:33, :68) — so two
-                    apps sharing a usage-record GID overwrite each other. Finding F70, open.
+                    apps sharing a usage-record GID overwrite each other. Finding F70 —
+                    FIXED 2026-12-23 by migration 000052: app_id added and backfilled, the
+                    index swapped to (app_id, shopify_gid), both writers conflicting on the
+                    pair. The guard that should have caught it five weeks earlier was
+                    scoped not to look; see the header note.
                   ⚠ Its tenancy therefore runs entirely through subscription_id, which is
                     a plain UUID with no FK (migration 000014:6) — and the conflict's SET
                     list does not update it, so a row written once keeps its first parent

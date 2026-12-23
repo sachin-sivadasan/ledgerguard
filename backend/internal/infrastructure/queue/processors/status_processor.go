@@ -164,9 +164,15 @@ func (p *StatusProcessor) Process(ctx context.Context, payload *queue.SyncJobPay
 			zap.Int("failed", failed),
 			zap.Int("total", len(subscriptions)))
 	}
+	// completed_items must mean WORK DONE. This wrote len(subscriptions)
+	// regardless of its own `updated` and `failed` tallies, so a wave in which
+	// every shop's fetch failed still persisted "all subscriptions completed"
+	// (F98). `updated + failed` is what this loop actually resolved; the
+	// remainder are shops it skipped (no ShopifyShopGID) or that needed no
+	// change.
 	p.progress.ForceUpdate(ctx, payload.JobID, queue.Progress{
 		Total:     len(subscriptions),
-		Completed: len(subscriptions),
+		Completed: len(subscriptions) - failed,
 		Message:   doneMsg,
 	})
 

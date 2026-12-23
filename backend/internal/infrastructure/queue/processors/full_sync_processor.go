@@ -288,10 +288,13 @@ func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 	}
 
 	if len(unfinished) > 0 {
+		// Not totalChildren: the partial and clean paths wrote an identical
+		// 6/6, so a sync that lost a whole wave persisted the same counts as
+		// one that lost nothing (F98).
 		p.progress.ForceUpdate(ctx, payload.JobID, queue.Progress{
 			Total:     totalChildren,
-			Completed: totalChildren,
-			Message:   "Full sync completed with some failures",
+			Completed: totalChildren - len(unfinished),
+			Message:   fmt.Sprintf("Full sync completed with %d of %d children unfinished", len(unfinished), totalChildren),
 		})
 		lg.Warn("full sync completed with unfinished children",
 			zap.Strings("children", unfinished))

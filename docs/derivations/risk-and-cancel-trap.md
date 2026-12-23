@@ -33,7 +33,9 @@ Re-verified against ledgerguard@de15eef, 2026-12-24 — see the supersession not
 > 2026-12-24 finds **four webhook writers, not three**, and CLAUDE.md §13's own F135
 > correction misses the fourth. `ProcessBillingFailure` escalates by pure state transition —
 > the same shape F135 removed from the sibling handler — on a live, unauthenticated route.
-> Logged as **F146 (S1)**; see the centrepiece table, which now carries it.
+> Logged as **F146 (S2)**; see the centrepiece table, which now carries it. Its headline is a
+> correctness bug, not a security one: a dunning sequence churns a paying store in three
+> deliveries, 60 days before the canonical rule would.
 >
 > The cancel trap itself — both halves — is untouched by all of this and still the reason the
 > arrangement has the shape it has.
@@ -485,7 +487,7 @@ scans and the generated enum declarations, which assign the type rather than dec
 | `RiskEngine.ClassifyRisk` | nothing of its own | `service/risk_engine.go:41-43` | **Delegates** to the row above (ADR-058) |
 | Webhook subscription-update | status + timing, via the classifier | `webhook_service.go:318` | **Yes** — route live (F135 fixed) |
 | Webhook reinstall / uninstall | the event alone | `webhook_service.go:179`, `:405` (were `:165`, `:293`) | **Yes** — agree with the classifier by construction |
-| **Webhook billing-failure ladder** | **the current state (a transition)** | **`webhook_service.go:474-481`** | **Yes — and it is wrong (F146)** |
+| **Webhook billing-failure ladder** | **the current state (a transition)** | **`webhook_service.go:474-481`** | **Yes — and it is wrong (F146, S2)** |
 
 *Corrected 2026-12-16 (review round 1): this table listed five rules and claimed the
 enumeration was complete. It omitted `webhook_service.go:165` and `:293` — both returned by
@@ -502,24 +504,49 @@ its F135 note enumerates three webhook writes and accounts for all three. The le
 first correction drew — that an exhaustive-reading list must be re-derived, not edited — was
 right, and was then not applied on the next two edits of this very table.*
 
-**Why the new row is a defect and not merely a seventh opinion (F146, S1).**
+**Why the new row is a defect and not merely a seventh opinion (F146, S2).**
 `ProcessBillingFailure` escalates one rung per delivery, consulting neither status nor timing.
-Three things compound:
 
-1. **No HMAC.** `ValidateHMAC` (`webhook_service.go:122`) still has zero callers in the whole
-   tree, tests included — the same fact ⑭ records — so the route comment "no auth - validated
-   via HMAC" (`router.go:136`) describes something that does not happen.
-2. **No dedup.** `X-Shopify-Webhook-Id` is captured into `WebhookEvent` and never read again.
-   Webhook delivery is at-least-once, so **Shopify's own retries escalate a healthy store**
-   without anyone attacking anything.
-3. **The transition shape makes it cumulative.** A classifier is idempotent — the same inputs
-   give the same answer however many times it runs. A transition is not: three deliveries move
-   SAFE to CHURNED, and nothing in the state carries a record of why.
+**It is wrong before any security framing, and this is the part that matters.** Shopify
+dunning emits several legitimate failure events over days for one declined card. Three of
+them drive a store to CHURNED — days into a retry cycle the canonical rule deliberately does
+*not* churn until 90 days past due, because `riskFromTiming`'s 30-day grace exists precisely
+to absorb Shopify's retry window (`entity/subscription.go:179-181`). A classifier is
+idempotent: the same inputs give the same answer however often it runs. A transition is not.
 
-Reaching it needs only a subscription GID and the matching shop domain
-(`subscriptionForEvent:234-263`, the scope check F75/F80 added). The next rebuild recomputes
-from timing, but `ApplyEventStatus` is the last writer and is skipped for a shop with no
-`ShopifyShopGID` — so the corruption is not reliably self-healing either.
+**The column self-heals; the consequences do not.** The next rebuild overwrites `risk_state`
+unconditionally — `risk_state = EXCLUDED.risk_state` is in the upsert's SET list
+(`persistence/subscription_repository.go:56`), the same fact ⑭'s 2026-12-21 correction
+already established. So the corruption is sync-interval-lived. But the escalation also writes
+a `subscription_events` row carrying the payload's `error_code`/`error_message` **verbatim**
+(`webhook_service.go:484-498`) and fires a risk-escalation **notification to the partner**
+(`:502-507`). Neither is ever retracted by any sync. **The durable damage is a false churn
+alert and a poisoned audit trail, not the column.**
+
+**Secondary: an unauthenticated surface with no legitimate producer.** The route is live
+(`router.go:143`; the handler is built whenever the DB is up, `main.go:717`) and validates
+nothing. `ValidateHMAC` (`webhook_service.go:123`) and `RegisterWebhookSecret` (`:118`) both
+have zero callers tree-wide — the fact ⑭ records — so the route comment "no auth - validated
+via HMAC" (`router.go:136`) describes something that does not happen. And **nothing in the
+tree registers these webhooks with Shopify**: there is no `webhookSubscriptionCreate`
+anywhere. The gate is a subscription GID plus a matching shop domain
+(`subscriptionForEvent:233-265`), which is a capability token in the normal case — except
+where the rebuild fell back to a **domain-derived** GID,
+`"lg_sub_" + uuid.NewSHA1(NameSpaceDNS, domain)` (`ledger_service.go:248-254`), for which the
+public shop domain yields both inputs. There is no dedup: `X-Shopify-Webhook-Id` is read only
+as a log field, and the handler always returns 200, absorbing a duplicate as a second
+escalation.
+
+> *Corrected 2026-12-24, before publishing, by the review this form requires.* The first
+> draft called this S1 and rested on three claims that did not survive checking: that
+> Shopify's at-least-once retries would escalate a healthy store (the handler always returns
+> 200, so the failure-retry path never fires — and nothing registers the webhook); that the
+> damage was "not reliably self-correcting" because `ApplyEventStatus` is skipped without a
+> `ShopifyShopGID` (**backwards** — if that last writer is skipped, the rebuild's timing-only
+> verdict persists, which for a healthy store is SAFE, so skipping it *completes* the
+> correction); and that any store could be churned by name. The draft also missed what is now
+> the headline. Writing a security framing around a correctness bug made the weaker argument
+> the loud one.
 
 This is the cancel trap's own lesson in a path the fix never reached: **a risk state derived
 from one event, rather than reconciled against the money, is wrong in exactly the way this

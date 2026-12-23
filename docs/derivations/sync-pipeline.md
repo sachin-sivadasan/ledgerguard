@@ -14,10 +14,14 @@ Re-verified against ledgerguard@de15eef, 2026-12-24.
 >
 > Five of this chain's ⚠ have since been closed, and the fixes are worth naming because
 > three of them changed what the pipeline can *say about itself*:
-> - **F97** — ㉖'s Detail says the list endpoint returns the DB columns "with no Redis
->   overlay", so the parent's progress was invisible. There is an overlay now
->   (`queue_sync_service.go:255-265`), and it overlays rather than replaces, so a terminal
->   job's final counts stand.
+> - **F97** — made a *terminated* job's final progress readable on
+>   `GET /sync/jobs/{jobID}/progress` (㉕'s endpoint): the overlay there is no longer gated on
+>   `processing` (`queue_sync_service.go:255-270`) and `worker.go`'s cleanup no longer deletes
+>   the Redis key. **㉖'s ⚠ still stands** — the *list* endpoint the client actually polls has
+>   no overlay at all: `ListJobs` returns `syncJobRepo.ListByAppID` verbatim
+>   (`queue_sync_service.go:301-309`) and `jobToJSON` serialises DB columns only. *An earlier
+>   draft of this note retired ㉖'s ⚠ on the strength of F97. That was wrong — the overlay is
+>   on a different endpoint — and the review caught it.*
 > - **F98** — three processors wrote a `completed_items` that was not a count of work done.
 > - **F141** — `partial_failure` was written by one place and consumed by none.
 > - **F140** — `waitForChildren` had no wall-clock bound; its exits were all-children-done

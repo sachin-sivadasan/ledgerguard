@@ -4373,7 +4373,11 @@ back up, and one whose history can never be corrected when the derivation improv
 next sync's backfill overwrites it with the timing-only derivation, since the replay knows
 only charge recency. The backfill's loop runs to the latest transaction date, so a day is
 rewritten exactly when a transaction lands on or after it — for an app still transacting,
-the reconciled value lasts about a day.
+a reconciled day is reverted only once a transaction dated on or after it exists — so with
+monthly charges the recent days keep their corrected values until the next charge, then
+revert in a block. The series is a **mix** of the two derivations and a row does not record
+which rule produced it. (Corrected 2026-12-24: the first version of this entry said "about
+a day", which was too absolute and told a friendlier story than the code does.)
 
 **So trends older than ~a day are charge-recency-only.** A store Shopify reported FROZEN
 or CANCELLED enters history only once it is also late on a charge. Pre-existing behaviour;

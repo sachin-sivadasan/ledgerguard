@@ -24,11 +24,19 @@ Re-verified against ledgerguard@de15eef, 2026-12-24.
 >   The step's own insight — *"there is no history of the history"* — survives intact and is
 >   now the documented position rather than a complaint about one. What it did not reach:
 >   the replay is **not** value-identical to what was there, because `RefreshTodaySnapshot`
->   writes today's row from the status-reconciled subscriptions and the next replay reverts
->   it to charge-recency-only. So history carries the timing-derived risk, always. That is
->   the fourth loss class in `durability-and-recovery.md`'s terms, and
->   `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins the part that is
->   reproducible.
+>   writes today's row from the status-reconciled subscriptions and a later replay reverts it
+>   to charge-recency-only. That is the fourth loss class in `durability-and-recovery.md`'s
+>   terms, and `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins the part
+>   that is reproducible.
+>
+>   *Corrected before publishing, 2026-12-24.* A first draft said "history carries the
+>   timing-derived risk, always." Too absolute. The backfill's loop bound is the **latest
+>   transaction date**, not today (`ledger_service.go:394`, `:403`), so a reconciled day is
+>   reverted only once a transaction dated on or after it exists. Charges are monthly, so the
+>   most recent days — exactly where reconciliation matters — typically keep their corrected
+>   values until the next charge lands, and are then reverted in a block. **The series is a
+>   mix of the two derivations, not uniformly one**, which is a worse story than "always
+>   timing", not a better one: you cannot tell by looking at a row which rule produced it.
 
 > **Partly superseded, 2026-12-21.** This chain predates ADR-054 and migrations 000048 and
 > 000049. Steps **⑨, ⑪, ⑫, ⑬ and ⑭, and the whole centrepiece** ("How many subscriptions does
@@ -472,10 +480,14 @@ double-run harmless is ⑪–⑬ below.
                     re-sync. There is still no history of the history — that part stands,
                     and is now the documented position rather than an objection to one.
                   ⚠ And the replay is not value-identical. RefreshTodaySnapshot writes
-                    TODAY's row from the status-reconciled subscriptions; the next replay
+                    TODAY's row from the status-reconciled subscriptions; a later replay
                     reverts it to charge-recency-only, because the replay has no status to
-                    classify on. So every day older than the last sync carries the TIMING
-                    verdict, never the status-corrected one.
+                    classify on. The revert is NOT immediate: the backfill loops to the
+                    latest TRANSACTION date, not to today (ledger_service.go:394, :403), so
+                    a reconciled day survives until a transaction dated on or after it
+                    exists — then everything up to that date reverts in a block. The series
+                    is therefore a MIX of the two derivations and a row does not say which
+                    rule produced it.
 
 CONSUMER: everything that shows a number. The Dashboard reads daily_metrics_snapshot
           (metrics_aggregation_service.go, per docs/designs/04-dashboard-kpis.md:16); the

@@ -8,10 +8,20 @@ import (
 	"testing"
 )
 
-// TEST_PLAN.md named four functions that had not existed since commit 76dc996:
-// StartOAuth, OAuthCallback, GenerateOAuthURL and ExchangeCode. Seven rows
-// carried a ✓ for them. The rows outlived their code by one deletion commit
-// and nobody swept the table (F114).
+// TEST_PLAN.md named four OAuth functions that had not existed since commit
+// 76dc996 — see §3.1, where the rows are struck through. Seven rows carried a
+// ✓ for them. The rows outlived their code by one deletion commit and nobody
+// swept the table (F114).
+//
+// Those four names are deliberately NOT written here. An earlier version of
+// this comment listed them as the motivating example, and because the scan
+// reads every .go file, it found them in ITSELF and concluded they existed —
+// so the guard passed while TEST_PLAN still claimed those functions were real.
+// (This comment named one of them until a mutation caught that too.) The
+// first fix was to skip this file, which then broke differently: TEST_PLAN
+// cites this test BY NAME, and the only definition of that name is in the
+// file being skipped. A guard that excludes itself cannot vouch for itself.
+// Naming nothing it forbids is the version that works.
 //
 // That class of drift IS mechanically detectable: a symbol the plan names in
 // backticks either exists somewhere in the codebase or the plan is describing
@@ -103,13 +113,6 @@ func grepTree(dir, symbol string) (bool, error) {
 		switch filepath.Ext(path) {
 		case ".go", ".dart":
 		default:
-			return nil
-		}
-		// Skip THIS file. Its doc comment names the four deleted OAuth
-		// functions as the example, so including it made the guard find every
-		// symbol it was written to catch — it passed while TEST_PLAN still
-		// claimed `StartOAuth` existed. Caught by mutation, not by review.
-		if strings.HasSuffix(path, "test_plan_symbols_test.go") {
 			return nil
 		}
 		b, readErr := os.ReadFile(path)

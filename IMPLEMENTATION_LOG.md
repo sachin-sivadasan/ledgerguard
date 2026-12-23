@@ -4133,11 +4133,22 @@ the rows it is about, using the annotation pattern the file already used at RC-0
 identifier that exists nowhere in the tree. That is exactly the F114 / RC-004 class, and it is
 the only part of the ✓ column a scan can honestly check.
 
-**The first version passed while TEST_PLAN still claimed `StartOAuth` existed.** Its own doc
-comment names the four deleted OAuth functions as the motivating example, so the scan found them
-in itself and concluded they were present. A guard that cites the thing it forbids will find it.
-Caught by mutation, not by review; it now skips its own file, and the note above the OAuth rows
-names those functions *without* backticks because they are no longer symbols here.
+**It took three attempts, and CI caught the one I missed.**
+
+1. The first version's doc comment named the four deleted OAuth functions as its motivating
+   example. The scan reads every `.go` file, so it found them **in itself** and concluded they
+   existed — the guard passed while TEST_PLAN still claimed `StartOAuth` was real. A guard that
+   cites the thing it forbids will always find it.
+2. The fix was to skip its own file. That broke differently, and **CI found it, not me**: the
+   banner cites the test *by name*, and the only definition of that name is in the file being
+   skipped. A guard that excludes itself cannot vouch for itself.
+3. The working version names nothing it forbids and skips nothing. Except the comment explaining
+   that still named one of them, which a third mutation caught.
+
+**Why the local run missed step 2:** `go test` reported `ok (cached)`. Go's cache keys on Go
+source and declared inputs, not on an arbitrary file a test reads at runtime — so editing
+`TEST_PLAN.md` does not invalidate it. Every re-verification of this guard now uses `-count=1`.
+That is a general trap for any test that asserts against a non-Go file.
 
 Two limits stated in the banner rather than implied: the guard makes **no** claim about whether a
 ✓ means tested, and **nothing** detects the reverse drift — a row marked NOT TESTED that later

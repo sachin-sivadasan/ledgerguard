@@ -1,6 +1,30 @@
 # Free to paid
 
 Verified against ledgerguard@1a50d01, 2026-12-21.
+Re-verified against ledgerguard@de15eef, 2026-12-24 — eleven of this chain's findings have
+since been fixed; see the note below. **The chain's conclusion is unchanged, and sharper.**
+
+> **Findings closed since, 2026-12-24.** This chain carried more live findings than any other
+> and they were fixed as one cluster (PRs #152, #153). Each ⚠ below keeps its text — the
+> reasoning is why the fix exists — and the step now says what the code does today.
+>
+> | Was | Now |
+> |---|---|
+> | **F107** ⑤ — webhook refusal returned `ErrMemberLimitReached` | distinct `ErrWebhooksNotInPlan` (`org_service.go:383`) |
+> | **F101** ⑦ — the PRO "All apps" gate was client-side only | server-side tier check on `/metrics/aggregate`, **failing closed** when no org is in context (`handler/metrics.go:441-443`) |
+> | **F103** ⑧ — a shipped endpoint permanently serving an empty table | the route stays and answers **501** (`handler/insight.go:68-77`); the feature is planned, so it says "not built" rather than "nothing to report" |
+> | **F104** ⑨ — `CanUseSSO` with no feature behind it | kept deliberately, with a test pinning it PRO-only, so whoever ships SSO inherits a decided gate (`organization.go:53-64`) |
+> | **F105/F106** — a recovered payment stayed HALTED, a completed one stayed entitled | both transitions handled |
+> | **F108** — refunds and chargebacks neither responded to nor recorded | the **silence** is fixed: event type is decided before unmarshalling, so a payment-level payload no longer masquerades as "subscription not found" (`billing_service.go:228-245`). **Recording them is still not built** — no column, no table, no field — and is in `future.md` |
+> | **F109** — three billing ADRs read "Accepted" while substantially false | corrected |
+> | **F110** — both clients defaulted a missing `plan_tier` to STARTER | default is FREE semantics (`organization_model.dart:44`, `:54`) |
+> | **F102** — the Razorpay webhook verified against an empty secret | fixed |
+> | **F73** ⑥ — two partner accounts resolvable to one org | fixed; see `identity-and-keys.md` |
+>
+> **What did not change is the centrepiece.** Of the places a tier decides anything, paying
+> still moves **one**, and that one is `AIInsightService` — which now answers 501 rather than
+> serving an empty table. The gates got honest; they did not get more numerous. A buyer's
+> question — *what do I get for the money* — has the same answer it had, now visibly so.
 
 **This chain explains what a plan tier is, every gate it actually controls, what the product
 does at each point in the Razorpay billing lifecycle, and what a customer who stops paying

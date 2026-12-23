@@ -23,6 +23,9 @@ half false, in the direction that makes the product better.**
 > which would be the F76/F131 shape — an unmodelled upstream value quietly treated as a
 > known one — except that `AppPricingInterval` is a closed enum of exactly two members
 > (`ANNUAL`, `EVERY_30_DAYS`), both mapped. Worth re-checking if the enum ever grows.
+> The switch accepts a **third** string, `"MONTHLY"`, which is not a Shopify value at all —
+> it is what the demo fixture writes (`demo_fixture.go:206`). Harmless, and worth knowing
+> before you read the switch as a model of the upstream enum.
 >
 > **Also closed since:** F10 (the rebuild is one transactional `ReplaceForApp`), F14/F15
 > (the fabricated KPIs are gone), F24 (migration 000049), and the whole billing cluster

@@ -6,15 +6,22 @@ and ③'s was the one this chain called the sharpest.**
 
 > **Closed since, 2026-12-24.**
 > - **F73 (②)** — `partner_accounts` resolution was single-row with no `ORDER BY` and no
->   `LIMIT`, so an org holding two partner accounts resolved an arbitrary one. Now ordered
->   deterministically. The step's wider point stands and is why it mattered: *every* tenant
->   check in `auth-and-tenancy` ⑨ rests on this resolution, so an arbitrary answer here is
->   an arbitrary answer everywhere downstream.
+>   `LIMIT`, so an org holding two partner accounts resolved an arbitrary one. **Fixed in two
+>   of the three finders.** `FindByOrgID` (`partner_account_repository.go:77-78`) and
+>   `FindByPartnerID` (`:102-103`) are ordered and limited; **`FindByUserID` (`:54-62`) is
+>   not**, and it is a live path — `handler/app_lookup.go:43`,
+>   `revenue_api/.../usage_status_service.go:169`, `subscription_status_service.go:165`,
+>   `scheduler/notification_scheduler.go:130`. F73 is reopened in part. *An earlier version
+>   of this note said "now ordered deterministically" flat; review found the third finder.*
+>   The step's wider point stands and is why it mattered: *every* tenant check in
+>   `auth-and-tenancy` ⑨ rests on this resolution, so an arbitrary answer here is an
+>   arbitrary answer everywhere downstream.
 > - **F84** — the same table's `partner_id` has no UNIQUE constraint, only a plain index, so
 >   the uniqueness F73's fix was ordering *around* is still not enforced by the schema. Fixed
 >   as an ordering guarantee rather than a constraint, deliberately:
->   `TestPartnerID_HasNoUniqueConstraint` fails if a migration adds one, so the question gets
->   reopened rather than silently settled (`future.md`).
+>   `TestPartnerID_HasNoUniqueConstraint` reopens the question rather than letting it settle
+>   silently (`future.md`) — though it reads only `migrations/000002`, so a UNIQUE added by a
+>   *later* migration would not trip it. The guard is narrower than its name suggests.
 > - **F70 (③)** — `api_usage_status` had no `app_id` and a globally unique index on
 >   `shopify_gid` alone, so two apps sharing a usage-record GID overwrote each other in the
 >   read model the **public** Revenue API serves. Migration 000052 adds `app_id`, backfills

@@ -17,14 +17,21 @@ since been fixed; see the note below. **The chain's conclusion is unchanged, and
 > | **F105/F106** — a recovered payment stayed HALTED, a completed one stayed entitled | both transitions handled |
 > | **F108** — refunds and chargebacks neither responded to nor recorded | the **silence** is fixed: event type is decided before unmarshalling, so a payment-level payload no longer masquerades as "subscription not found" (`billing_service.go:228-245`). **Recording them is still not built** — no column, no table, no field — and is in `future.md` |
 > | **F109** — three billing ADRs read "Accepted" while substantially false | corrected |
-> | **F110** — both clients defaulted a missing `plan_tier` to STARTER | default is FREE semantics (`organization_model.dart:44`, `:54`) |
+> | **F110** — both clients defaulted a missing `plan_tier` to STARTER | fixed in the **live** app only (`organization_model.dart:1-5`, used at `:30`). The stale Bloc app still has it (`frontend/app/lib/data/repositories/api_user_profile_repository.dart:59`), deferred in `future.md` |
 > | **F102** — the Razorpay webhook verified against an empty secret | fixed |
 > | **F73** ⑥ — two partner accounts resolvable to one org | fixed; see `identity-and-keys.md` |
 >
-> **What did not change is the centrepiece.** Of the places a tier decides anything, paying
-> still moves **one**, and that one is `AIInsightService` — which now answers 501 rather than
-> serving an empty table. The gates got honest; they did not get more numerous. A buyer's
-> question — *what do I get for the money* — has the same answer it had, now visibly so.
+> **The gate count moved; the conclusion did not.** The centrepiece says seven gates. There
+> are **eight** now — F101's fix added a server-side one at `handler/metrics.go:442`. Re-derive
+> rather than edit that enumeration when you next touch it; a count in a heading is the
+> statement that decays first.
+>
+> Of the places a tier decides anything, paying still moves **one**, and that one is `AIInsightService` — which now answers 501 rather than
+> serving an empty table. A buyer's question — *what do I get for the money* — has the same
+> answer it had, now visibly so. Review sharpened it further: `organizations.plan_tier` has no
+> runtime writer at all (billing writes only `updateUserPlanTier`), and `NewAIInsightService`
+> is constructed only in its own test file — so the one gate a payment moves is **one on
+> paper and zero reachable**.
 
 **This chain explains what a plan tier is, every gate it actually controls, what the product
 does at each point in the Razorpay billing lifecycle, and what a customer who stops paying

@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -41,6 +42,16 @@ func QueueKeyForJobType(jobType string) string {
 	}
 	return RegularQueueKey
 }
+
+// ErrPartialFailure is returned by a parent processor whose children did not
+// all succeed. The worker translates it into SyncJobStatusPartialFailure.
+//
+// It is an error rather than a status the processor writes itself: the worker
+// owns state transitions ("Bug 3 fix: Centralized state transitions"), and a
+// processor that wrote partial_failure and then returned nil had that status
+// overwritten by the worker's MarkCompleted on the very next line — which is
+// why partial_failure was never once observable despite being written (F141).
+var ErrPartialFailure = errors.New("job completed with child failures")
 
 // Enqueue pushes a sync job payload to the appropriate Redis queue via LPUSH
 func Enqueue(ctx context.Context, client *redis.Client, payload *SyncJobPayload) error {

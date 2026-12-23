@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"go.uber.org/zap"
@@ -232,6 +234,22 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 			logging.FromContext(ctx).Warn("job interrupted by shutdown, will recover on restart",
 				zap.String("job_id", jobID.String()),
 				zap.String("job_type", payload.JobType))
+			wp.cleanup(cleanupCtx, jobID, payload, workerID)
+			return
+		}
+		// A parent reporting partial failure is not a failed job: its own work
+		// succeeded and some child's did not. The processor signals it with a
+		// sentinel rather than writing the status itself, because the branch
+		// below used to overwrite anything it wrote (F141).
+		if errors.Is(err, ErrPartialFailure) {
+			logging.FromContext(ctx).Warn("job completed with child failures",
+				zap.String("worker_id", workerID),
+				zap.String("job_id", jobID.String()),
+				zap.Error(err))
+			if uerr := wp.syncJobRepo.UpdateStatus(cleanupCtx, jobID, entity.SyncJobStatusPartialFailure); uerr != nil {
+				logging.FromContext(ctx).Error("failed to record partial_failure",
+					zap.String("job_id", jobID.String()), zap.Error(uerr))
+			}
 			wp.cleanup(cleanupCtx, jobID, payload, workerID)
 			return
 		}

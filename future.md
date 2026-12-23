@@ -506,3 +506,17 @@ an orphaned `pending` row is reclaimed within one sweep rather than at the next 
 
 Revisit if the Warn "catch-up did not cover every app" shows up with a non-zero
 `skipped_already_active` against apps whose blocking job is genuinely still running.
+
+## F141 — the UI half, deliberately left (2026-12-23)
+
+`partial_failure` is now actually written and survives the worker, and the API exposes it.
+Nothing displays it. `SyncJob.isActive` in `sync_status_service.dart` correctly excludes it so
+polling stops, but the Flutter app never surfaces a job's terminal status at all — a partial
+sync looks exactly like a clean one to the user. `apps_screen.dart` shows `app.syncStatus`,
+which is a different field.
+
+Left out because it is a UI decision (where it belongs, what it says, whether it is dismissible)
+rather than a code fix, and inventing a surface is how the fabrications in Stage B happened.
+
+The backend half is done: a partial sync is now distinguishable from a clean one by anything
+that reads the job row.

@@ -520,3 +520,24 @@ rather than a code fix, and inventing a surface is how the fabrications in Stage
 
 The backend half is done: a partial sync is now distinguishable from a clean one by anything
 that reads the job row.
+
+## F110's other half — the Bloc app's PlanTier conflates FREE and STARTER (2026-12-23)
+
+`frontend/app/` (the stale, undeployed Bloc app) defaults a missing `plan_tier` to `STARTER`,
+which F110 names. Changing that default alone would be a **no-op**, because the enum has no
+`free` value at all:
+
+- `PlanTier` is `{starter, pro}`; `static PlanTier get free => PlanTier.starter`
+- `fromString('FREE')` returns `starter`
+- `starter.displayName` is **"Free"** and `starter.isFree` is **true**
+
+So a real STARTER (paid) user is displayed as "Free" and reports `isFree`, and FREE and STARTER
+are indistinguishable throughout. A correct fix adds `free` and splits `fromString`,
+`displayName`, `isFree` and the `displayName` switch.
+
+**Deferred, not fixed:** the app is not deployed (CLAUDE.md §11 — `frontend-flutter/` is live),
+and shipping the one-line default change would be a cosmetic no-op labelled as a fix. Do this
+if `frontend/app/` ever becomes the migration target.
+
+The live app is fixed: absence and `""` both yield `FREE`, and the app-limit copy names a tier
+only when one is known.

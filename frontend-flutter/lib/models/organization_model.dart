@@ -1,3 +1,9 @@
+String _tierOrFree(Object? raw) {
+  final tier = raw as String?;
+  if (tier == null || tier.isEmpty) return 'FREE';
+  return tier;
+}
+
 class Organization {
   final String id;
   final String name;
@@ -18,7 +24,10 @@ class Organization {
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
       slug: json['slug'] as String? ?? '',
-      planTier: json['plan_tier'] as String? ?? 'FREE',
+      // Absence is FREE, never a paid tier. `?? 'FREE'` alone catches null but
+      // not "", which then reaches user-facing copy as a blank plan name
+      // (F110).
+      planTier: _tierOrFree(json['plan_tier']),
       createdAt: DateTime.parse(
           json['created_at'] as String? ?? DateTime.now().toIso8601String()),
     );

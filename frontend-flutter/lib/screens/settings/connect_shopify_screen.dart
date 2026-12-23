@@ -234,6 +234,14 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
     }
   }
 
+  static String _planLimitCopy(String? planTier, int maxApps) {
+    final apps = 'app${maxApps == 1 ? '' : 's'}';
+    if (planTier == null || planTier.isEmpty) {
+      return 'Your plan allows $maxApps $apps.';
+    }
+    return 'Your $planTier plan allows $maxApps $apps.';
+  }
+
   @override
   Widget build(BuildContext context) {
     return LgPage(
@@ -469,7 +477,14 @@ class _ConnectShopifyScreenState extends State<ConnectShopifyScreen> {
           if (isLimited) ...[
             const SizedBox(height: LgSpacing.s200),
             Text(
-              'Your ${context.read<OrganizationProvider>().currentOrg?.planTier ?? "STARTER"} plan allows $maxApps app${maxApps == 1 ? '' : 's'}.',
+              // Name the tier only when we know it. This said "STARTER" when
+              // currentOrg was null — telling a user with no plan loaded that
+              // they are on a paid one (F110). The LIMIT is known from
+              // maxApps either way, so the sentence still works without it.
+              _planLimitCopy(
+                context.read<OrganizationProvider>().currentOrg?.planTier,
+                maxApps,
+              ),
               style: const TextStyle(color: LgColors.warning, fontSize: 13, fontWeight: FontWeight.w500),
             ),
           ],

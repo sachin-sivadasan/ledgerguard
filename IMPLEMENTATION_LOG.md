@@ -4046,3 +4046,56 @@ the string's first occurrence, which is in `handleActivated` — so it broke act
 charging, and the test passed. The alias one didn't match the gofmt-aligned declaration at all.
 A mutation that doesn't apply is indistinguishable from a test that doesn't bind, so both were
 re-run scoped to the right place.
+
+---
+
+## The billing & entitlement cluster — F101, F103, F104, F108, F109, F110 (2026-12-23)
+
+Six findings, one branch, **one commit each** so any single fix reverts alone. Planned in
+`docs/superpowers/plans/2026-12-23-billing-entitlement-cluster.md`.
+
+Writing the plan was what made the batch worth batching: it surfaced that **two of the six were
+not mechanical**. F103 and F104 are shipped surfaces with nothing behind them, and the obvious
+fix — delete — was wrong, because both are planned features. Asked, and told so. Neither is
+deleted and neither is built; each is made to stop implying it works.
+
+| | What it was | What changed |
+|---|---|---|
+| **F110** | A user with no org loaded was told *"Your STARTER plan allows 1 app"* | Absence and `""` are both FREE; the copy names a tier only when one is known |
+| **F101** | `/metrics/aggregate` had **no tier check at all** — the PRO gate was a hidden Flutter chip | 402 below PRO, **fails closed** with no org |
+| **F108** | A refund event exited at *"Billing subscription not found"* | Event type decided before the subscription is unmarshalled |
+| **F103** | 200 with *"Insights are generated daily after your first sync"* — nothing generates them | 501, gated on `WithGenerator()` (ADR-061) |
+| **F104** | `CanUseSSO` with zero callers, reading as a live gate | Documented unshipped; semantics pinned for whoever ships SSO |
+| **F109** | Three ADRs reading "Accepted" while substantially false | Annotated in place with what does not exist; tier set guarded by a test |
+
+### What each fix was *not* allowed to be
+
+- **F110** stops at the live app. The Bloc app's `PlanTier` has **no `free` value** — `free` is
+  an alias for `starter`, `starter.displayName` is "Free", `starter.isFree` is true — so
+  changing its default alone is a **no-op**, and shipping a no-op as a fix is the thing this
+  whole cycle has been removing. Deferred with the reason.
+- **F108** stops at the structural half. Recording refunds needs a column, and migrations
+  000045–000051 have never executed; an eighth untested migration is worse than waiting.
+- **F103** keeps the route. Removing it would have to be undone; wiring `AIInsightService` is a
+  product commitment with a recurring AI bill.
+
+### Three honest limits
+
+1. **F101 gates on the org's plan tier, which is not coupled to billing status.** A PRO org
+   whose subscription HALTs still passes. Recorded in the code; changing it is a product
+   decision about whether entitlement follows payment.
+2. **F103's client-side safety is established by reading code, not by a test.**
+   `InsightsService.fetchInsights` catches every `DioException` and returns `[]`, so the 501
+   renders as today's empty state — but `ApiClient` installs an auth interceptor calling
+   `FirebaseAuth.instance`, so any request-level test needs Firebase bootstrapped. I wrote that
+   test, found it needed Firebase, and **deleted it** rather than leave it skipped or fake it.
+3. **F104 is "addressed", not fixed.** Nothing calls `CanUseSSO`. The finding closes because the
+   misleading part is gone, not because SSO works.
+
+### Verification
+
+Every behavioural change mutation-verified; eight mutations across the six, each failing for its
+stated reason. Two of mine had to be redone — one produced only a compile error, one replaced an
+identical string in the wrong function (`handleActivated` instead of `handleCharged`). A
+mutation that does not apply is indistinguishable from a test that does not bind, which is why
+each one's failure message is read rather than just its exit code.

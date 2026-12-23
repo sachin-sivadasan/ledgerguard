@@ -541,3 +541,19 @@ if `frontend/app/` ever becomes the migration target.
 
 The live app is fixed: absence and `""` both yield `FREE`, and the app-limit copy names a tier
 only when one is known.
+
+## F108's other half — refunds and chargebacks are still not recorded (2026-12-23)
+
+The *structural* half is fixed: a payment-level event no longer exits at "Billing subscription
+not found", because `HandleWebhookEvent` now decides on the event type before unmarshalling a
+subscription. Those events are logged by name as unhandled-by-type.
+
+They are still not **recorded**. There is no refund reference anywhere in the billing service,
+client, handler or entity, and no column and no table for one. A fix needs either a
+`billing_refunds` table or a refund status on `billing_subscriptions`, i.e. migration 000052 —
+which waits on 000045–000051 actually executing, since stacking an eighth untested migration is
+worse than waiting.
+
+What a complete fix owes: `refund.created` and `payment.failed` recorded against the
+subscription they belong to (Razorpay's payment entity carries the subscription id, so the link
+exists in the payload), and a decision on whether a refund affects entitlement.

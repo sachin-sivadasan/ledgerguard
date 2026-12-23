@@ -78,7 +78,22 @@ func (bs *BillingSubscription) MarkPending() {
 	bs.UpdatedAt = time.Now().UTC()
 }
 
+// Complete transitions the subscription to COMPLETED — it ran its course.
+//
+// Razorpay subscriptions are created with TotalCount: 120, so this arrives
+// eventually for any subscription that is never cancelled. Nothing assigned
+// this status and `subscription.completed` was not a routed event, so such a
+// row stayed ACTIVE and entitled indefinitely (F106).
+func (bs *BillingSubscription) Complete() {
+	bs.Status = valueobject.BillingSubscriptionStatusCompleted
+	bs.UpdatedAt = time.Now().UTC()
+}
+
 // UpdatePeriod updates the current billing period (e.g., on charge).
+//
+// Prefer Activate on a successful charge: a charge is proof the subscription
+// is live, and updating the period alone left a recovered HALTED payer HALTED
+// forever (F105).
 func (bs *BillingSubscription) UpdatePeriod(periodStart, periodEnd time.Time) {
 	bs.CurrentPeriodStart = &periodStart
 	bs.CurrentPeriodEnd = &periodEnd

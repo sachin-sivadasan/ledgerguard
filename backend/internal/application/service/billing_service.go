@@ -144,7 +144,26 @@ func (s *BillingService) CreateCheckout(ctx context.Context, userID uuid.UUID, p
 func (s *BillingService) GetBillingStatus(ctx context.Context, userID uuid.UUID) (*BillingStatus, error) {
 	bs, err := s.billingRepo.FindActiveByUserID(ctx, userID)
 	if err != nil {
-		// No active subscription — return free tier status
+		// No ACTIVE subscription. That is not the same as no subscription:
+		// FindActiveByUserID filters status = 'ACTIVE', so a HALTED or PENDING
+		// payer fell through here and was told they had never subscribed — no
+		// status, no amount, and nothing to retry from — while /api/v1/me
+		// still reported their paid tier (F105).
+		if subs, listErr := s.billingRepo.FindByUserID(ctx, userID); listErr == nil && len(subs) > 0 {
+			// Newest first (ORDER BY created_at DESC).
+			latest := subs[0]
+			return &BillingStatus{
+				Plan:               latest.Plan.String(),
+				Status:             latest.Status.String(),
+				AmountCents:        latest.AmountCents,
+				Currency:           latest.Currency,
+				CurrentPeriodStart: latest.CurrentPeriodStart,
+				CurrentPeriodEnd:   latest.CurrentPeriodEnd,
+				ShortURL:           latest.ShortURL,
+			}, nil
+		}
+
+		// Genuinely no subscription.
 		return &BillingStatus{
 			Plan:   "FREE",
 			Status: "NONE",
@@ -214,6 +233,8 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 		s.handleHalted(ctx, bs)
 	case "subscription.cancelled":
 		s.handleCancelled(ctx, bs)
+	case "subscription.completed":
+		s.handleCompleted(ctx, bs)
 	default:
 		logging.FromContext(ctx).Warn("Unhandled billing webhook event type", zap.String("event", event.Event))
 	}
@@ -242,11 +263,59 @@ func (s *BillingService) handleActivated(ctx context.Context, bs *entity.Billing
 
 func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription) {
 	periodStart, periodEnd := extractPeriod(rzpSub)
-	bs.UpdatePeriod(periodStart, periodEnd)
+	wasHalted := bs.Status == valueobject.BillingSubscriptionStatusHalted
+
+	// A successful charge is proof the subscription is live, so this ACTIVATES
+	// rather than only moving the period.
+	//
+	// It used to call UpdatePeriod alone, and ACTIVE was assigned in exactly
+	// one place tree-wide — reachable only from subscription.activated. So a
+	// payer whose card failed and then recovered stayed HALTED forever, and
+	// GetBillingStatus (which filtered status = 'ACTIVE') told them they had
+	// never subscribed, while /api/v1/me still reported their paid tier and
+	// /admin/billing reported HALTED: three surfaces, three answers (F105).
+	bs.Activate(periodStart, periodEnd)
 
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription on charge", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
+		return
 	}
+
+	if wasHalted {
+		logging.FromContext(ctx).Info("billing subscription recovered from HALTED on a successful charge",
+			zap.String("subscription_id", bs.ID.String()), zap.String("plan", string(bs.Plan)))
+		if s.tracker != nil {
+			s.tracker.Track(ctx, bs.UserID.String(), "billing_recovered", domainservice.EventProperties{
+				"plan": string(bs.Plan),
+			})
+		}
+	}
+
+	// Re-assert entitlement. Harmless when it never lapsed, and necessary when
+	// a future change makes HALTED downgrade.
+	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier())
+}
+
+func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.BillingSubscription) {
+	// subscription.completed was not among the routed events and nothing
+	// assigned COMPLETED anywhere, so a subscription that ran its course hit
+	// the "unhandled" branch and the row stayed ACTIVE and entitled. Razorpay
+	// subscriptions are created with TotalCount: 120, so this arrives
+	// eventually for any subscription that is never cancelled (F106).
+	bs.Complete()
+	if err := s.billingRepo.Update(ctx, bs); err != nil {
+		logging.FromContext(ctx).Error("Failed to update billing subscription to completed", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
+		return
+	}
+
+	if s.tracker != nil {
+		s.tracker.Track(ctx, bs.UserID.String(), "billing_completed", domainservice.EventProperties{
+			"plan": string(bs.Plan),
+		})
+	}
+
+	// A completed subscription entitles nothing further — same as cancelled.
+	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree)
 }
 
 func (s *BillingService) handlePending(ctx context.Context, bs *entity.BillingSubscription) {

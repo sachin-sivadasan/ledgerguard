@@ -82,10 +82,25 @@ func (r *PostgresPartnerAccountRepository) FindByOrgID(ctx context.Context, orgI
 }
 
 func (r *PostgresPartnerAccountRepository) FindByPartnerID(ctx context.Context, partnerID string) (*entity.PartnerAccount, error) {
+	// Deterministic, for the same reason as FindByOrgID (F73).
+	//
+	// partner_accounts.partner_id has a plain index and NO unique constraint in
+	// any migration, so two accounts can legitimately carry the same Shopify
+	// Partner organisation id — two of your users each connecting the same org
+	// is a real scenario. This was a single-row QueryRow over it with no
+	// ORDER BY and no LIMIT, so which account answered could change between
+	// identical calls (F84).
+	//
+	// A UNIQUE constraint is NOT added here: whether one Partner org may be
+	// connected by two LedgerGuard users is a product question, and a
+	// migration that answers it would start failing inserts that work today.
+	// Recorded in future.md.
 	query := `
 		SELECT id, user_id, org_id, integration_type, name, partner_id, encrypted_access_token, created_at
 		FROM partner_accounts
 		WHERE partner_id = $1
+		ORDER BY created_at ASC, id ASC
+		LIMIT 1
 	`
 
 	return r.scanOne(ctx, query, partnerID)

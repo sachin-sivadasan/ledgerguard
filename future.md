@@ -557,3 +557,21 @@ worse than waiting.
 What a complete fix owes: `refund.created` and `payment.failed` recorded against the
 subscription they belong to (Razorpay's payment entity carries the subscription id, so the link
 exists in the payload), and a decision on whether a refund affects entitlement.
+
+## Should `partner_accounts.partner_id` be unique? (2026-12-24, F84)
+
+It has a plain index and **no unique constraint** in any migration, so two partner accounts can
+carry the same Shopify Partner organisation id. `FindByPartnerID` was a single-row `QueryRow`
+over it with no ordering, so which account answered could change between identical calls — that
+half is **fixed**: it now orders by `created_at, id` and limits to 1.
+
+What is not decided: **may two LedgerGuard users each connect the same Shopify Partner org?**
+
+- If **no** → add `UNIQUE (partner_id)` and the ordering above becomes redundant. Note this
+  would start failing inserts that succeed today.
+- If **yes** (colleagues in one Partner org, each with their own LedgerGuard login) → the
+  constraint must stay off, and anything resolving *by* `partner_id` has to tolerate several
+  matches rather than assume one.
+
+Deliberately not answered by a bug fix. `TestPartnerID_HasNoUniqueConstraint` fails if a
+migration adds the constraint, so the question gets reopened rather than silently settled.

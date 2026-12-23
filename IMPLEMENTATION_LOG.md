@@ -4235,3 +4235,56 @@ clause deleted. Only the mutation showed it. `funcBody` strips `//` comments now
 That is the second time in two days a guard matched its own prose: the TEST_PLAN symbol guard
 named the deleted functions it forbade. **A text-matching guard must not be allowed to read its
 own explanation.**
+
+---
+
+## F70 + F84 — the guard that was scoped not to look (2026-12-24)
+
+**F70** is the third instance of the defect ADR-048 found: a read-model upsert conflicting on
+`shopify_gid` over a globally unique index, so when the same GID appears under two LedgerGuard
+apps one app's rebuild silently overwrites the other's row. Subscriptions were fixed by ADR-048,
+transactions by migration 48 — and `api_usage_status` was left, because it has **no `app_id`
+column at all** and CLAUDE.md §6 says to confirm a schema change first.
+
+Migration **000052** adds `app_id NOT NULL`, backfilled from `subscriptions` via the existing
+`subscription_id`, and moves the unique index to `(app_id, shopify_gid)`. `NOT NULL` is load-
+bearing: Postgres treats NULLs as **distinct** in a unique index, so a nullable `app_id` would
+leave `(NULL, gid)` rows never conflicting — the bug would survive for exactly the rows that
+could not be placed. Rows whose subscription is gone are deleted; it is a CQRS read model and
+`RebuildForApp` repopulates it.
+
+The entity, both upserts, every SELECT, both scanners and the builder carry the column. The
+reads matter as much as the writes: without them `AppID` would be `uuid.Nil` on every read, and
+a future scoped query would compare against nothing.
+
+### The guard knew, and was scoped not to look
+
+`TestUpsertsAreScopedByAppID` existed to stop exactly this. Its own doc comment read:
+
+> *"The scan is package-local by design and does not reach
+> internal/revenue_api/.../usage_status_repository.go, which still has the same unscoped upsert
+> on a table with no app_id column at all — tracked as F70."*
+
+**That is why F70 survived the fix for F4.** The guard named the second instance, pointed at the
+finding, and was scoped out of reach of it. It now walks the whole backend tree — 286 files — so
+a third package cannot hide the same way.
+
+Proved by mutation in both directions: reintroducing the global key fails the widened guard, and
+**narrowing the guard back to its own package makes it pass with the bug present.** The second
+mutation is the one worth keeping.
+
+### Three times in one day
+
+My own comment on the fixed upsert quoted the forbidden clause, so the guard fired on the
+explanation — the third text-matching guard in two days to match its own prose (the TEST_PLAN
+symbol guard named the deleted functions; the `ORDER BY` guard matched the comment explaining
+the `ORDER BY`). The comment now says what the clause means without spelling it, and says why.
+
+### F84 — deliberately half-fixed
+
+`partner_accounts.partner_id` has a plain index and no unique constraint, and `FindByPartnerID`
+was a single-row `QueryRow` over it. The ordering is fixed. The **constraint is not added**:
+whether two LedgerGuard users may each connect the same Shopify Partner org is a product
+question, and a migration answering it would start failing inserts that work today. Recorded in
+`future.md`, with `TestPartnerID_HasNoUniqueConstraint` to reopen the question rather than let a
+future migration settle it silently.

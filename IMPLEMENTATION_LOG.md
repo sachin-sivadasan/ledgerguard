@@ -4407,3 +4407,60 @@ comment rather than quietly dropped, and the clock seam that would close it is i
 **Files:** CLAUDE.md §9, `docs/DISASTER_RECOVERY.md` §0, DATABASE_SCHEMA notes 1 and 4,
 `migrations/000054` (+ a forward-pointer in `000006`), `entity/daily_metrics_snapshot.go`,
 `sync_service.go`, `snapshot_processor.go`, DECISIONS ADR-062, TEST_PLAN C-005.
+
+---
+
+## F143 (second attempt) and F73 (completion) — two fixes that had moved rather than landed (2026-12-24)
+
+Both of these were marked ✅ FIXED. Review during the derivations refresh found they were not.
+
+### F143 — the badge was fixed; the assertion moved one line up
+
+The first fix removed a hardcoded `isCurrentTier: true` from the static published schedule,
+so the tier *list* stopped claiming a tier. The screen went on claiming one, because the
+provider read:
+
+```dart
+tiers.firstWhere((t) => t.isCurrentTier, orElse: () => tiers.first)
+```
+
+`tiers` falls back to that same static schedule whenever the API returns empty — and
+`EarningsService.fetchTiers` returns empty on **any** `DioException`, swallowing it. So a
+failed `/api/v1/tiers` still rendered **"Small Developer / 0%"** in a card headed *Current
+Tier*, with a green success badge.
+
+**An `orElse` is a fabrication wearing the syntax of a default.** A guard on the data could
+never have caught this: the fabrication was in the *selection*, not in the rows.
+
+`currentTier` is now `RevenueShareTier?`. The card renders *Not available / Unknown* with a
+neutral badge and says plainly that the rates below are Shopify's published schedule, not a
+statement about the reader's account. `calculateFees` returns null rather than computing a
+"net earnings" figure from a guessed rate — arithmetic makes an assumption look derived.
+
+The server already ships `current_tier` on the earnings payload and nothing reads it. Wiring
+that is the real completion and is the obvious next step; until then, absence is honest.
+
+### F73 — two of three finders
+
+`FindByOrgID` and `FindByPartnerID` were ordered. **`FindByUserID` was not**, over a plain
+non-unique index, and it is live in four paths — `handler/app_lookup.go`'s
+`resolvePartnerAccount` fallback, both revenue_api status services, and the notification
+scheduler. Every tenant check downstream inherits whatever it resolves.
+
+**Why it survived:** the fix shipped one hand-written guard per finder, written from the
+finding's *title* (which named the org path) rather than from the file. So the third finder
+had no guard, and nothing noticed.
+
+The replacement **discovers** the finders: any method on the repository returning a single
+`*entity.PartnerAccount` and owning its own `SELECT` must order and limit, or be listed as
+unique-by-construction with the migration that makes it so. It found a fourth match on its
+first run — `scanOne`, which takes its query as a parameter — a true positive by signature
+and a false one in substance, which is why the predicate became "owns a SELECT".
+
+Mutation-proved both ways: reverting `FindByUserID`'s ordering fails it, and so does adding
+a brand-new unordered finder — the case no named guard could ever cover.
+
+**The pattern across both:** a fix verified against the finding's description rather than
+against the code it describes. F143's description said "hardcoded badge"; the badge went.
+F73's said "org resolution"; the org path got ordered. Both descriptions were accurate and
+both were narrower than the defect.

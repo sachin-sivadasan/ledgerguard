@@ -52,10 +52,29 @@ func (r *PostgresPartnerAccountRepository) FindByID(ctx context.Context, id uuid
 }
 
 func (r *PostgresPartnerAccountRepository) FindByUserID(ctx context.Context, userID uuid.UUID) (*entity.PartnerAccount, error) {
+	// ORDER BY + LIMIT, for the same reason as FindByOrgID and FindByPartnerID.
+	//
+	// user_id carries a plain, non-unique index (migrations/000002:12), so a
+	// user with two partner accounts is representable. scanOne over an
+	// unordered query then returns whichever row Postgres happened to produce
+	// first, and that answer can change between two identical calls.
+	//
+	// This finder was MISSED when F73 was fixed: the other two were ordered and
+	// this one was not, which is the harder half of the bug to see, because the
+	// finding's title named the org path. It is a live path — handler/
+	// app_lookup.go's resolvePartnerAccount fallback, both revenue_api status
+	// services, and the notification scheduler — and every tenant check
+	// downstream inherits whatever it returns.
+	//
+	// Oldest-first is deliberate and matches the siblings: the first account a
+	// user connected is the stable choice, and it does not move when they
+	// connect another.
 	query := `
 		SELECT id, user_id, org_id, integration_type, name, partner_id, encrypted_access_token, created_at
 		FROM partner_accounts
 		WHERE user_id = $1
+		ORDER BY created_at ASC, id ASC
+		LIMIT 1
 	`
 
 	return r.scanOne(ctx, query, userID)

@@ -287,11 +287,13 @@ backend/internal/chat/
 **Module Tool Naming:** `module__tool_name` (double underscore, OpenAI-compliant)
 
 ### 13. Risk Engine (Authoritative)
-**One implementation in the sync path:** `entity.Subscription.RiskFromStatusAndTiming`.
-`service.RiskEngine.ClassifyRisk` delegates to it. **Not repo-wide** —
-`webhook_service.go` holds three more hand-rolled policies that never call it, one
-mapping FROZEN to TWO_CYCLES_MISSED and so contradicting this rule (F135, documented
-in `docs/developer/14-webhook-integration.md` before it was claimed otherwise). Status resolves **before** the days-past-due math, except that FROZEN
+**One implementation:** `entity.Subscription.RiskFromStatusAndTiming`.
+`service.RiskEngine.ClassifyRisk` delegates to it, and as of 2026-12-23 so does
+`webhook_service.go`'s subscription-update handler — it previously mapped FROZEN to
+TWO_CYCLES_MISSED and had no default, so an unhandled status changed `Status` while
+leaving `RiskState` on its old value (F135). The other two webhook writes
+(reinstall → PENDING/SAFE, uninstall → UNINSTALLED/CHURNED) agree with the classifier
+by construction. Status resolves **before** the days-past-due math, except that FROZEN
 takes whichever of the two is worse.
 ```go
 func (s *Subscription) RiskFromStatusAndTiming(now time.Time) RiskState {
@@ -326,9 +328,18 @@ func (s *Subscription) riskFromTiming(now time.Time) RiskState {
 > **Reachable statuses are exactly five** — `ACTIVE`, `FROZEN`, `CANCELLED`,
 > `UNINSTALLED`, `PENDING` — being everything `GetLatestSubscriptionStatus` emits.
 > `DECLINED` is collapsed into `FROZEN` by that mapper and `PAUSED` is never produced,
-> so neither has a policy here. An unknown status parses to ACTIVE and takes the timing
-> path, which reports it as healthy — so a new status appearing upstream needs
-> `ParseSubscriptionStatus` extended (F131).
+> so neither has a policy here.
+>
+> **An unmodelled status is `UNKNOWN`, not `ACTIVE` (fixed 2026-12-23, F131).** It used
+> to parse to ACTIVE, which takes the timing path and reports SAFE for anything charged
+> in the last 30 days — the healthiest verdict for the case with the least evidence.
+> `UNKNOWN` answers no to every predicate. The live entry point was the **webhook**, not
+> the event mapper: `handleSubscriptionUpdate` assigned `payload.Status` verbatim, and
+> Shopify's enum is wider than ours, so a `DECLINED` webhook — a payment failure — wrote
+> an unmodelled status that read as SAFE. Incoming statuses now go through
+> `valueobject.NormalizeShopifyStatus` (`DECLINED`→FROZEN, `ACCEPTED`→ACTIVE) and an
+> unrecognised one is logged at Error and **refused**, leaving the last status we
+> understood in place for the next sync to reconcile.
 >
 > **Two writers, and the status one does not always run.** The ledger rebuild calls `ClassifyRiskFromTiming` —
 > timing only, correctly, because `AppSubscriptionSale` carries no status field and the
@@ -338,8 +349,10 @@ func (s *Subscription) riskFromTiming(now time.Time) RiskState {
 > no `ShopifyShopGID`, when the event fetch fails, and when the events carry no
 > status-relevant type (the mapper returns `""` — a sixth outcome, not one of the five
 > above). In each of those cases the rebuild's timing-only verdict is what persists. The
-> **public Revenue API read model is published before `status_sync` runs and is not
-> republished after**, so it carries the pre-correction value (F136). Read handlers use
+> public Revenue API read model is republished by `status_sync` whenever that wave
+> corrects a status (fixed 2026-12-23, F136 — it was built in Wave 1 and never rebuilt,
+> so a store corrected to FROZEN was served to API consumers as
+> `is_paid_current_cycle: true` until the next night). Read handlers use
 > the persisted value and never re-run the engine (RISK-1b). Time math is UTC (no DST).
 >
 > **Corrected 2026-12-21 (ADR-058).** This section previously described FROZEN as a plain

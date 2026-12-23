@@ -3362,3 +3362,62 @@ compile error and was redone behaviourally — a build failure proves nothing.
 reasoning is in `future.md`; in short, a retry without backoff re-enters on exactly the
 persistent condition that caused the skip, and the two fixes above remove the case that made
 it matter. F141 (`partial_failure` written by one place, read by none) remains open.
+
+---
+
+## F131 + F136 + F135 — the risk-state pipeline (2026-12-23)
+
+### F131 — an unmodelled status read as healthy
+
+`ParseSubscriptionStatus` returned `ACTIVE` for anything it did not recognise. That is not a
+neutral default: ACTIVE takes the days-past-due path, so a status we do not model reports
+**SAFE** for any store charged in the last 30 days — the healthiest possible verdict for the
+case with the least evidence.
+
+**The live entry point was not where the finding said.** The event mapper
+(`GetLatestSubscriptionStatus`) emits a closed set, so nothing unmodelled can arrive that way.
+The webhook could: `handleSubscriptionUpdate` assigned `payload.Status` — an unvalidated
+external string — straight to the status column. Shopify's `AppSubscription` enum is wider
+than ours, and **`DECLINED` is a payment failure**. A declined-payment webhook therefore wrote
+a status nothing recognised, which parsed to ACTIVE and left the store SAFE. The test that
+proves it reads: *"a declined payment left the store SAFE."*
+
+- `SubscriptionStatusUnknown` exists so "we do not know" is representable; it answers no to
+  `IsActive`/`IsFrozen`/`IsPending`/`IsTerminal`, so it cannot be mistaken for a category.
+- `NormalizeShopifyStatus` maps Shopify's vocabulary onto ours — `DECLINED`→FROZEN and
+  `ACCEPTED`→ACTIVE, matching how the event mapper already treats the equivalent events — and
+  reports `ok=false` for anything else.
+- The webhook **refuses** an unrecognised status, logs it at Error with the raw value, and
+  keeps the last status we understood for the next sync to reconcile. Writing garbage is worse
+  than writing nothing: the column then holds a value no classifier can read.
+
+### F135 — two classifiers, closed in the webhook path
+
+The same handler had a hand-rolled risk switch mapping FROZEN to `TWO_CYCLES_MISSED` while the
+canonical engine maps it to at least `ONE_CYCLE_MISSED` — a webhook and a sync disagreeing
+about the same store. It also had **no default**, so an unhandled status changed `Status` and
+left `RiskState` on its previous value. It now calls `RiskFromStatusAndTiming`, per ADR-058.
+The other two webhook writes (reinstall → PENDING/SAFE, uninstall → UNINSTALLED/CHURNED)
+already agreed with the classifier.
+
+### F136 — the public API served pre-correction data
+
+`ReadModelBuilder.RebuildForApp` runs in `transaction_sync` (Wave 1) and nothing re-ran it
+after `status_sync` (Wave 2). So `api_subscription_status` was computed from the pre-correction
+rows: a store Wave 2 had just moved to FROZEN was published to **paying API consumers** as
+`is_paid_current_cycle: true`, until the next night's Wave 1.
+
+`StatusProcessor` now republishes when `updated > 0` — in the processor rather than in
+`full_sync`, so a standalone `status_sync` is covered too. Non-fatal on failure, matching Wave
+1, but logged at Warn, because the consequence is consumers continuing to read stale values.
+
+**Still open in F136:** `ApplyEventStatus` does not run at all for a shop with no
+`ShopifyShopGID`, on a failed event fetch, or when the events carry no status-relevant type —
+in each case the rebuild's timing-only verdict persists and no republish is triggered because
+nothing was updated. That is correct as far as it goes, but those three silences remain.
+
+### Verification
+
+Seven mutations, each failing a different test for its own stated reason: reverting the
+webhook to `payload.Status` + the old switch (3 tests), restoring `default: return ACTIVE`,
+removing the republish, republishing unconditionally, and making a republish failure fatal.

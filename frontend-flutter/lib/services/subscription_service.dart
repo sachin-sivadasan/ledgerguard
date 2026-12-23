@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 
 import '../core/network/api_client.dart';
 import '../models/paginated_result.dart';
+import '../models/payment_history_model.dart';
+import '../models/risk_timeline_model.dart';
 import '../models/subscription_model.dart';
 
 /// Aggregate subscription counts computed server-side over ALL subscriptions
@@ -115,5 +117,46 @@ class SubscriptionService {
       debugPrint('[SubscriptionService] fetchSubscription error: ${e.response?.statusCode}');
       return null;
     }
+  }
+
+  /// GET /api/v1/apps/{appId}/subscriptions/{id}/history
+  ///
+  /// Throws rather than returning an empty list: the detail screen must be able
+  /// to tell "this subscription has no payments" from "the request failed", and
+  /// show the second as an error instead of a reassuring empty state.
+  Future<List<PaymentHistoryEntry>> fetchPaymentHistory(
+    String appId,
+    String subscriptionId, {
+    int limit = 50,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _client.get(
+      '/api/v1/apps/$appId/subscriptions/$subscriptionId/history',
+      queryParameters: {'limit': limit},
+      cancelToken: cancelToken,
+    );
+    final data = response.data as Map<String, dynamic>;
+    return (data['payments'] as List<dynamic>? ?? const [])
+        .map((e) => PaymentHistoryEntry.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// GET /api/v1/apps/{appId}/subscriptions/{id}/risk-timeline
+  ///
+  /// Throws on failure — see [fetchPaymentHistory]. An empty timeline is a real
+  /// answer ("never left SAFE"), so it must not double as the failure signal.
+  Future<List<RiskTimelineEntry>> fetchRiskTimeline(
+    String appId,
+    String subscriptionId, {
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _client.get(
+      '/api/v1/apps/$appId/subscriptions/$subscriptionId/risk-timeline',
+      cancelToken: cancelToken,
+    );
+    final data = response.data as Map<String, dynamic>;
+    return (data['events'] as List<dynamic>? ?? const [])
+        .map((e) => RiskTimelineEntry.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 }

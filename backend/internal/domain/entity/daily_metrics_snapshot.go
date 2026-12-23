@@ -6,8 +6,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// DailyMetricsSnapshot represents a daily snapshot of app metrics
-// These are immutable audit records - never deleted
+// DailyMetricsSnapshot represents a daily snapshot of app metrics.
+//
+// These are DERIVED rows, not audit records: every sync replays the whole series
+// from transactions and overwrites them, and both ResetAppData and ON DELETE
+// CASCADE delete them (ADR-062, F92). The doc comment here used to say "immutable
+// audit records - never deleted", which was never true of any code path.
 type DailyMetricsSnapshot struct {
 	ID                   uuid.UUID
 	AppID                uuid.UUID

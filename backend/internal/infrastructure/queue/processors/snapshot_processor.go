@@ -64,10 +64,16 @@ func (p *SnapshotProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 	// a full_sync carrying one), so the field is present and looks applicable.
 	// Wiring it into the call below would make BackfillHistoricalSnapshots see a
 	// two-day window and then ON CONFLICT DO UPDATE each correct historical
-	// snapshot with one computed from it — a silent, permanent corruption of the
-	// audit trail CLAUDE.md §9 says is never deleted, showing up weeks later as a
-	// cliff in a trend chart. TestSnapshotProcessor_IgnoresTheLookbackWindow
-	// guards this.
+	// snapshot with one computed from it, showing up weeks later as a cliff in a
+	// trend chart. TestSnapshotProcessor_IgnoresTheLookbackWindow guards this.
+	//
+	// Note what the hazard actually is. The overwrite is NOT the problem — this
+	// table is a derived cache and the full replay overwrites every row on every
+	// sync by design (ADR-062, F92; the comment here used to call it an audit
+	// trail "never deleted", which it never was). The problem is the WINDOW: each
+	// day's metrics are cumulative over the transactions up to that day, so a
+	// two-day input set does not yield a subset of the right rows, it yields
+	// wrong ones. Correct replay depends on full history, not on never rewriting.
 	transactions, err := p.txRepo.FindByAppID(ctx, payload.AppID, domainservice.SyncHistoryStart, now)
 	if err != nil {
 		return fmt.Errorf("failed to load transactions: %w", err)

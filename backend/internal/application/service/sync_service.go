@@ -259,9 +259,14 @@ func (s *SyncService) SyncApp(ctx context.Context, appID uuid.UUID) (*SyncResult
 		revenueAtRisk = 0 // Will be calculated by caller if needed
 
 		// Backfill historical snapshots from the app's ENTIRE stored history — see
-		// SyncHistoryStart. Backfill is best-effort (not fatal to the sync), but errors are
-		// logged rather than swallowed: over full history a silent failure would corrupt a
-		// large span of the permanent snapshot audit trail (CLAUDE.md §9).
+		// SyncHistoryStart. The full range is the point: each day is derived from the
+		// transactions UP TO that day, so a narrower input set does not produce a subset
+		// of the same rows, it produces different ones.
+		//
+		// Best-effort (not fatal to the sync), but errors are logged rather than
+		// swallowed. The snapshot table is a derived cache, not an audit trail
+		// (ADR-062, F92) — so a failure here costs no permanent data, but it does leave
+		// a visible gap in every trend and forecast until the next sync fills it.
 		if allTransactions, findErr := s.txRepo.FindByAppID(ctx, appID, domainservice.SyncHistoryStart, now); findErr != nil {
 			logging.FromContext(ctx).Warn("Snapshot backfill skipped — failed to load transactions", zap.String("app_id", appID.String()), zap.Error(findErr))
 		} else if len(allTransactions) > 0 {

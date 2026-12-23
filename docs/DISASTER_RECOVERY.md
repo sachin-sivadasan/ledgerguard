@@ -7,14 +7,39 @@ never cost data again.**
 
 ## 0. What's safe vs lost vs rebuildable
 
+Four classes, not three. The fourth — **re-derived differently** — is the one that
+bit this table before (F92): data that comes back after a re-sync, but not with the
+values it had.
+
 | Asset | Status | Source of truth |
 |---|---|---|
 | All code (backend, frontend, docs) | ✅ safe | GitHub |
 | Firebase Auth users, Hosting, FCM | ✅ safe | Firebase (separate from the host) |
 | Transactions / subscriptions / ledger / earnings | ♻️ **rebuildable** | re-sync from Shopify Partner API (deterministic rebuild — TAD §8) |
-| `daily_metrics_snapshot` history | ❌ lost | point-in-time; not re-derivable — accepted loss |
+| `daily_metrics_snapshot` history | ♻️ **rebuildable** | replayed in full from `transactions` by `BackfillHistoricalSnapshots` on every sync — see the caveat below |
 | Partner-account Shopify tokens (encrypted) | ❌ lost | users **re-connect** their Partner account |
-| Org/team/members, API keys, plan labels, notification prefs, device tokens | ❌ lost | re-provisioned (auto on login / manual) |
+| Org/team/members, plan labels, notification prefs, device tokens | ❌ lost | re-provisioned (auto on login / manual) |
+| `audit_log`, `org_audit_log`, `api_audit_log` | ❌ **lost, unrecoverable** | nothing re-derives an audit record. If anyone must be able to answer "who changed what, when" across the loss window, these are the tables that make it unanswerable |
+| `subscription_events` | ❌ **lost, unrecoverable** | written by Shopify **webhooks**, which are not replayable. The sync rebuilds subscription *state*, never its event history |
+| `daily_insight` | ❌ lost | AI-generated per day; regenerating costs model spend and yields different text |
+| `sync_jobs` | ❌ lost | the record of what ran and when. Harmless to lose, but it means the first post-restore sync has no history to be "catching up" from |
+| `org_invitations` + the invited (not-yet-joined) rows of `org_members` | ❌ lost | pending invites vanish silently; **re-send them**, nobody is notified that they disappeared |
+| `api_keys` — the key VALUE | ❌ **lost, unrecoverable** | stored hashed. Even from a backup you cannot recover the plaintext: every API consumer must be **re-issued a key**, and their integrations break until they are |
+
+> **The snapshot caveat.** The series is rebuildable, and
+> `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins that. But the
+> rebuild derives each day's risk from **charge recency only**, while live operation
+> overwrites *today's* row with the status-reconciled value (`RefreshTodaySnapshot`,
+> Wave 3). A restored series is therefore internally consistent and slightly different
+> from what was on screen: stores that Shopify reported FROZEN or CANCELLED appear in
+> history only once they are also late on a charge. This is the fourth class, and it is
+> not a defect introduced by the restore — the nightly backfill already does it (ADR-062).
+
+> **Corrected 2026-12-24 (F92).** This table used to call the snapshot history
+> "❌ lost — point-in-time; not re-derivable — accepted loss", and listed none of the
+> rows below it. It was wrong in both directions: it mourned a table that rebuilds
+> itself, and said nothing about the audit logs, the webhook-written event history, or
+> the API keys — which are the things that actually do not come back.
 
 ## 1. Provision a new host
 - Ubuntu LTS VPS (Hetzner **new account**, or another provider). Install Docker + Compose plugin.

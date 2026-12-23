@@ -1868,3 +1868,71 @@ today" from "this never runs".
 test: `ApiClient` installs an auth interceptor that calls `FirebaseAuth.instance`, so any test
 making a request through it needs Firebase bootstrapped — disproportionate for a two-line catch
 block.*
+
+---
+
+## ADR-062 — `daily_metrics_snapshot` is a derived cache, not an audit trail (2026-12-24)
+
+**Status:** Accepted · **Finding:** F92 · **Supersedes the "never delete" rule in CLAUDE.md §9**
+
+### Context
+
+Four places called the table immutable and never-deleted: `migrations/000006:1-2` and its
+`COMMENT ON TABLE`, CLAUDE.md §9, the entity doc comment, and `docs/DISASTER_RECOVERY.md`
+§0 — which went further and listed the history as a **permanent accepted loss**.
+
+Four code paths disagree:
+
+| Path | What it does |
+|---|---|
+| `BackfillHistoricalSnapshots` | replays the entire series from `transactions`, `ON CONFLICT (app_id, date) DO UPDATE` — on **every** sync |
+| `RefreshTodaySnapshot` | overwrites today's row again, after `status_sync` |
+| `ResetAppData` | `DELETE FROM daily_metrics_snapshot WHERE app_id = $1`, alongside the other sync artifacts |
+| `app_id REFERENCES apps(id) ON DELETE CASCADE` | deletes it a second way |
+
+So the documented rule had no enforcement anywhere, and the DR plan was mourning a table
+that rebuilds itself.
+
+### Decision
+
+**The table is derived.** The docs change; the code does not.
+
+The reason this is the right way round is that **re-derivability is load-bearing** — it is
+what lets the DR plan say "re-sync it" instead of "restore it", and what makes the nightly
+full-series overwrite safe rather than destructive. Making the code honour the old rule
+would have meant giving up exactly that: a write-once table is one you must back up, and
+one whose historical rows can never be corrected when the derivation improves.
+
+### What this does NOT license
+
+The overwrite is safe; a **narrow input window** is not. Each day's metrics are cumulative
+over the transactions up to that day, so replaying with a two-day lookback does not produce
+a subset of the right rows — it produces wrong ones, in every historical day.
+`SnapshotProcessor` must keep ignoring `payload.LookbackDays`
+(`TestSnapshotProcessor_IgnoresTheLookbackWindow`).
+
+### The fourth loss class: re-derived *differently*
+
+DR §0 classified everything as safe / lost / rebuildable. The snapshot needs a fourth class.
+
+`RefreshTodaySnapshot` writes today's row from the **status-reconciled** subscriptions,
+because the replay knows only charge recency. The next sync's backfill overwrites that row
+with the timing-only derivation — and the backfill's loop runs to the latest transaction
+date, so a day is rewritten exactly when a transaction lands on or after it. For an app
+still transacting, the reconciled value survives about a day.
+
+**Consequence, now written down:** trends older than ~a day are charge-recency-only. A store
+Shopify reported FROZEN or CANCELLED enters the historical series only once it is also late
+on a charge. This is pre-existing behaviour, not a change — it had simply never been stated.
+
+### Evidence
+
+`TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins the load-bearing claim:
+a later replay carrying more transactions reproduces every earlier day exactly. Proved
+binding by mutation (feeding each day the whole transaction set instead of the cumulative
+prefix fails it).
+
+**It does not cover wall-clock leakage**, and says so in its own comment: both replays run
+milliseconds apart, so `snapshotDate` silently replaced by `time.Now()` yields the same
+wrong answer twice and the test stays green — confirmed by mutation. Closing that needs an
+injectable clock on `LedgerService`; logged in `future.md`.

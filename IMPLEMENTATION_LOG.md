@@ -4343,3 +4343,63 @@ nothing else.
 **Verification:** three mutations — restoring the SMALL_DEV_0 guess, making UNSET report 20%,
 and rounding an impossible rate down to DEFAULT_20 instead of refusing — each failing for its
 stated reason.
+
+---
+
+## F92 — the snapshot table was documented as the opposite of what it is (2026-12-24)
+
+Four documents called `daily_metrics_snapshot` an immutable, never-deleted audit trail.
+Four code paths overwrite or delete it, and one of them does so on **every sync**.
+
+`docs/DISASTER_RECOVERY.md` §0 took the claim furthest: it listed the snapshot history as
+a **permanent accepted loss**. The recovery plan was mourning a table that a re-sync
+rebuilds — while saying nothing about the audit logs, the webhook-written
+`subscription_events`, or the API keys, which are the things that genuinely do not come
+back. Wrong in both directions.
+
+### Resolved as: derived cache. The docs change, the code does not.
+
+Re-derivability is the load-bearing property. It is what lets the DR plan say "re-sync it"
+rather than "restore it", and what makes the nightly full-series overwrite safe. Enforcing
+the old rule instead would have meant giving that up: a write-once table is one you must
+back up, and one whose history can never be corrected when the derivation improves.
+
+### The fourth loss class
+
+§0 had three classes — safe / lost / rebuildable. The snapshot needs a fourth:
+**re-derived differently**.
+
+`RefreshTodaySnapshot` writes today's row from the status-reconciled subscriptions; the
+next sync's backfill overwrites it with the timing-only derivation, since the replay knows
+only charge recency. The backfill's loop runs to the latest transaction date, so a day is
+rewritten exactly when a transaction lands on or after it — for an app still transacting,
+the reconciled value lasts about a day.
+
+**So trends older than ~a day are charge-recency-only.** A store Shopify reported FROZEN
+or CANCELLED enters history only once it is also late on a charge. Pre-existing behaviour;
+it had simply never been written down anywhere.
+
+### What the fix does not license
+
+The overwrite is safe; a narrow input window is not. Each day is cumulative over the
+transactions up to it, so a two-day lookback yields wrong rows, not fewer rows.
+`SnapshotProcessor` keeps ignoring `payload.LookbackDays` — the comment there previously
+justified that guard by the audit-trail rule, which was the wrong reason for a right rule.
+
+### Evidence, and its limit
+
+`TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` runs the replay twice, the
+second time with three more stores' worth of later history, and compares every field of
+every shared day. Mutation-proved: feeding each day the whole transaction set instead of
+the cumulative prefix fails it.
+
+It does **not** catch a wall clock creeping into the historical path — both replays happen
+milliseconds apart, so `snapshotDate` replaced by `time.Now()` produces the same wrong
+answer twice and the test stays green. Found by mutating, after the test's first draft
+claimed in its own comment to cover exactly that. The claim is now corrected in the
+comment rather than quietly dropped, and the clock seam that would close it is in
+`future.md`.
+
+**Files:** CLAUDE.md §9, `docs/DISASTER_RECOVERY.md` §0, DATABASE_SCHEMA notes 1 and 4,
+`migrations/000054` (+ a forward-pointer in `000006`), `entity/daily_metrics_snapshot.go`,
+`sync_service.go`, `snapshot_processor.go`, DECISIONS ADR-062, TEST_PLAN C-005.

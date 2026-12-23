@@ -111,8 +111,34 @@ INSERT INTO daily_metrics_snapshot (app_id, date, ...)
 ON CONFLICT (app_id, date) DO UPDATE SET ...
 ```
 - One snapshot per app per day
-- **Never delete** – permanent audit trail
-- Used for trends, AI insights, reconciliation
+- **Derived, not an audit trail.** Every sync replays the ENTIRE series from
+  `transactions` and overwrites it (`BackfillHistoricalSnapshots`). Losing the table
+  costs a re-sync and nothing else, and `ResetAppData` + `ON DELETE CASCADE` both
+  delete it on purpose.
+- Used for trends, forecasting, AI insights, reconciliation
+
+> **Corrected 2026-12-24 (ADR-062, F92).** This section used to read "**Never delete** –
+> permanent audit trail". That was never true of the code: four paths delete or
+> overwrite the table, and the replay is what makes the Reports layer work at all. The
+> claim had spread to `migrations/000006`, the entity doc comment, and
+> `docs/DISASTER_RECOVERY.md` §0, which listed the history as an **accepted permanent
+> loss** — so the recovery plan was mourning a table a re-sync rebuilds.
+>
+> **Re-derivability is the load-bearing property**, not an incidental one: it is the
+> reason the DR plan may say "re-sync it" and the reason the nightly overwrite is safe.
+> `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` pins it — a later
+> replay carrying more transactions must reproduce every earlier day exactly.
+> `payload.LookbackDays` must therefore stay ignored in `SnapshotProcessor`: a narrow
+> window makes the cumulative replay wrong for every historical day, which is a real
+> corruption even though a plain overwrite is not.
+>
+> **One value is genuinely not re-derived: the status correction.**
+> `RefreshTodaySnapshot` rewrites TODAY's row from the status-reconciled subscriptions
+> (Wave 3, after `status_sync`), because the replay knows only charge recency. The next
+> sync's backfill overwrites that row with the timing-only derivation. So a day's
+> reconciled risk survives only until a sync whose transaction history reaches that day
+> — for an app still transacting, about a day. Trends older than that are
+> charge-recency-only by construction. See `docs/designs/05-risk-and-churn.md`.
 
 ### 10. Marketing Site (Next.js)
 ```

@@ -51,7 +51,7 @@ func TestGetAggregateMetrics_ExcludesDemoApps(t *testing.T) {
 	h := NewMetricsHandler(agg, &mockAppRepo{apps: []*entity.App{real, demo}}, &mockPartnerRepoForApp{account: account})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
-	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}))
+	req = req.WithContext(proOrgContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner})))
 
 	rec := httptest.NewRecorder()
 	h.GetAggregateMetrics(rec, req)

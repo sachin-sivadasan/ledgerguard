@@ -104,7 +104,7 @@ func TestGetAggregateMetrics_ZeroSubscriptionsReportsZero(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
 	user := &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}
-	req = req.WithContext(contextWithUser(req.Context(), user))
+	req = req.WithContext(proOrgContext(contextWithUser(req.Context(), user)))
 
 	rec := httptest.NewRecorder()
 	h.GetAggregateMetrics(rec, req)
@@ -223,7 +223,7 @@ func TestGetAggregateMetrics_AFetchFailureIsNotReportedAsZero(t *testing.T) {
 	h := NewMetricsHandler(agg, &mockAppRepo{apps: []*entity.App{ok, broken}}, &mockPartnerRepoForApp{account: account})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
-	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}))
+	req = req.WithContext(proOrgContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner})))
 
 	rec := httptest.NewRecorder()
 	h.GetAggregateMetrics(rec, req)
@@ -275,7 +275,7 @@ func TestGetAggregateMetrics_NoAggregatorIsAnError(t *testing.T) {
 	h := NewMetricsHandler(nil, &mockAppRepo{apps: []*entity.App{app}}, &mockPartnerRepoForApp{account: account})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/aggregate", nil)
-	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner}))
+	req = req.WithContext(proOrgContext(contextWithUser(req.Context(), &entity.User{ID: account.UserID, Role: valueobject.RoleOwner})))
 
 	rec := httptest.NewRecorder()
 	h.GetAggregateMetrics(rec, req)

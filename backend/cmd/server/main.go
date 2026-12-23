@@ -815,10 +815,16 @@ func run() error {
 				txRepo, appRepo, partnerRepo, encryptor, ledgerServiceForQueue,
 				syncJobRepo, lockManager, progressTracker,
 			))
-			processorRegistry.Register(processors.NewStatusProcessor(
+			statusProcessor := processors.NewStatusProcessor(
 				partnerClient, subscriptionRepo, appRepo, partnerRepo, encryptor,
 				syncJobRepo, lockManager, progressTracker,
-			))
+			)
+			if readModelBuilder != nil {
+				// Wave 2 corrects statuses; without this the Revenue API keeps
+				// serving the pre-correction read model built in Wave 1 (F136).
+				statusProcessor.WithReadModelBuilder(readModelBuilder)
+			}
+			processorRegistry.Register(statusProcessor)
 			processorRegistry.Register(processors.NewStoreProcessor(
 				external.NewShopifyStorefrontClient(cfg.Shopify.StorefrontBaseURL), shopRepo, subscriptionRepo,
 				appRepo, partnerRepo, encryptor,

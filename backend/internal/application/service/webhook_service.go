@@ -280,19 +280,31 @@ func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event We
 	oldStatus := sub.Status
 	oldRiskState := sub.RiskState
 
-	// Update subscription status
-	sub.Status = payload.Status
+	// payload.Status is an unvalidated external string, and it used to be
+	// assigned straight to sub.Status. Shopify's AppSubscription enum is wider
+	// than the set we model, so a DECLINED webhook — a payment failure — wrote
+	// a status nothing recognised, which then parsed to ACTIVE and read as SAFE
+	// (F131). Refusing the write is the safe direction: the subscription keeps
+	// the last status we understood, and the next sync reconciles it from
+	// events, rather than the column holding a value no classifier can read.
+	normalized, ok := valueobject.NormalizeShopifyStatus(payload.Status)
+	if !ok {
+		logging.FromContext(ctx).Error("subscription webhook carried a status we do not model — refusing to persist it",
+			zap.String("subscription_id", payload.ID),
+			zap.String("received_status", payload.Status),
+			zap.String("kept_status", sub.Status))
+		return nil
+	}
+
+	sub.Status = string(normalized)
 	sub.UpdatedAt = time.Now().UTC()
 
-	// Update risk state based on new status
-	switch payload.Status {
-	case "ACTIVE":
-		sub.RiskState = valueobject.RiskStateSafe
-	case "CANCELLED", "EXPIRED":
-		sub.RiskState = valueobject.RiskStateChurned
-	case "FROZEN":
-		sub.RiskState = valueobject.RiskStateTwoCyclesMissed
-	}
+	// One classifier (ADR-058). This was a hand-rolled switch that mapped
+	// FROZEN to TWO_CYCLES_MISSED while the canonical engine maps it to at
+	// least ONE_CYCLE_MISSED, so a webhook and a sync disagreed about the same
+	// store — and the switch had no default, leaving risk on its previous value
+	// while the status changed underneath it (F135).
+	sub.RiskState = sub.RiskFromStatusAndTiming(time.Now().UTC())
 
 	// Save updated subscription
 	if err := s.subRepo.Upsert(ctx, sub); err != nil {

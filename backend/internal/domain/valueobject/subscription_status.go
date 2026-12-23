@@ -20,7 +20,52 @@ const (
 	// from this enum until F131 — so ParseSubscriptionStatus coerced it to ACTIVE
 	// and an uninstalled store classified as healthy.
 	SubscriptionStatusUninstalled SubscriptionStatus = "UNINSTALLED"
+	// SubscriptionStatusUnknown - a status we do not model.
+	//
+	// It exists so "we do not know" is representable. It previously was not:
+	// ParseSubscriptionStatus returned ACTIVE for anything unrecognised, and
+	// ACTIVE takes the days-past-due path, so an unmodelled status read as SAFE
+	// for any store charged in the last 30 days — the healthiest verdict for the
+	// case with the least evidence (F131). It answers no to every predicate
+	// below, so it can never be mistaken for a category.
+	SubscriptionStatusUnknown SubscriptionStatus = "UNKNOWN"
 )
+
+// IsKnown reports whether this is a status we model. Callers persisting a
+// status from outside (a webhook payload) should refuse an unknown one rather
+// than writing it to the status column.
+func (s SubscriptionStatus) IsKnown() bool {
+	switch s {
+	case SubscriptionStatusActive, SubscriptionStatusCancelled, SubscriptionStatusFrozen,
+		SubscriptionStatusExpired, SubscriptionStatusPending, SubscriptionStatusUninstalled:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeShopifyStatus maps a status as Shopify's AppSubscription enum
+// spells it onto the set we store, reporting ok=false for anything it does not
+// recognise.
+//
+// Shopify's enum is wider than ours. DECLINED is the one that bites: it is a
+// payment failure, GetLatestSubscriptionStatus already collapses the
+// equivalent EVENT to FROZEN, but the webhook path assigned payload.Status
+// verbatim — so a DECLINED webhook wrote an unmodelled status that then read
+// as SAFE. ACCEPTED is mapped to ACTIVE for the same reason the
+// SUBSCRIPTION_CHARGE_ACCEPTED event is.
+func NormalizeShopifyStatus(s string) (SubscriptionStatus, bool) {
+	switch s {
+	case "DECLINED":
+		return SubscriptionStatusFrozen, true
+	case "ACCEPTED":
+		return SubscriptionStatusActive, true
+	}
+	if parsed := ParseSubscriptionStatus(s); parsed.IsKnown() {
+		return parsed, true
+	}
+	return SubscriptionStatusUnknown, false
+}
 
 // String returns the string representation
 func (s SubscriptionStatus) String() string {
@@ -65,12 +110,9 @@ func ParseSubscriptionStatus(s string) SubscriptionStatus {
 	case "UNINSTALLED":
 		return SubscriptionStatusUninstalled
 	default:
-		// Unknown input is treated as ACTIVE, which makes the timing path decide.
-		// That is a real hazard, not a neutral default: a status this switch does
-		// not know is reported as healthy. The reachable set from
-		// GetLatestSubscriptionStatus is ACTIVE/FROZEN/CANCELLED/UNINSTALLED/PENDING
-		// and all five are now enumerated, so reaching this line means a NEW status
-		// appeared upstream and the switch needs extending (F131).
-		return SubscriptionStatusActive
+		// Anything else — including "" — is UNKNOWN, not ACTIVE. See the comment
+		// on SubscriptionStatusUnknown for why the old default was a hazard
+		// rather than a neutral choice (F131).
+		return SubscriptionStatusUnknown
 	}
 }

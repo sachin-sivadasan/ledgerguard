@@ -24,6 +24,17 @@ type StatusProcessor struct {
 	syncJobRepo  repository.SyncJobRepository
 	lockManager  *queue.LockManager
 	progress     *queue.ProgressTracker
+
+	// Optional. When set, the Revenue API read model is republished after this
+	// wave corrects any status — see the call site for why that matters (F136).
+	readModelBuilder ReadModelRebuilder
+}
+
+// WithReadModelBuilder republishes the Revenue API read model after a status
+// correction. Mirrors TransactionProcessor's setter.
+func (p *StatusProcessor) WithReadModelBuilder(b ReadModelRebuilder) *StatusProcessor {
+	p.readModelBuilder = b
+	return p
 }
 
 func NewStatusProcessor(
@@ -119,6 +130,27 @@ func (p *StatusProcessor) Process(ctx context.Context, payload *queue.SyncJobPay
 				zap.Int("total", len(subscriptions)),
 				zap.Int("updated", updated),
 				zap.Int("failed", failed))
+		}
+	}
+
+	// Republish the Revenue API read model if this wave changed anything.
+	//
+	// ReadModelBuilder.RebuildForApp runs in transaction_sync (full-sync Wave 1)
+	// and nothing re-ran it after this wave, so api_subscription_status was
+	// computed from the PRE-correction rows: a store this wave just moved to
+	// FROZEN was still published to paying API consumers as
+	// is_paid_current_cycle = true until the next night's Wave 1 (F136).
+	//
+	// Only when updated > 0 — with nothing changed the read model already
+	// matches, and a rebuild per app per night is not free.
+	if updated > 0 && p.readModelBuilder != nil {
+		if err := p.readModelBuilder.RebuildForApp(ctx, payload.AppID); err != nil {
+			// Non-fatal, matching Wave 1 — but Warn, because the consequence is
+			// that consumers keep reading the pre-correction values.
+			lg.Warn("failed to republish read model after status correction; the Revenue API will serve pre-correction values until the next rebuild",
+				zap.Int("corrected", updated), zap.Error(err))
+		} else {
+			lg.Info("republished read model after status correction", zap.Int("corrected", updated))
 		}
 	}
 

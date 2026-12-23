@@ -23,6 +23,31 @@
 > *— covered as of 2026-12-23, see the row*)
 > and **Q-035** (its test builds a job type that cannot enter the branch it claims).
 >
+> ### What changed since that audit — 2026-12-23
+>
+> **The sampled figures above were NOT re-estimated.** They were measured with a recorded seed
+> over the 597 ✓ rows as the file stood on 2026-12-21; re-stating them without re-drawing the
+> sample would be the exact failure this banner is about. They still describe the file as of
+> that date.
+>
+> What has been corrected row-by-row since, each with the row itself now carrying the truth
+> rather than the banner carrying it for them:
+>
+> | Rows | Was | Now |
+> |---|---|---|
+> | O-001…O-007 | ✓ for a flow deleted in `76dc996` | struck through, **DELETED CODE** (F114) |
+> | Q-080…Q-084 | ✓ | **NOT TESTED — needs a DB harness** (F115) |
+> | Q-024, Q-062 | ✓ for constants no test uses | ✓ **mechanism only**, with the untested part named (F116) |
+> | FW-065 | claimed the opposite of its own test | corrected to what the test asserts (F113) |
+> | Q-034, Q-090 | ✓ with no test | genuinely covered as of 2026-12-23, with the files cited (F99, F115) |
+> | §10 | unsampled | a table showing which chat modules have tests (F117) |
+>
+> **One guard now runs on every build:** `TestPlanNamesNoDeletedSymbols` fails if this file names
+> a backticked identifier that exists nowhere in the tree. That is the F114 / RC-004 class, and
+> it is the only part of the ✓ column a scan can honestly check — it makes **no** claim about
+> whether a ✓ means the behaviour is tested. Nothing detects the reverse drift, either: a row
+> marked NOT TESTED that later gains a test stays marked. Said plainly rather than implied.
+>
 > **Three systematic causes, not one bad section:**
 > 1. **The app switch was never recorded.** **No test in `frontend-flutter/test/` pumps a real
 >    screen.** Its 20 files are models, parsers and providers plus two using `testWidgets`, and

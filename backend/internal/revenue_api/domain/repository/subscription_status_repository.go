@@ -36,4 +36,19 @@ type SubscriptionStatusRepository interface {
 
 	// DeleteByAppID deletes all subscription statuses for an app (for rebuild)
 	DeleteByAppID(ctx context.Context, appID uuid.UUID) error
+
+	// DeleteStaleByAppID removes this app's rows whose shopify_gid is not in
+	// keepShopifyGIDs, returning how many it deleted.
+	//
+	// The read model is a MIRROR of the write model, and it only ever grew:
+	// rebuildSubscriptionStatuses upserted and never pruned. Since ADR-054
+	// made shopify_gid mutable, every plan change left a row under the retired
+	// GID — and the table's only unique index is (app_id, shopify_gid) while
+	// the domain is indexed non-uniquely, so two rows then share
+	// (app_id, myshopify_domain) and two of the four read paths are wrong for
+	// any store that has ever changed plan (F79).
+	//
+	// An empty keep-set deletes every row for the app, which is correct: no
+	// subscriptions means no rows.
+	DeleteStaleByAppID(ctx context.Context, appID uuid.UUID, keepShopifyGIDs []string) (int64, error)
 }

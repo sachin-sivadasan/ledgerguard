@@ -15,6 +15,12 @@ import (
 
 type mockStatusRepo struct {
 	byGID map[string]*reventity.SubscriptionStatus
+
+	// Prune bookkeeping (F79).
+	prunedKeep   []string
+	pruneCalls   int
+	pruneRemoved int64
+	pruneErr     error
 }
 
 func (m *mockStatusRepo) GetByShopifyGID(_ context.Context, gid string) (*reventity.SubscriptionStatus, error) {
@@ -54,6 +60,14 @@ func (m *mockStatusRepo) GetByAppIDAndRiskState(context.Context, uuid.UUID, valu
 	return nil, nil
 }
 func (m *mockStatusRepo) DeleteByAppID(context.Context, uuid.UUID) error { return nil }
+
+// prunedKeep records what the last prune was told to keep, so a test can
+// assert the read model mirrors the write model (F79).
+func (m *mockStatusRepo) DeleteStaleByAppID(_ context.Context, _ uuid.UUID, keep []string) (int64, error) {
+	m.prunedKeep = keep
+	m.pruneCalls++
+	return m.pruneRemoved, m.pruneErr
+}
 
 type mockAppRepo struct {
 	byID      map[uuid.UUID]*domainentity.App

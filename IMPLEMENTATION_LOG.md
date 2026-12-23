@@ -3875,3 +3875,45 @@ lands.
 
 **Verification:** two mutations — restoring `deleted_at = EXCLUDED.deleted_at`, and making the
 identity gap silent again — each failing for its stated reason.
+
+---
+
+## F79 — the Revenue API read model only ever grew (2026-12-23)
+
+`rebuildSubscriptionStatuses` upserted and never pruned. `DeleteByAppID`, commented *"for
+rebuild"*, had zero callers.
+
+Since ADR-054 made `shopify_gid` mutable on the write model, **every plan change stranded a row
+under the retired GID**. The table's only unique index is `(app_id, shopify_gid)` and the
+domain is indexed non-uniquely, so after one plan change two rows share
+`(app_id, myshopify_domain)` — and two of the four public read paths are then wrong for any
+store that has ever changed plan:
+
+| Read path | Behaviour with a duplicate |
+|---|---|
+| `GetByDomain` | single-row `QueryRow` with **no `ORDER BY`** — Postgres picks |
+| `GetByDomains` / `GetByAppID` | return the store **twice**, two different risk states, no way to tell which is current |
+| `GetByShopifyGID` | correct with the current GID, stale with the retired one |
+
+All HTTP 200, no staleness signal, to paying API consumers.
+
+**Fix:** a new `DeleteStaleByAppID(ctx, appID, keepShopifyGIDs)` removes rows the current
+rebuild did not produce, called straight after the upsert.
+
+Two decisions worth stating:
+- **Prune after, not delete-then-insert.** Deleting first leaves a window where the public API
+  sees an empty read model.
+- **A failed prune is non-fatal.** The fresh rows are already written and correct; stale
+  duplicates persisting is the pre-existing behaviour, so failing the whole rebuild would be a
+  regression. It logs at Error naming the consequence.
+
+An empty keep-set deletes every row for the app — `<> ALL('{}')` is true for all rows — which
+is the right answer for an app with no subscriptions, and is tested rather than left as an
+accident of SQL semantics.
+
+**The usage model is not affected.** Its rows are keyed on the usage-record GID, which is
+immutable per transaction, so they do not accumulate the way a mutable subscription GID does.
+`DeleteBySubscriptionID` still has no callers; left alone.
+
+**Verification:** three mutations — no prune, a keep-set truncated to the first GID (which
+would DELETE live rows), and a fatal prune failure — each failing for its stated reason.

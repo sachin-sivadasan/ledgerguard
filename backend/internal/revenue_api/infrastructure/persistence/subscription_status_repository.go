@@ -252,6 +252,19 @@ func (r *PostgresSubscriptionStatusRepository) DeleteByAppID(ctx context.Context
 	return err
 }
 
+// DeleteStaleByAppID removes rows for this app that the current rebuild did
+// not produce. See the port for why they accumulate (F79).
+func (r *PostgresSubscriptionStatusRepository) DeleteStaleByAppID(ctx context.Context, appID uuid.UUID, keepShopifyGIDs []string) (int64, error) {
+	// <> ALL($2) is true for every row when the array is empty, which deletes
+	// them all — the right answer for an app with no subscriptions.
+	query := `DELETE FROM api_subscription_status WHERE app_id = $1 AND shopify_gid <> ALL($2)`
+	tag, err := r.pool.Exec(ctx, query, appID, keepShopifyGIDs)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (r *PostgresSubscriptionStatusRepository) scanStatus(row pgx.Row) (*entity.SubscriptionStatus, error) {
 	var status entity.SubscriptionStatus
 	var shopName, planName *string

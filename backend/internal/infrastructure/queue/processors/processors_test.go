@@ -164,6 +164,7 @@ func (m *mockSyncJobRepo) completeChildren() {
 type mockAppRepo struct {
 	apps           map[uuid.UUID]*entity.App
 	fullRowUpdated bool // set when the full-row Update is called (a sync must NOT use it)
+	installWrites  []int // every UpdateInstallCount value, in order (F100c)
 }
 
 func (m *mockAppRepo) Create(_ context.Context, _ *entity.App) error { return nil }
@@ -1081,6 +1082,7 @@ func (m *mockTransactionRepo) GetTransactionSummary(_ context.Context, _ uuid.UU
 }
 
 func (m *mockAppRepo) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
+	m.installWrites = append(m.installWrites, count)
 	if a := m.apps[appID]; a != nil {
 		a.InstallCount = count // targeted install-count write (mirrors the Postgres impl)
 	}

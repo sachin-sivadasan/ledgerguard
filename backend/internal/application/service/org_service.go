@@ -18,7 +18,12 @@ import (
 )
 
 var (
-	ErrMemberLimitReached      = errors.New("organization member limit reached for current plan")
+	ErrMemberLimitReached = errors.New("organization member limit reached for current plan")
+	// ErrWebhooksNotInPlan is its own value because a plan that does not
+	// include webhooks is not a team that is too large. ConfigureWebhook
+	// returned ErrMemberLimitReached — one error and one HTTP mapping for two
+	// unrelated conditions, with a comment beside it admitting as much (F107).
+	ErrWebhooksNotInPlan       = errors.New("webhooks are not included in the current plan")
 	ErrAlreadyMember           = errors.New("user is already a member of this organization")
 	ErrCannotRemoveOwner       = errors.New("cannot remove the organization owner")
 	ErrCannotSuspendOwner      = errors.New("cannot suspend the organization owner")
@@ -376,7 +381,7 @@ func (s *OrgService) ConfigureWebhook(ctx context.Context, orgID uuid.UUID, webh
 	}
 
 	if !org.CanUseWebhooks() {
-		return ErrMemberLimitReached // Plan doesn't support webhooks
+		return ErrWebhooksNotInPlan
 	}
 
 	org.WebhookURL = webhookURL

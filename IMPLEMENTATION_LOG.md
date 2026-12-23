@@ -3991,3 +3991,58 @@ unlisted, and `daily_metrics_snapshot` needs a fourth class — CLAUDE.md §9 ca
 never-deleted audit trail while `ResetAppData` deletes it by `app_id` and an `ON DELETE
 CASCADE` is a second path). That is a documentation and product-semantics question, not a
 script change.
+
+---
+
+## F105 / F106 / F107 — the billing state machine (2026-12-23)
+
+Three findings in one subsystem, and the first two are the same shape: a status transition that
+nothing performs.
+
+### F105 — a recovered payment never left HALTED
+
+`ACTIVE` was assigned in **exactly one place tree-wide**, reachable only from
+`subscription.activated`. `handleCharged` called `UpdatePeriod` and nothing else. So:
+
+1. `subscription.activated` → ACTIVE
+2. card fails → `subscription.halted` → HALTED
+3. **retry succeeds** → `subscription.charged` → period advances, status stays **HALTED**
+
+Three surfaces then disagreed about the same paying customer: `GetBillingStatus` filtered
+`status = 'ACTIVE'` and answered `{"plan":"FREE","status":"NONE"}` — telling them they had never
+subscribed, with no amount and nothing to retry from — while `/api/v1/me` still reported their
+paid tier and `/admin/billing` reported HALTED. No notification path references billing at all,
+so the customer was told nothing.
+
+Both halves fixed: a successful charge **activates** (a charge is proof the subscription is
+live), and `GetBillingStatus` falls back to the newest subscription and reports its real status
+rather than treating "not ACTIVE" as "never existed". A genuinely subscription-less user still
+reads FREE/NONE.
+
+### F106 — `COMPLETED` was a status nothing wrote
+
+`subscription.completed` was not among the five routed events and nothing assigned the status
+anywhere, so a subscription that ran its course hit the *unhandled* branch and the row stayed
+ACTIVE **and entitled**. Subscriptions are created with `TotalCount: 120`, so this arrives
+eventually for any subscription that is never cancelled. Now routed, with `Complete()` and a
+drop to FREE — the same treatment as cancellation.
+
+### F107 — a plan refusal reported as a team-size refusal
+
+`ConfigureWebhook` returned `ErrMemberLimitReached` when the plan has no webhooks, with a
+comment beside it admitting as much. **Worse than the finding says:** the handler mapped *every*
+error from it to `500 "failed to configure webhook"`, so the caller could not tell "upgrade your
+plan" from "something broke" — not even the 402 the member-limit path gives.
+`ErrWebhooksNotInPlan` is now its own value and the handler maps it to 402.
+
+### Verification
+
+Four mutations, each failing for its stated reason: `handleCharged` back to `UpdatePeriod`,
+`subscription.completed` unrouted, `GetBillingStatus` back to FREE/NONE, and
+`ErrWebhooksNotInPlan` aliased to `ErrMemberLimitReached`.
+
+**Two of my own mutations missed first and had to be redone.** The `UpdatePeriod` one replaced
+the string's first occurrence, which is in `handleActivated` — so it broke activation instead of
+charging, and the test passed. The alias one didn't match the gofmt-aligned declaration at all.
+A mutation that doesn't apply is indistinguishable from a test that doesn't bind, so both were
+re-run scoped to the right place.

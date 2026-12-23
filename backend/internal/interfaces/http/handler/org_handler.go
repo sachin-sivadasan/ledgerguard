@@ -468,6 +468,14 @@ func (h *OrgHandler) ConfigureWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.orgService.ConfigureWebhook(r.Context(), org.ID, req.URL, user.ID); err != nil {
+		// A plan that does not include webhooks is a billing condition, not a
+		// server fault. Every error here mapped to 500 "failed to configure
+		// webhook", so the caller could not tell "upgrade your plan" from
+		// "something broke" (F107).
+		if errors.Is(err, service.ErrWebhooksNotInPlan) {
+			writeJSONError(w, http.StatusPaymentRequired, err.Error())
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, "failed to configure webhook")
 		return
 	}

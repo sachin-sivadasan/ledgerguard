@@ -19,7 +19,7 @@ enum EventType {
 
 class AppEvent {
   final String id;
-  final DateTime date;
+  final DateTime? date;
   final EventType type;
   final String appId;
   final String storeDomain;
@@ -29,7 +29,7 @@ class AppEvent {
 
   const AppEvent({
     required this.id,
-    required this.date,
+    this.date,
     required this.type,
     required this.appId,
     required this.storeDomain,
@@ -41,8 +41,7 @@ class AppEvent {
   factory AppEvent.fromJson(Map<String, dynamic> json) {
     return AppEvent(
       id: json['id'].toString(),
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: DateTime.tryParse(json['date'] as String? ?? ''),
       type: _parseEventType(json['type'] as String? ?? ''),
       appId: json['app_id'].toString(),
       storeDomain: json['store_domain'] as String? ?? '',

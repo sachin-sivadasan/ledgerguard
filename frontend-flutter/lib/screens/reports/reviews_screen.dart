@@ -17,6 +17,7 @@ import '../../widgets/lg_empty_state.dart';
 import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_service_unavailable.dart';
+import '../../core/utils/nullable_dates.dart';
 
 const _starColor = LgColors.starRating;
 
@@ -400,7 +401,7 @@ class _ReviewRow extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                dateFmt.format(review.date),
+                formatOrDash(review.date, dateFmt),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: LgColors.textSecondary,
                 ),

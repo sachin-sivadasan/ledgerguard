@@ -12,9 +12,9 @@ class Subscription {
   final SubscriptionStatus status;
   final RiskState riskState;
   final BillingInterval billingInterval;
-  final DateTime periodEnd;
-  final DateTime expectedNextCharge;
-  final DateTime createdAt;
+  final DateTime? periodEnd;
+  final DateTime? expectedNextCharge;
+  final DateTime? createdAt;
 
   const Subscription({
     required this.id,
@@ -25,9 +25,9 @@ class Subscription {
     required this.status,
     required this.riskState,
     required this.billingInterval,
-    required this.periodEnd,
-    required this.expectedNextCharge,
-    required this.createdAt,
+    this.periodEnd,
+    this.expectedNextCharge,
+    this.createdAt,
   });
 
   factory Subscription.fromJson(Map<String, dynamic> json) {
@@ -59,10 +59,15 @@ class Subscription {
     return BillingInterval.monthly;
   }
 
-  static DateTime _parseDate(dynamic value) {
-    if (value == null) return DateTime.now();
-    if (value is String) return DateTime.tryParse(value) ?? DateTime.now();
-    return DateTime.now();
+  /// Null when the server sent no usable date.
+  ///
+  /// This returned DateTime.now() three ways, so a subscription with no
+  /// created_at read as created TODAY — and sorted as the newest customer in
+  /// the list. A date is a business fact on these screens; "today" is the one
+  /// value that is never a harmless guess for one that is absent.
+  static DateTime? _parseDate(dynamic value) {
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
 
   static SubscriptionStatus _parseStatus(String s) {

@@ -3,8 +3,8 @@ enum EarningStatus { pending, available, paidOut }
 class EarningPeriod {
   final String id;
   final String month;
-  final DateTime startDate;
-  final DateTime endDate;
+  final DateTime? startDate;
+  final DateTime? endDate;
   final int grossCents;
   final int shopifyCutCents;
   final int netEarningsCents;
@@ -14,8 +14,8 @@ class EarningPeriod {
   const EarningPeriod({
     required this.id,
     required this.month,
-    required this.startDate,
-    required this.endDate,
+    this.startDate,
+    this.endDate,
     required this.grossCents,
     required this.shopifyCutCents,
     required this.netEarningsCents,
@@ -27,13 +27,15 @@ class EarningPeriod {
     // The live /earnings endpoint returns per-date rows shaped as
     // {date, total_amount_cents} (net earning for that day), while demo/mock
     // and any richer source use {month, start_date, gross_cents, ...}. Accept both.
+    // No DateTime.now() fallback: an earning period with no date is not an
+    // earning period dated today. Null flows through to the sort (undated
+    // last) and the display (an em dash).
     final dateStr = json['date'] as String?;
-    final fallbackDate = dateStr ?? DateTime.now().toIso8601String();
     return EarningPeriod(
       id: json['id']?.toString() ?? dateStr ?? '',
       month: json['month'] as String? ?? '',
-      startDate: DateTime.parse(json['start_date'] as String? ?? fallbackDate),
-      endDate: DateTime.parse(json['end_date'] as String? ?? fallbackDate),
+      startDate: DateTime.tryParse(json['start_date'] as String? ?? dateStr ?? ''),
+      endDate: DateTime.tryParse(json['end_date'] as String? ?? dateStr ?? ''),
       grossCents: json['gross_cents'] as int? ?? 0,
       shopifyCutCents: json['shopify_cut_cents'] as int? ?? 0,
       netEarningsCents:
@@ -232,18 +234,17 @@ class EarningsStatus {
 }
 
 class UpcomingAvailability {
-  final DateTime date;
+  final DateTime? date;
   final int amountCents;
 
   const UpcomingAvailability({
-    required this.date,
+    this.date,
     required this.amountCents,
   });
 
   factory UpcomingAvailability.fromJson(Map<String, dynamic> json) {
     return UpcomingAvailability(
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: DateTime.tryParse(json['date'] as String? ?? ''),
       amountCents: json['amount_cents'] as int? ?? 0,
     );
   }

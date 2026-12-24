@@ -4820,3 +4820,56 @@ The other apparent miss was my grep pattern, not the test — it had failed corr
 
 `WEBHOOK_VERIFY_MODE` defaults to `off` and no token exists until one is minted, so none of
 this runs until it is deliberately enabled, one app at a time.
+
+---
+
+## All 18 date fabrications removed (2026-12-24)
+
+`?? DateTime.now()` on a parsed date did three wrong things at once, which is why undoing it
+needed three separate decisions rather than one substitution:
+
+| The default made it | Decision taken |
+|---|---|
+| render as having happened **today** | an em dash |
+| sort as the **most recent** row in its list | **last**, in both directions |
+| count inside **"last 7 days"** ranges | **excluded** |
+
+All three live in `lib/core/utils/nullable_dates.dart`, taken once so every list answers the
+same way. A default that is wrong consistently is still easier to reason about than one that
+varies per screen.
+
+### Undated-last is not symmetric, deliberately
+
+"Oldest first" does not mean "unknown is oldest". An absent date is not an extreme value, it
+is the absence of one, and putting it at either end of a range asserts something about it.
+Last is where a reader expects leftovers, in both directions —
+`compareDatesUndatedLast(..., descending: false)` still sinks nulls, and a mutation that
+makes the placement follow the sort direction is caught.
+
+### One of them is a credential check
+
+`OrgInvitation.isExpired` was `DateTime.now().isAfter(expiresAt)`. With a nullable expiry it
+had to choose, and it fails **closed**: an invitation with no readable expiry counts as
+expired. Accepting one adds a person to an organization, the field is always server-supplied,
+so null means a malformed payload — and the safe reading of "we cannot tell when this stops
+being valid" is that it already has. The other way keeps an invitation alive exactly when we
+have lost track of its lifetime.
+
+### The nineteenth is not a defect
+
+`ChatMessage`'s `timestamp ?? DateTime.now()` stamps a message being created now. A real
+"now", not a fallback for an absent value. Left alone — and that is precisely why the guard
+has an allow-list rather than a blanket ban: a reviewer seeing the pattern in the tree needs
+to be able to tell which kind it is.
+
+### Why this was worth not rushing
+
+The first attempt, earlier the same day, was reverted. Making the fields nullable produced 30
+errors, and the shape of them was the finding: **ten were sorts and filters, not display**.
+Substituting a placeholder string everywhere would have compiled, looked complete, and
+silently changed row ordering in five lists and the membership of two date-range counts.
+
+`TestNoNowFallback` discovers new instances by walking `lib/`, rather than listing known
+ones — the F73 lesson, where guards written per known finder could not catch the finder
+nobody named. Mutation-proved both ways: reintroducing a fallback is caught, and narrowing
+the walk so it scans almost nothing is caught too.

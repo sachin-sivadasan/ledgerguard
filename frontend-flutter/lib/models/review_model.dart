@@ -6,7 +6,7 @@ class AppReview {
   final String author;
   final int rating;
   final String text;
-  final DateTime date;
+  final DateTime? date;
   final ReviewSentiment sentiment;
   final String location;
   final String timeUsing;
@@ -17,7 +17,7 @@ class AppReview {
     required this.author,
     required this.rating,
     required this.text,
-    required this.date,
+    this.date,
     required this.sentiment,
     this.location = '',
     this.timeUsing = '',
@@ -30,8 +30,7 @@ class AppReview {
       author: json['author'] as String? ?? '',
       rating: json['rating'] as int? ?? 0,
       text: json['text'] as String? ?? '',
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: DateTime.tryParse(json['date'] as String? ?? ''),
       sentiment: _parseSentiment(json['sentiment'] as String? ?? 'NEUTRAL'),
       location: json['location'] as String? ?? '',
       timeUsing: json['time_using'] as String? ?? '',

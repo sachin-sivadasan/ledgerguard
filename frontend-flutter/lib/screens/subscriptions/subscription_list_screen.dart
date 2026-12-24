@@ -16,6 +16,7 @@ import '../../widgets/lg_page.dart';
 import '../../widgets/lg_risk_badge.dart';
 import '../../widgets/lg_search_field.dart';
 import '../../widgets/lg_status_badge.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class SubscriptionListScreen extends StatefulWidget {
   const SubscriptionListScreen({super.key});
@@ -203,7 +204,7 @@ class _SubscriptionListScreenState extends State<SubscriptionListScreen>
                     DataCell(Text(sub.priceFormatted)),
                     DataCell(LgStatusBadge(status: sub.status)),
                     DataCell(LgRiskBadge(riskState: sub.riskState)),
-                    DataCell(Text(dateFmt.format(sub.expectedNextCharge))),
+                    DataCell(Text(formatOrDash(sub.expectedNextCharge, dateFmt))),
                   ],
                 );
               }).toList(),

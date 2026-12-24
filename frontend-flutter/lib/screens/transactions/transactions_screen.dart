@@ -15,6 +15,7 @@ import '../../widgets/lg_data_table.dart';
 import '../../widgets/lg_empty_state.dart';
 import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class TransactionsScreen extends StatefulWidget {
   const TransactionsScreen({super.key});
@@ -161,7 +162,7 @@ class _TransactionsScreenState extends State<TransactionsScreen>
               ],
               rows: txns.map((txn) {
                 return DataRow(cells: [
-                  DataCell(Text(dateFmt.format(txn.date))),
+                  DataCell(Text(formatOrDash(txn.date, dateFmt))),
                   DataCell(Text(txn.shopDomain.replaceAll('.myshopify.com', ''))),
                   DataCell(LgBadge(label: txn.chargeTypeLabel, tone: _typeTone(txn.chargeType))),
                   DataCell(Text(_appName(txn.appId))),

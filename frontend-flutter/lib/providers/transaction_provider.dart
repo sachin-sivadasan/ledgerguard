@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../models/transaction_model.dart';
 import '../services/transaction_service.dart';
+import '../core/utils/nullable_dates.dart';
 
 class TransactionProvider extends ChangeNotifier {
   final TransactionService _transactionService;
@@ -113,7 +114,7 @@ class TransactionProvider extends ChangeNotifier {
           .toList();
     }
 
-    list.sort((a, b) => b.date.compareTo(a.date));
+    list.sort((a, b) => compareDatesUndatedLast(a.date, b.date));
     return list;
   }
 

@@ -9,14 +9,14 @@ class Organization {
   final String name;
   final String slug;
   final String planTier;
-  final DateTime createdAt;
+  final DateTime? createdAt;
 
   const Organization({
     required this.id,
     required this.name,
     required this.slug,
     required this.planTier,
-    required this.createdAt,
+    this.createdAt,
   });
 
   factory Organization.fromJson(Map<String, dynamic> json) {
@@ -28,8 +28,7 @@ class Organization {
       // not "", which then reaches user-facing copy as a blank plan name
       // (F110).
       planTier: _tierOrFree(json['plan_tier']),
-      createdAt: DateTime.parse(
-          json['created_at'] as String? ?? DateTime.now().toIso8601String()),
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
     );
   }
 
@@ -90,7 +89,7 @@ class OrgMember {
   final String userId;
   final String role;
   final String status;
-  final DateTime joinedAt;
+  final DateTime? joinedAt;
   final DateTime? suspendedAt;
 
   const OrgMember({
@@ -98,7 +97,7 @@ class OrgMember {
     required this.userId,
     required this.role,
     required this.status,
-    required this.joinedAt,
+    this.joinedAt,
     this.suspendedAt,
   });
 
@@ -108,8 +107,7 @@ class OrgMember {
       userId: json['user_id'] as String? ?? '',
       role: json['role'] as String? ?? 'VIEWER',
       status: json['status'] as String? ?? 'ACTIVE',
-      joinedAt: DateTime.parse(
-          json['joined_at'] as String? ?? DateTime.now().toIso8601String()),
+      joinedAt: DateTime.tryParse(json['joined_at'] as String? ?? ''),
       suspendedAt: json['suspended_at'] != null
           ? DateTime.parse(json['suspended_at'] as String)
           : null,
@@ -140,14 +138,14 @@ class OrgInvitation {
   final String email;
   final String role;
   final String token;
-  final DateTime expiresAt;
+  final DateTime? expiresAt;
 
   const OrgInvitation({
     required this.id,
     required this.email,
     required this.role,
     required this.token,
-    required this.expiresAt,
+    this.expiresAt,
   });
 
   factory OrgInvitation.fromJson(Map<String, dynamic> json) {
@@ -156,12 +154,20 @@ class OrgInvitation {
       email: json['email'] as String? ?? '',
       role: json['role'] as String? ?? 'VIEWER',
       token: json['token'] as String? ?? '',
-      expiresAt: DateTime.parse(
-          json['expires_at'] as String? ?? DateTime.now().toIso8601String()),
+      expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
     );
   }
 
-  bool get isExpired => DateTime.now().isAfter(expiresAt);
+  /// An invitation with no readable expiry counts as EXPIRED.
+  ///
+  /// This is a credential: accepting it adds someone to an organization. The
+  /// field is server-supplied and always sent, so null means a malformed or
+  /// unparseable payload — and the safe reading of "we cannot tell when this
+  /// stops being valid" is that it already has. Failing the other way would
+  /// keep an invitation alive precisely when we have lost track of its
+  /// lifetime.
+  bool get isExpired =>
+      expiresAt == null || DateTime.now().isAfter(expiresAt!);
 }
 
 class OrgAuditEntry {
@@ -171,7 +177,7 @@ class OrgAuditEntry {
   final String? targetType;
   final String? targetId;
   final Map<String, dynamic>? metadata;
-  final DateTime createdAt;
+  final DateTime? createdAt;
 
   const OrgAuditEntry({
     required this.id,
@@ -180,7 +186,7 @@ class OrgAuditEntry {
     this.targetType,
     this.targetId,
     this.metadata,
-    required this.createdAt,
+    this.createdAt,
   });
 
   factory OrgAuditEntry.fromJson(Map<String, dynamic> json) {
@@ -191,8 +197,7 @@ class OrgAuditEntry {
       targetType: json['target_type'] as String?,
       targetId: json['target_id'] as String?,
       metadata: json['metadata'] as Map<String, dynamic>?,
-      createdAt: DateTime.parse(
-          json['created_at'] as String? ?? DateTime.now().toIso8601String()),
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
     );
   }
 

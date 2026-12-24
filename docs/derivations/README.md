@@ -32,6 +32,7 @@ from the code, never from memory, and reviewed before publishing.
 | [free-to-paid.md](free-to-paid.md) | What a plan tier is, what it gates, and what happens when payment stops — paying moves exactly one gate, and that one answers 501 | `1a50d01`, 2026-12-21 · **re-verified `de15eef`, 12-24** |
 | [shopify-webhook-ingress.md](shopify-webhook-ingress.md) | What a Shopify webhook is allowed to change, given that it names the *shop* and never the *app* — what one crafted delivery achieves end to end, what self-heals and what does not, and why the missing app identity and the missing HMAC are one decision | `5a066fb`, 2026-12-24 |
 | [audit-trail.md](audit-trail.md) | What is recorded about who did what, why three separate tables do it, and which actions leave no record — including the most destructive one, which left none at all until a reader and a writer were both added on the same day | `feat/audit-evidence`, 2026-12-24 |
+| [authentication.md](authentication.md) | How a request proves who it is — and why a stolen password is currently enough to prove anything the product can be asked, including wiping any customer's data | `383a92c`, 2026-12-24 |
 
 > **The anchor column was wrong for four consecutive rows until 2026-12-24.** Each carried the
 > *next* file's commit — `identity-and-keys` showed `durability`'s, and so on down to

@@ -40,9 +40,16 @@ class ChurnTrendPoint {
 
   ChurnTrendPoint({required this.date, required this.churnRate});
 
-  factory ChurnTrendPoint.fromJson(Map<String, dynamic> json) {
+  /// Null when the row carries no usable date.
+  ///
+  /// This defaulted to `DateTime.now()`, which puts a fabricated point at the
+  /// right-hand edge of the trend — exactly where a reader looks for "now". A
+  /// gap in the series is true; an invented datum is not. Callers drop nulls.
+  static ChurnTrendPoint? fromJson(Map<String, dynamic> json) {
+    final d = _parseDate(json['date'] as String?);
+    if (d == null) return null;
     return ChurnTrendPoint(
-      date: _parseDate(json['date'] as String?) ?? DateTime.now(),
+      date: d,
       churnRate: ((json['churnRate'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0),
     );
   }
@@ -88,6 +95,7 @@ class ChurnReport {
       trend: (json['trend'] as List<dynamic>?)
               ?.map((e) =>
                   ChurnTrendPoint.fromJson(e as Map<String, dynamic>))
+              .whereType<ChurnTrendPoint>()
               .toList() ??
           [],
       stores: stores,

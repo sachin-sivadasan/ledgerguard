@@ -15,9 +15,11 @@ import (
 )
 
 type webhookSubRepo struct {
-	byGID   map[string]*entity.Subscription
-	upserts []*entity.Subscription
-	findErr error
+	byGID       map[string]*entity.Subscription
+	byDomain    map[string]*entity.Subscription
+	byAppDomain map[string]*entity.Subscription
+	upserts     []*entity.Subscription
+	findErr     error
 }
 
 func (r *webhookSubRepo) Upsert(_ context.Context, s *entity.Subscription) error {
@@ -39,8 +41,18 @@ func (r *webhookSubRepo) FindByShopifyGID(_ context.Context, gid string) (*entit
 	}
 	return nil, persistence.ErrSubscriptionNotFound
 }
-func (r *webhookSubRepo) FindByAppIDAndDomain(context.Context, uuid.UUID, string) (*entity.Subscription, error) {
-	return nil, nil
+
+// byAppDomain lets a test hold two subscriptions for the SAME shop under
+// DIFFERENT apps, which is what proves an uninstall touches only the app its
+// token named.
+func (r *webhookSubRepo) FindByAppIDAndDomain(_ context.Context, appID uuid.UUID, domain string) (*entity.Subscription, error) {
+	if s, ok := r.byAppDomain[appID.String()+"|"+domain]; ok {
+		return s, nil
+	}
+	if s, ok := r.byDomain[domain]; ok {
+		return s, nil
+	}
+	return nil, persistence.ErrSubscriptionNotFound
 }
 func (r *webhookSubRepo) FindByRiskState(context.Context, uuid.UUID, valueobject.RiskState) ([]*entity.Subscription, error) {
 	return nil, nil
@@ -66,14 +78,29 @@ func (r *webhookSubRepo) GetPriceStats(context.Context, uuid.UUID) (*repository.
 
 type webhookAppRepo struct {
 	byPartnerAppID map[string][]*entity.App
+	byID           map[uuid.UUID]*entity.App
 }
 
 func (r *webhookAppRepo) Create(context.Context, *entity.App) error { return nil }
-func (r *webhookAppRepo) FindByID(context.Context, uuid.UUID) (*entity.App, error) {
+func (r *webhookAppRepo) FindByID(_ context.Context, id uuid.UUID) (*entity.App, error) {
+	if a, ok := r.byID[id]; ok {
+		return a, nil
+	}
 	return nil, persistence.ErrAppNotFound
 }
+
+// Returns every app the stub knows, rather than nil.
+//
+// nil made a whole class of mutation inert: any bug that reached for "all the
+// apps" instead of the one the token named resolved to an empty slice here and
+// the test passed. A stub that returns nothing cannot distinguish code that
+// asks for nothing from code that asks for everything.
 func (r *webhookAppRepo) FindByPartnerAccountID(context.Context, uuid.UUID) ([]*entity.App, error) {
-	return nil, nil
+	var all []*entity.App
+	for _, a := range r.byID {
+		all = append(all, a)
+	}
+	return all, nil
 }
 func (r *webhookAppRepo) FindByPartnerAppID(context.Context, uuid.UUID, string) (*entity.App, error) {
 	return nil, persistence.ErrAppNotFound

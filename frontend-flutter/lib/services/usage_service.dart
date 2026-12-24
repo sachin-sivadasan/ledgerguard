@@ -37,9 +37,16 @@ class UsageTrendPoint {
 
   UsageTrendPoint({required this.date, required this.usageCents});
 
-  factory UsageTrendPoint.fromJson(Map<String, dynamic> json) {
+  /// Null when the row carries no usable date.
+  ///
+  /// This defaulted to `DateTime.now()`, which puts a fabricated point at the
+  /// right-hand edge of the trend — exactly where a reader looks for "now". A
+  /// gap in the series is true; an invented datum is not. Callers drop nulls.
+  static UsageTrendPoint? fromJson(Map<String, dynamic> json) {
+    final d = _parseDate(json['date'] as String?);
+    if (d == null) return null;
     return UsageTrendPoint(
-      date: _parseDate(json['date'] as String?) ?? DateTime.now(),
+      date: d,
       usageCents: (json['usageCents'] as num?)?.toInt() ?? 0,
     );
   }
@@ -80,6 +87,8 @@ class UsageReport {
       chargesCount: (json['chargesCount'] as num?)?.toInt() ?? 0,
       trend: (json['trend'] as List<dynamic>?)
               ?.map((e) => UsageTrendPoint.fromJson(e as Map<String, dynamic>))
+              .whereType<UsageTrendPoint>()
+              .whereType<UsageTrendPoint>()
               .toList() ??
           [],
       stores: stores,

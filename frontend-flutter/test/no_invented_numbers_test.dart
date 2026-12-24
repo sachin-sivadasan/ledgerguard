@@ -4,7 +4,14 @@ import 'package:ledgerguard_flutter/models/analytics_model.dart';
 import 'package:ledgerguard_flutter/models/earning_model.dart';
 import 'package:ledgerguard_flutter/providers/earnings_provider.dart';
 import 'package:ledgerguard_flutter/services/earnings_service.dart';
+import 'package:ledgerguard_flutter/services/active_customers_service.dart';
+import 'package:ledgerguard_flutter/services/churn_service.dart';
 import 'package:ledgerguard_flutter/services/metrics_service.dart';
+import 'package:ledgerguard_flutter/services/mrr_report_service.dart';
+import 'package:ledgerguard_flutter/services/retention_service.dart';
+import 'package:ledgerguard_flutter/services/revenue_at_risk_service.dart';
+import 'package:ledgerguard_flutter/services/usage_service.dart';
+import 'package:ledgerguard_flutter/services/usage_trends_service.dart';
 
 /// Numbers the client invented when the server gave it none.
 ///
@@ -75,6 +82,28 @@ void main() {
               'churned \$500 drew four empty bars and reported a quiet month. '
               'Attribution is the entire reason anyone opens that chart, and '
               'it was the part being invented.');
+    });
+  });
+
+  // The seven report trend series are the same shape as MrrSnapshot: a row with
+  // no usable date became a point dated today, at the right-hand edge of the
+  // chart. All seven are checked, not one representative, because they were
+  // fixed in a single mechanical pass and that is exactly where one gets missed.
+  group('report trend series drop undated rows', () {
+    test('every trend point parser refuses a dateless row', () {
+      expect(ChurnTrendPoint.fromJson({'churnRate': 0.1}), isNull);
+      expect(UsageTrendPoint.fromJson({'usageCents': 100}), isNull);
+      expect(UsageWeekPoint.fromJson({'usageCents': 100}), isNull);
+      expect(RetentionTrendPoint.fromJson({'retentionRate': 0.9}), isNull);
+      expect(RevenueAtRiskTrendPoint.fromJson({'atRiskCents': 100}), isNull);
+      expect(ActiveTrendPoint.fromJson({'activeCount': 5}), isNull);
+      expect(MrrTrendPoint.fromJson({'mrrCents': 100}), isNull);
+    });
+
+    test('a dated row is still parsed', () {
+      final p = MrrTrendPoint.fromJson({'date': '2026-11-01', 'mrrCents': 100});
+      expect(p, isNotNull);
+      expect(p!.date.year, 2026);
     });
   });
 

@@ -65,12 +65,16 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                   WebhookIdentity middleware and placed on the request context
                   backend/internal/interfaces/http/middleware/webhook_identity.go
                   backend/migrations/000055_app_webhook_token.up.sql
-                  ⚠ STILL UNWIRED at the consumer end, deliberately.
-                    appGIDFromWebhook continues to return "" (:368-375), so ⑧ and
-                    ⑨ remain inert even on a verified delivery. Reading the app
-                    from context is a separate change because it wakes
-                    ProcessAppUninstalled, which soft-deletes subscriptions and
-                    fires churn alerts and has never executed once.
+                  ⚠ WIRED 2026-12-24. The verified app reaches the service as
+                    WebhookEvent.VerifiedAppID, and appsForVerifiedEvent resolves
+                    it — appGIDFromWebhook is gone. ⑧ and ⑨ can now act, which
+                    they never could in the whole of F80's life.
+                  ⚠ The resolution TIGHTENED while it was being fixed. Both
+                    handlers used to call FindAllByPartnerAppID, which returns
+                    every app sharing a partner_app_id ACROSS ACCOUNTS; the loop
+                    now runs at most once, over the single app the token named.
+                    That hazard never fired only because the lookup never
+                    matched, so the inertness was hiding it.
                   ⟹ ADD (what it replaced): appGIDFromWebhook, which returns "" and logs that the
                   handler cannot act, naming F74
                   backend/internal/application/service/webhook_service.go:368-375

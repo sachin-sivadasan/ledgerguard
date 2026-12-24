@@ -1691,6 +1691,9 @@ sides move together.
 | C-021 | A chart point with no date is **dropped**, not dated today — an undated datum would land at the right-hand edge where a reader looks for "now" | `no_invented_numbers_test.dart` | ✓ mutation-verified |
 | C-022 | The fee calculator does not invent a payment-processing rate | `no_invented_numbers_test.dart` | ✓ mutation-verified (reinstating 2.9% trips it) |
 | C-023 | The MRR movement breakdown is empty rather than derived from a net delta — a deletion, so the test pins the absence | `no_invented_numbers_test.dart` | ✓ (no mutation: no behaviour remains to break) |
+| C-024 | The uninstall handler acts on the **verified** app and soft-deletes only that app's subscription for the shop — not every app sharing a `partner_app_id` across accounts | `service.TestAppUninstalled_ActsOnTheVerifiedApp`, `..._TouchesOnlyTheNamedApp` | ✓ mutation-verified (falling back to all the account's apps reports `another app's subscription for the same shop`) |
+| C-025 | An unverified delivery resolves to no app, writes nothing, and **says so** | `service.TestAppsForVerifiedEvent_RefusesAndSaysSoWithoutAVerifiedApp`, `..._WritesNothingWithoutAppIdentity` | ✓ mutation-verified |
+| C-026 | `WebhookEvent` carries no bare `AppID` — only `VerifiedAppID`, read by reflection over the real struct | `service.TestWebhookEvent_HasNoBareAppIDField` | ✓ (the previous version marshalled a hand-built literal and could only find what it listed) |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

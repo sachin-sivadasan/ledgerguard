@@ -38,9 +38,16 @@ class UsageWeekPoint {
 
   UsageWeekPoint({required this.weekStart, required this.usageCents});
 
-  factory UsageWeekPoint.fromJson(Map<String, dynamic> json) {
+  /// Null when the row carries no usable date.
+  ///
+  /// This defaulted to `DateTime.now()`, which puts a fabricated point at the
+  /// right-hand edge of the trend — exactly where a reader looks for "now". A
+  /// gap in the series is true; an invented datum is not. Callers drop nulls.
+  static UsageWeekPoint? fromJson(Map<String, dynamic> json) {
+    final d = _parseDate(json['weekStart'] as String?);
+    if (d == null) return null;
     return UsageWeekPoint(
-      weekStart: _parseDate(json['weekStart'] as String?) ?? DateTime.now(),
+      weekStart: d,
       usageCents: (json['usageCents'] as num?)?.toInt() ?? 0,
     );
   }
@@ -76,6 +83,8 @@ class UsageTrendsReport {
       activeStores: (json['activeStores'] as num?)?.toInt() ?? 0,
       weeklyTrend: (json['weeklyTrend'] as List<dynamic>?)
               ?.map((e) => UsageWeekPoint.fromJson(e as Map<String, dynamic>))
+              .whereType<UsageWeekPoint>()
+              .whereType<UsageWeekPoint>()
               .toList() ??
           [],
       stores: (json['stores'] as List<dynamic>?)

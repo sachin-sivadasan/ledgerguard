@@ -35,7 +35,9 @@ func ResponseLogger(next http.Handler) http.Handler {
 		next.ServeHTTP(rw, r)
 		logging.FromContext(r.Context()).Info("request completed",
 			zap.String("method", r.Method),
-			zap.String("path", r.URL.Path),
+			// Redacted, not raw: a webhook delivery carries its credential in
+			// the path (F74), and this line runs on every request.
+			zap.String("path", redactWebhookToken(r.URL.Path)),
 			zap.Int("status", rw.statusCode),
 			zap.Duration("duration", time.Since(start).Round(time.Millisecond)),
 			zap.Int("bytes", rw.bytesWritten))

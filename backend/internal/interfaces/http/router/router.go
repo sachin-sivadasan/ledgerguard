@@ -32,44 +32,51 @@ type Config struct {
 	DeviceHandler                  *handler.DeviceHandler
 	InsightHandler                 *handler.InsightHandler
 	WebhookHandler                 *handler.WebhookHandler
-	BillingHandler                 *handler.BillingHandler
-	ReviewHandler                  *handler.ReviewHandler
-	APIKeyHandler                  *apikeyhandler.APIKeyHandler
-	QueueSyncHandler               *handler.QueueSyncHandler
-	AdminHandler                   *handler.AdminHandler
-	TransactionHandler             *handler.TransactionHandler
-	StoreHandler                   *handler.StoreHandler
-	EventHandler                   *handler.EventHandler
-	CohortHandler                  *handler.CohortHandler
-	ForecastHandler                *handler.ForecastHandler
-	RevenueAtRiskHandler           *handler.RevenueAtRiskHandler
-	ChurnHandler                   *handler.ChurnHandler
-	RetentionHandler               *handler.RetentionHandler
-	MRRReportHandler               *handler.MRRReportHandler
-	ActiveCustomersReportHandler   *handler.ActiveCustomersReportHandler
-	EarningsReportHandler          *handler.EarningsReportHandler
-	RevenueMixReportHandler        *handler.RevenueMixReportHandler
-	UsageReportHandler             *handler.UsageReportHandler
-	UsageTrendsReportHandler       *handler.UsageTrendsReportHandler
-	SubscriptionsReportHandler     *handler.SubscriptionsReportHandler
-	PayoutScheduleReportHandler    *handler.PayoutScheduleReportHandler
-	PayoutHistoryReportHandler     *handler.PayoutHistoryReportHandler
-	UninstallContextHandler        *handler.UninstallContextHandler
-	InstallsReportHandler          *handler.InstallsReportHandler
-	FeeAuditReportHandler          *handler.FeeAuditReportHandler
-	LedgerReconReportHandler       *handler.LedgerReconciliationReportHandler
-	CustomerInsightsReportHandler  *handler.CustomerInsightsReportHandler
-	PlanLabelHandler               *handler.PlanLabelHandler
-	MobileReviewsHandler           *handler.MobileReviewsHandler
-	ActivationReportHandler        *handler.ActivationReportHandler
-	NetNewSubsReportHandler        *handler.NetNewSubsReportHandler
-	RiskHandler                    *handler.RiskHandler
-	OrgHandler                     *handler.OrgHandler
-	OrgAuditHandler                *handler.OrgAuditHandler
-	OrgContextMW                   func(next http.Handler) http.Handler // Org resolution + membership check
-	GraphQLHandler                 http.Handler                         // Internal chat GraphQL endpoint
-	ChatHandler                    http.HandlerFunc                     // POST /api/v1/chat (SSE)
-	ChatModulesHandler             http.HandlerFunc                     // GET /api/v1/chat/modules
+	// WebhookVerifyEnabled mirrors config.WebhookConfig.Enabled(). When false
+	// — the default — the webhook routes are not mounted at all (F74).
+	WebhookVerifyEnabled bool
+	// AppRepo resolves a webhook delivery's token to an app. Only the webhook
+	// identity middleware uses it; it is typed as the narrow lookup interface
+	// so the router does not widen its dependency on the repository.
+	AppRepo                       lgmw.WebhookAppLookup
+	BillingHandler                *handler.BillingHandler
+	ReviewHandler                 *handler.ReviewHandler
+	APIKeyHandler                 *apikeyhandler.APIKeyHandler
+	QueueSyncHandler              *handler.QueueSyncHandler
+	AdminHandler                  *handler.AdminHandler
+	TransactionHandler            *handler.TransactionHandler
+	StoreHandler                  *handler.StoreHandler
+	EventHandler                  *handler.EventHandler
+	CohortHandler                 *handler.CohortHandler
+	ForecastHandler               *handler.ForecastHandler
+	RevenueAtRiskHandler          *handler.RevenueAtRiskHandler
+	ChurnHandler                  *handler.ChurnHandler
+	RetentionHandler              *handler.RetentionHandler
+	MRRReportHandler              *handler.MRRReportHandler
+	ActiveCustomersReportHandler  *handler.ActiveCustomersReportHandler
+	EarningsReportHandler         *handler.EarningsReportHandler
+	RevenueMixReportHandler       *handler.RevenueMixReportHandler
+	UsageReportHandler            *handler.UsageReportHandler
+	UsageTrendsReportHandler      *handler.UsageTrendsReportHandler
+	SubscriptionsReportHandler    *handler.SubscriptionsReportHandler
+	PayoutScheduleReportHandler   *handler.PayoutScheduleReportHandler
+	PayoutHistoryReportHandler    *handler.PayoutHistoryReportHandler
+	UninstallContextHandler       *handler.UninstallContextHandler
+	InstallsReportHandler         *handler.InstallsReportHandler
+	FeeAuditReportHandler         *handler.FeeAuditReportHandler
+	LedgerReconReportHandler      *handler.LedgerReconciliationReportHandler
+	CustomerInsightsReportHandler *handler.CustomerInsightsReportHandler
+	PlanLabelHandler              *handler.PlanLabelHandler
+	MobileReviewsHandler          *handler.MobileReviewsHandler
+	ActivationReportHandler       *handler.ActivationReportHandler
+	NetNewSubsReportHandler       *handler.NetNewSubsReportHandler
+	RiskHandler                   *handler.RiskHandler
+	OrgHandler                    *handler.OrgHandler
+	OrgAuditHandler               *handler.OrgAuditHandler
+	OrgContextMW                  func(next http.Handler) http.Handler // Org resolution + membership check
+	GraphQLHandler                http.Handler                         // Internal chat GraphQL endpoint
+	ChatHandler                   http.HandlerFunc                     // POST /api/v1/chat (SSE)
+	ChatModulesHandler            http.HandlerFunc                     // GET /api/v1/chat/modules
 	// Revenue API handlers (external, API key auth)
 	SubscriptionStatusHandler *apikeyhandler.SubscriptionStatusHandler
 	UsageStatusHandler        *apikeyhandler.UsageStatusHandler
@@ -133,9 +140,25 @@ func New(cfg Config) *chi.Mux {
 	// Public routes
 	r.Get("/health", cfg.HealthHandler.Health)
 
-	// Webhook routes (no auth - validated via HMAC)
-	if cfg.WebhookHandler != nil {
-		r.Route("/webhooks/shopify", func(r chi.Router) {
+	// Shopify webhook routes (F74, F147).
+	//
+	// Mounted ONLY when WEBHOOK_VERIFY_MODE=on. Off is the default and means
+	// these paths do not exist at all — no surface to protect, rather than a
+	// surface protected by a check.
+	//
+	// The five unauthenticated routes that used to live here are GONE. They
+	// validated nothing (ValidateHMAC had no callers, so the old comment "no
+	// auth - validated via HMAC" described nothing) and they had never received
+	// a single delivery, because the webhooks were never registered with
+	// Shopify. Deleting rather than keeping them is what lets F147 close
+	// completely instead of staying true for the legacy paths.
+	//
+	// {token} is both the app identity and the credential — a Shopify webhook
+	// names the shop and never the app. WebhookIdentity resolves it; everything
+	// that does not resolve is refused before any handler runs.
+	if cfg.WebhookHandler != nil && cfg.WebhookVerifyEnabled {
+		r.Route("/webhooks/shopify/t/{"+lgmw.WebhookTokenURLParam+"}", func(r chi.Router) {
+			r.Use(lgmw.WebhookIdentity(cfg.AppRepo))
 			r.Post("/", cfg.WebhookHandler.HandleWebhook)
 			r.Post("/installed", cfg.WebhookHandler.HandleAppInstalled)
 			r.Post("/subscriptions", cfg.WebhookHandler.HandleSubscriptionUpdate)

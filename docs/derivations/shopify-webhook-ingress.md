@@ -2,6 +2,18 @@
 
 Verified against ledgerguard@5a066fb, 2026-12-24.
 
+> **⑬ and ⑭ are built, 2026-12-24 (F74/F147).** The chain's two `NOT BUILT` steps were one
+> decision and were taken together, as this document argued they had to be. The delivery URL
+> now carries a per-app token that is **both** the identity ④ lacked and the credential ⑬
+> lacked; it is looked up by SHA-256 like `api_keys`. The five unauthenticated routes are
+> **deleted**, not kept alongside — they had never received a delivery, so there was nothing
+> to preserve, and keeping them would have left F147 true for them.
+>
+> `WEBHOOK_VERIFY_MODE` defaults to **`off`**, under which the new routes are not mounted at
+> all. So the default posture is not "protected ingress" but "no ingress", which is tighter.
+>
+> **⑩ was fixed first and ④ is still unwired**, both deliberately — see the steps.
+
 **This chain explains what a Shopify webhook is allowed to change in LedgerGuard, and what
 had to be true for it to be allowed — given that a Shopify webhook, as received here, says
 which *shop* it concerns and never which *app*.** Five endpoints are mounted outside the
@@ -49,7 +61,17 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
         └─ need: an app identity on the request — and Shopify does not put one there. The
                  delivery carries a per-delivery UUID (X-Shopify-Webhook-Id) and an API
                  version, neither of which identifies an app
-           ⟹ ADD (NOT BUILT): appGIDFromWebhook, which returns "" and logs that the
+           ⟹ ADD: a per-app token in the delivery URL, resolved by the
+                  WebhookIdentity middleware and placed on the request context
+                  backend/internal/interfaces/http/middleware/webhook_identity.go
+                  backend/migrations/000055_app_webhook_token.up.sql
+                  ⚠ STILL UNWIRED at the consumer end, deliberately.
+                    appGIDFromWebhook continues to return "" (:368-375), so ⑧ and
+                    ⑨ remain inert even on a verified delivery. Reading the app
+                    from context is a separate change because it wakes
+                    ProcessAppUninstalled, which soft-deletes subscriptions and
+                    fires churn alerts and has never executed once.
+                  ⟹ ADD (what it replaced): appGIDFromWebhook, which returns "" and logs that the
                   handler cannot act, naming F74
                   backend/internal/application/service/webhook_service.go:368-375
                   ⚠ This is the hinge of the whole chain. ⑧ and ⑨ consume it, and an
@@ -75,6 +97,12 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     delivery and another tenant's row.
                   ⚠ An empty ShopID is treated as unverifiable and refused (:249-254) —
                     the generic path is the one that can omit it.
+                  ⚠ Narrowed 2026-12-24: with WEBHOOK_VERIFY_MODE=on, a delivery
+                    must already hold the app's token to reach this check at all,
+                    so the domain equality is now a second gate rather than the
+                    only one. The paragraph below describes the posture when the
+                    mode is off and the routes do not exist — and it is still the
+                    reason the GID alone was never a boundary.
                   ⚠ And for one subset of rows the GID is NOT a secret. Where a recurring
                     transaction carried no SubscriptionGID, the rebuild synthesises one
                     as "lg_sub_" + uuid.NewSHA1(NameSpaceDNS, domain)
@@ -197,7 +225,14 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
 ⑬ WANT: a delivery that did not come from Shopify changes nothing
         └─ need: a shared secret per app and a signature check, because ① put these
                  endpoints outside authentication deliberately
-           ⟹ ADD (NOT BUILT): ValidateHMAC and RegisterWebhookSecret exist and have ZERO
+           ⟹ ADD: the URL token IS the credential — one opaque segment doing both
+                  jobs, because a secret that does not also identify cannot be
+                  selected without already knowing the app
+                  backend/internal/domain/entity/app.go (MintWebhookToken)
+                  ⚠ Shopify's own HMAC is still not verified. The token is the
+                    control; adding the signature as a second factor needs the
+                    app's client secret, which we do not collect.
+                  ⟹ ADD (what it replaced): ValidateHMAC and RegisterWebhookSecret exist and have ZERO
                   callers tree-wide, tests included
                   backend/internal/application/service/webhook_service.go:123, :118
                   ⚠ RegisterWebhookSecret is the only writer of the map ValidateHMAC
@@ -220,7 +255,19 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
 ⑭ WANT: Shopify actually delivers to ①
         └─ need: a webhook subscription registered against the app, since Shopify sends
                  only where it has been told to
-           ⟹ ADD (NOT BUILT IN CODE): no webhookSubscriptionCreate, no topic
+           ⟹ ADD (NOT BUILT, and CANNOT BE): LedgerGuard cannot register on the
+                  developer's behalf. Verified 2026-12-24 against Shopify's docs:
+                  webhookSubscriptionCreate is an ADMIN API mutation needing a
+                  shop access token we do not hold, and the Partner API has no
+                  webhook mutation (it has others, e.g. appSubscriptionCancel, so
+                  this is not a read-only API — registration simply is not among
+                  them). We hold a Partner API token: read access to the
+                  developer's account, not credentials for their app.
+                  ⚠ So the developer pastes the URL by hand, once per app. That
+                    is not a gap in the design; it is why the design puts the
+                    credential IN the URL — they have to paste something anyway,
+                    and this way they never hand us their app's client secret.
+                  ⟹ ADD (what was here before): no webhookSubscriptionCreate, no topic
                   registration, no shopify.app.toml, and no caller of ⑬'s
                   RegisterWebhookSecret anywhere in the repository.
                   ⚠ But registration for Partner webhooks happens in the Shopify Partner
@@ -300,7 +347,7 @@ secret both answer ④ and ⑬ at once, which is why those are one decision and 
 
 ### The ordering constraint, if you act on this
 
-**⑩ was fixed first, on 2026-12-24 — this constraint is discharged.** It is recorded rather
+**⑩ was fixed first, then ⑬/⑭ built — the constraint was honoured, not merely discharged.** It is recorded rather
 than deleted because it is the reasoning, and because the same shape recurs: anything that
 decides from current state rather than from facts is a defect waiting for a producer, and
 wiring the producer is what makes it visible. **What remains before ⑭: ⑬.** Registering a

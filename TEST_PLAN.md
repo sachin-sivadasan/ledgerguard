@@ -1677,6 +1677,12 @@ sides move together.
 | C-007 | The billing-failure handler records the failure as FROZEN rather than only reclassifying — without it the classifier answers SAFE on timing and the handler downgrades the risk it was called to raise | `service.TestBillingFailure_RecordsThePaymentFailureAsFrozen` | ✓ mutation-verified (dropping the status write reports `want FROZEN` / `want ONE_CYCLE_MISSED`) |
 | C-008 | A store genuinely 200 days past due is still CHURNED by a billing-failure webhook — the fix is not toothless | `service.TestBillingFailure_StillChurnsAStoreThatIsGenuinelyGone` | ✓ |
 | C-009 | No document claims webhook HMAC verification while `ValidateHMAC` has zero call sites; wiring the check stands the guard down | `service.TestHMACClaimsMatchTheCode` | ✓ mutation-verified four ways, including wiring a call site while the false claim is present |
+| C-010 | A webhook token is stored only as a hash, is unguessable, and re-minting revokes the previous one | `entity.TestMintWebhookToken_*` | ✓ mutation-verified (a zeroed buffer reports `token collision after 2 mints`; storing the plaintext reports `hash == plaintext`) |
+| C-011 | `HashWebhookToken("")` returns `""`, not the SHA-256 of the empty string — a request with no token must not resolve to an app | `entity.TestHashWebhookToken_MatchesWhatMintStored` | ✓ mutation-verified |
+| C-012 | `WEBHOOK_VERIFY_MODE` defaults to **off** and any unrecognised value fails closed; case and whitespace are tolerated | `config.TestWebhookVerifyMode_*` | ✓ mutation-verified (defaulting to on, and accepting any value, both trip it) |
+| C-013 | An unresolvable webhook token is refused **and the handler does not run** — not merely a 401 | `middleware.TestWebhookIdentity_UnknownTokenNeverReachesTheHandler` | ✓ mutation-verified (returning 401 *and* calling the handler trips it) |
+| C-014 | The middleware looks up the **hash**, never the plaintext | `middleware.TestWebhookIdentity_LooksUpByHashNotPlaintext` | ✓ mutation-verified |
+| C-015 | The webhook token never reaches the logs, and redaction leaves the route identifiable | `middleware.TestWebhookTokenIsNotLogged`, `..._RedactionKeepsThePathUseful`, `..._LeavesOrdinaryPathsAlone` | ✓ mutation-verified (removing redaction prints the token) |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

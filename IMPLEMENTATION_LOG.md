@@ -4589,3 +4589,82 @@ payment failure.
 wrong whatever delivered to it; registration is what would have made it fire on real
 customers. Fixing it first means wiring registration no longer converts a dormant defect
 into a live one. What still gates F74 is F147 — the missing signature check.
+
+---
+
+## F74 / F147 — webhook app identity, and why it is one token (2026-12-24)
+
+A Shopify webhook names the **shop** and never the **app**. Two handlers looked an app up by
+`X-Shopify-Webhook-Id` — a per-delivery UUID — matched nothing, and have been inert since
+(F80). Separately, no route verified a signature while `openapi.yaml` told integrators they
+did (F147).
+
+**These were one problem.** To verify a signature you need the app's secret; to choose the
+secret you need the app; the delivery gives you neither. So the URL carries **one opaque
+token that is both**, stored as SHA-256 like `api_keys`:
+
+```
+POST /webhooks/shopify/t/{token}/subscriptions
+```
+
+### Rejected, and why
+
+**Shopify's app client secret** gives authenticity but not identity, and we neither store nor
+collect it — it would mean a new step in the connect flow *and* us holding the developer's
+app credential. **A custom header** would keep the secret out of request logs, but Partner
+Dashboard webhook configuration is a URL field; a header is not a channel we can rely on.
+
+### We cannot register for the developer — checked, not assumed
+
+`webhookSubscriptionCreate` is an **Admin API** mutation needing a shop access token we do
+not hold. The **Partner API has no webhook mutation** — it has others
+(`appSubscriptionCancel`), so this is not a read-only API; registration is simply not among
+them. We hold a Partner API token: read access to their *account*, not credentials for their
+*app*.
+
+So they paste a URL, once per app. That is the design's reason, not its shortcoming — they
+must paste something anyway, and this way they never hand us a client secret.
+
+### Off by default means the routes do not exist
+
+`WEBHOOK_VERIFY_MODE=off` (the default) does not mount them. Tighter than a protected route:
+no surface at all. Unknown values fail closed **and log at Error**, because an operator who
+typed `enforce` believes webhooks are live. Case and whitespace are tolerated — those are the
+mistakes people make in a `.env`, and neither should silently disable what they just enabled.
+
+### The legacy routes are deleted
+
+They had never received a delivery, so there was nothing to preserve, no `warn` mode needed,
+and F147 closes **completely** instead of staying true for the paths left behind.
+
+### Three details that are load-bearing, not hygiene
+
+- `HashWebhookToken("")` returns `""`, not the SHA-256 of the empty string. A real hash would
+  let a request with **no** token resolve to whichever app held it.
+- The INSERT binds `NULL`, not `''`. The unique index is partial so token-less apps coexist —
+  but `''` is a value, and two of them would collide, making the second app uncreatable.
+- `webhook_token_hash` is absent from `Update`'s SET list. A generic save carrying a
+  zero-valued field would silently revoke an unrecoverable token, leaving a dead Partner
+  Dashboard URL with nothing explaining why.
+
+### The consequence that had to be handled
+
+The token is in the path and `response_logger.go` logs `r.URL.Path` on every request. Without
+redaction every delivery writes a live credential to a searchable, shipped, retained log
+store. `TestWebhookTokenIsNotLogged` checks the **whole log record**, not the path field.
+
+### Deliberately not done
+
+`appGIDFromWebhook` still returns `""`. A verified delivery carries its app on the context and
+nothing reads it yet, so install and uninstall stay inert. Waking them is a separate PR:
+`ProcessAppUninstalled` soft-deletes subscriptions and fires churn alerts and has never
+executed once.
+
+### Two things caught during the work
+
+A **pre-existing guard** found a real bug: `TestAppRepositoryScanOrderMatchesTheColumnList`
+reported that the scan took 12 values against an 11-column list. Exactly what it exists for.
+
+**Two of my own tests contradicted each other** on whether `"ON "` should fail closed or be
+tolerated. The implementation could satisfy neither. The contradiction was in the spec, and
+the fail-closed list was the wrong one — an operator typing `"ON "` meant on.

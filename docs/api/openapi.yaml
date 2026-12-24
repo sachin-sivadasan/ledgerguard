@@ -35,10 +35,23 @@ tags:
       These endpoints are called by Shopify, not by your application.
       Configure webhook subscriptions in your Shopify Partner dashboard.
 
-      **Security status: these endpoints are unauthenticated.** The signature header
-      below is accepted but NOT verified (F147), so anything that can reach them can
-      invoke them. Two of them mutate subscription state. Treat network-level
-      restriction as the only control in place until the signature check is wired.
+      **These endpoints are token-scoped (F74) and are OFF by default.**
+
+      A Shopify webhook names the *shop* and never the *app*, so the delivery URL
+      carries a per-app token which is both the app identity and the credential
+      proving it. Mint one per app in LedgerGuard and paste the resulting URL into
+      your Shopify Partner Dashboard.
+
+      The backend must also run with `WEBHOOK_VERIFY_MODE=on`; the default is `off`,
+      and when off these routes do not exist at all.
+
+      A delivery whose token does not resolve to an app is refused with `401` and no
+      handler runs.
+
+      *Previously five unauthenticated paths lived here and the spec claimed they
+      validated an HMAC signature. They did not — `ValidateHMAC` had no callers —
+      and they had never received a delivery, because the webhooks were never
+      registered. They are deleted rather than kept (F147).*
 
 paths:
   /subscriptions/{shopify_gid}:
@@ -252,28 +265,38 @@ paths:
           $ref: '#/components/responses/RateLimited'
 
   # Webhook Endpoints (called by Shopify, not your application)
-  /webhooks/shopify:
+  /webhooks/shopify/t/{token}:
     post:
       operationId: handleWebhook
       summary: Handle Shopify webhook (generic)
       description: |
         Generic webhook handler that routes events based on the X-Shopify-Topic header.
 
-        **This endpoint does NOT currently verify the webhook signature.** An
-        `X-Shopify-Hmac-Sha256` header is accepted and logged when absent, but it is
-        not checked, so the endpoint cannot distinguish a delivery from Shopify from
-        any other POST. Do not rely on it as an authenticated channel, and restrict
-        network access to it if your deployment allows. Tracked as F147.
+        Authenticated by the `{token}` path segment (F74), which both identifies the
+        app and proves the caller holds its minted token. An unresolvable token is
+        refused with `401` and nothing is processed.
+
+        The `X-Shopify-Hmac-Sha256` header is still not verified; the token is the
+        control. Wiring the signature check as a second factor is tracked separately.
 
         **Note:** This endpoint is called by Shopify, not by your application.
         Configure webhook subscriptions in your Shopify Partner dashboard.
       tags:
         - Webhooks
-      # No authentication of ANY kind on this endpoint today: no API key, and the
-      # HMAC signature is not verified (F147). This empty `security` is accurate; the
-      # comment that used to be here claimed the HMAC made it safe, and it does not.
+      # No API key: the {token} path segment is the credential (F74). `security: []`
+      # is accurate for the API-key scheme and is not a claim that the route is open.
       security: []
       parameters:
+        - name: token
+          in: path
+          required: true
+          description: |
+            The app's webhook token, minted in LedgerGuard. Both the app identity
+            and the credential (F74) — a Shopify webhook names the shop and never
+            the app. Treat it as a secret: anyone holding it can deliver to you.
+            Re-mint to revoke; the plaintext is not recoverable.
+          schema:
+            type: string
         - name: X-Shopify-Topic
           in: header
           required: true
@@ -307,7 +330,7 @@ paths:
         '401':
           description: Invalid HMAC signature
 
-  /webhooks/shopify/subscriptions:
+  /webhooks/shopify/t/{token}/subscriptions:
     post:
       operationId: handleSubscriptionUpdate
       summary: Handle subscription update webhook
@@ -326,6 +349,16 @@ paths:
         - Webhooks
       security: []
       parameters:
+        - name: token
+          in: path
+          required: true
+          description: |
+            The app's webhook token, minted in LedgerGuard. Both the app identity
+            and the credential (F74) — a Shopify webhook names the shop and never
+            the app. Treat it as a secret: anyone holding it can deliver to you.
+            Re-mint to revoke; the plaintext is not recoverable.
+          schema:
+            type: string
         - name: X-Shopify-Hmac-Sha256
           in: header
           # Sent by Shopify and accepted here, but NOT verified (F147). Marked
@@ -349,7 +382,7 @@ paths:
         '200':
           description: Webhook processed
 
-  /webhooks/shopify/uninstalled:
+  /webhooks/shopify/t/{token}/uninstalled:
     post:
       operationId: handleAppUninstalled
       summary: Handle app uninstallation webhook
@@ -365,6 +398,16 @@ paths:
         - Webhooks
       security: []
       parameters:
+        - name: token
+          in: path
+          required: true
+          description: |
+            The app's webhook token, minted in LedgerGuard. Both the app identity
+            and the credential (F74) — a Shopify webhook names the shop and never
+            the app. Treat it as a secret: anyone holding it can deliver to you.
+            Re-mint to revoke; the plaintext is not recoverable.
+          schema:
+            type: string
         - name: X-Shopify-Hmac-Sha256
           in: header
           # Sent by Shopify and accepted here, but NOT verified (F147). Marked
@@ -388,7 +431,7 @@ paths:
         '200':
           description: Webhook processed
 
-  /webhooks/shopify/billing-failure:
+  /webhooks/shopify/t/{token}/billing-failure:
     post:
       operationId: handleBillingFailure
       summary: Handle billing failure webhook
@@ -406,6 +449,16 @@ paths:
         - Webhooks
       security: []
       parameters:
+        - name: token
+          in: path
+          required: true
+          description: |
+            The app's webhook token, minted in LedgerGuard. Both the app identity
+            and the credential (F74) — a Shopify webhook names the shop and never
+            the app. Treat it as a secret: anyone holding it can deliver to you.
+            Re-mint to revoke; the plaintext is not recoverable.
+          schema:
+            type: string
         - name: X-Shopify-Hmac-Sha256
           in: header
           # Sent by Shopify and accepted here, but NOT verified (F147). Marked

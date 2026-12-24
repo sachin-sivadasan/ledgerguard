@@ -10,6 +10,19 @@
         <input type="text" name="backend_url" value="http://localhost:8080" id="backend-url">
       </div>
       <div class="form-group">
+        <label>Webhook token</label>
+        <input type="text" name="webhook_token" id="webhook-token"
+               placeholder="paste the app's token from LedgerGuard">
+        <small>
+          Required since F74. The backend's webhook routes are token-scoped —
+          a Shopify delivery names the shop and never the app, so the app
+          identity and the credential proving it both live in the URL. Also
+          needs <code>WEBHOOK_VERIFY_MODE=on</code> on the backend; it is off
+          by default. Leave blank and the request 404s, which is the honest
+          failure.
+        </small>
+      </div>
+      <div class="form-group">
         <label>Persona</label>
         <select name="persona_org_id" id="persona-select">
           <% @personas.each do |org_id, persona| %>

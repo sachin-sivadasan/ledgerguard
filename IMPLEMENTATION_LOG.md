@@ -4464,3 +4464,57 @@ a brand-new unordered finder — the case no named guard could ever cover.
 against the code it describes. F143's description said "hardcoded badge"; the badge went.
 F73's said "org resolution"; the org path got ordered. Both descriptions were accurate and
 both were narrower than the defect.
+
+---
+
+## F147 — the published contract said the endpoint was authenticated (2026-12-24)
+
+`docs/api/openapi.yaml` told integrators *"Validates HMAC signature before processing"* and
+declared `security: []  # No API key auth - validated via HMAC` on that basis. No handler
+validates an HMAC: `ValidateHMAC` and `RegisterWebhookSecret` both have zero callers
+tree-wide, so the secret map is permanently empty.
+
+**Why this was worse than the missing check.** A missing check is a gap the team can see. A
+false assurance is given to someone *outside* the project, who may reasonably decide not to
+add their own protection because of it — and the same spec instructs them to point Shopify at
+the endpoint. The project was telling integrators a door was locked.
+
+### Five records, one honest
+
+| Where | Said | |
+|---|---|---|
+| `router.go:136` | "no auth - validated via HMAC" | reads as fact |
+| `handler/webhook.go:48-49` | "In production, validate HMAC … For now, we log but don't reject to support development" | **honest** |
+| `webhook_service.go:122` | its own doc comment | reads as fact |
+| `openapi.yaml:256`, `:262` | "Validates HMAC signature before processing" | **customer-facing** |
+| `SEQUENCE_current.puml:482` | drew the call **and** a `401 Unauthorized` branch | reads as fact |
+
+The honest one is the only one written next to the code it describes. That is the general
+shape, and it is the thing worth carrying: **a claim drifts in proportion to how far it sits
+from what it claims about.**
+
+### What changed
+
+Documents only — the check is F74's decision, and wiring it has an ordering constraint
+(F146's ladder first, or registration turns a quiet defect into a live one).
+
+The spec now says the endpoint does not verify the signature and says it in the Webhooks tag
+description too, where a reader meets it first. The `X-Shopify-Hmac-Sha256` headers moved to
+`required: false`: requiring a header nothing reads overstates what the endpoint does, since
+a request without it is processed identically. The sequence diagram's call and 401 branch are
+replaced by a note recording that neither ever existed.
+
+### The guard keys on the code, not the wording
+
+`TestHMACClaimsMatchTheCode` counts `ValidateHMAC`'s call sites **first**, and only then holds
+the distant documents to that answer. Wire the check and the guard stands down by itself —
+no edit needed, and the documents become true rather than merely policed.
+
+Mutation-proved four ways: restoring the spec sentence, restoring the diagram's call, restoring
+its 401 arrow, and wiring a call site *while the false claim is still present* — the last
+confirming the guard defers to the code rather than to the text.
+
+**Found on its first run:** a bare `401 Unauthorized` pattern matched two innocent things —
+the API-key flow's legitimate 401, and, for the third time in this codebase, the guard's own
+note explaining that the branch never existed. Scoped to the message-arrow form. A
+text-matching guard that reads prose will eventually read a sentence written to explain it.

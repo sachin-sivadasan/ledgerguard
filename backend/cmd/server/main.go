@@ -206,7 +206,10 @@ func run() error {
 
 	// Initialize handlers
 	healthHandler := handler.NewHealthHandler(db)
-	meHandler := handler.NewMeHandler()
+	meHandler := handler.NewMeHandler(handler.SessionPolicy{
+		IdleTimeoutMinutes: cfg.Session.IdleTimeoutMinutes,
+		WarnBeforeSeconds:  cfg.Session.WarnBeforeSeconds,
+	})
 	var logoutHandler *handler.LogoutHandler
 	if firebaseAuth != nil {
 		logoutHandler = handler.NewLogoutHandler(firebaseAuth)

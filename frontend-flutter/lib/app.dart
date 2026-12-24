@@ -1,6 +1,8 @@
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -66,6 +68,8 @@ import 'screens/transactions/transactions_screen.dart';
 import 'screens/webhooks/webhooks_screen.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
+import 'core/session/idle_watcher.dart';
+import 'services/session_service.dart';
 
 const _authRoutes = ['/login', '/sign-up', '/forgot-password'];
 
@@ -79,6 +83,13 @@ class App extends StatefulWidget {
 class _AppState extends State<App> {
   late final GoRouter _router;
 
+  /// Signs the user out after a period with no interaction.
+  ///
+  /// Started on sign-in and stopped on sign-out, so it never runs on the login
+  /// screen. The policy comes from /me, so the timeout can be changed with a
+  /// backend env var rather than an app release.
+  IdleWatcher? _idleWatcher;
+
   @override
   void initState() {
     super.initState();
@@ -89,9 +100,17 @@ class _AppState extends State<App> {
     context.read<OrganizationProvider>().addListener(_onOrgChanged);
 
     // If already authenticated (e.g., persisted session), load orgs immediately
+    //
+    // The idle watcher starts here too, and that is not incidental: reopening
+    // the app with a persisted session is the COMMON case and fires no auth
+    // state change, so a watcher started only from _onAuthChanged would never
+    // run for it. The feature would have been inert for most sessions while
+    // every one of its own tests passed.
     if (authProvider.isAuthenticated) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         context.read<OrganizationProvider>().loadOrganizations();
+        _startIdleWatcher();
       });
     }
 
@@ -410,7 +429,88 @@ class _AppState extends State<App> {
     if (auth.isAuthenticated) {
       // Idempotent: provider's own _isLoading guard prevents concurrent calls.
       context.read<OrganizationProvider>().loadOrganizations();
+      _startIdleWatcher();
+    } else {
+      _idleWatcher?.stop();
+      _idleWatcher = null;
     }
+  }
+
+  void _startIdleWatcher() {
+    if (_idleWatcher != null) return;
+    _idleWatcher = IdleWatcher(
+      sessions: context.read<SessionService>(),
+      onTimeout: () async {
+        _dismissIdleWarning();
+        if (!mounted) return;
+
+        // Already signed out? Do nothing.
+        //
+        // The teardown is driven by Firebase's authStateChanges stream, which
+        // is asynchronous: between the user tapping "log out" and the stream
+        // emitting null, this timer can still fire. Without the check that is
+        // a second signOut — a POST /auth/logout carrying a dead token, a 401,
+        // and an error in the log that reads like a defect during an incident.
+        final auth = context.read<AuthProvider>();
+        if (!auth.isAuthenticated) {
+          _idleWatcher?.stop();
+          _idleWatcher = null;
+          return;
+        }
+
+        // signOut revokes server-side and then signs out locally even if that
+        // call fails; the router's redirect sends us to /login.
+        await auth.signOut();
+      },
+      onWarn: _showIdleWarning,
+      onWarnCleared: _dismissIdleWarning,
+    );
+    unawaited(_idleWatcher!.start());
+  }
+
+  OverlayEntry? _idleWarning;
+
+  /// Warns before signing out, so an idle timeout does not silently discard
+  /// what someone was in the middle of.
+  ///
+  /// An OverlayEntry rather than a dialog: a dialog would need a navigator
+  /// context that may be mid-route, and would block the very interaction that
+  /// is supposed to dismiss it.
+  void _showIdleWarning(Duration remaining) {
+    if (!mounted || _idleWarning != null) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+
+    _idleWarning = OverlayEntry(
+      builder: (context) => Positioned(
+        top: 16,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Material(
+            elevation: 6,
+            borderRadius: BorderRadius.circular(8),
+            color: Theme.of(context).colorScheme.inverseSurface,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Text(
+                'Signing you out in ${remaining.inSeconds}s — '
+                'move the mouse or press a key to stay signed in.',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onInverseSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(_idleWarning!);
+  }
+
+  void _dismissIdleWarning() {
+    _idleWarning?.remove();
+    _idleWarning = null;
   }
 
   void _onOrgChanged() {
@@ -427,6 +527,8 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    _idleWatcher?.stop();
+    _dismissIdleWarning();
     context.read<AuthProvider>().removeListener(_onAuthChanged);
     context.read<OrganizationProvider>().removeListener(_onOrgChanged);
     _router.dispose();
@@ -435,17 +537,32 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp.router(
-      title: 'LedgerGuard',
-      debugShowCheckedModeBanner: false,
-      theme: LgTheme.light,
-      routerConfig: _router,
-      scrollBehavior: const MaterialScrollBehavior().copyWith(
-        dragDevices: {
-          PointerDeviceKind.mouse,
-          PointerDeviceKind.touch,
-          PointerDeviceKind.trackpad,
+    // Every pointer and key event anywhere in the app counts as activity.
+    // behavior: deferToChild would miss taps that a child consumes, which is
+    // most of them — HitTestBehavior.translucent sees them all without
+    // swallowing any.
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _idleWatcher?.recordActivity(),
+      onPointerSignal: (_) => _idleWatcher?.recordActivity(),
+      child: Focus(
+        onKeyEvent: (_, _) {
+          _idleWatcher?.recordActivity();
+          return KeyEventResult.ignored;
         },
+        child: MaterialApp.router(
+          title: 'LedgerGuard',
+          debugShowCheckedModeBanner: false,
+          theme: LgTheme.light,
+          routerConfig: _router,
+          scrollBehavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: {
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.touch,
+              PointerDeviceKind.trackpad,
+            },
+          ),
+        ),
       ),
     );
   }

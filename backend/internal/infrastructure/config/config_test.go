@@ -285,3 +285,63 @@ func TestDatabaseConfig_DSN(t *testing.T) {
 		t.Errorf("expected DSN '%s', got '%s'", expected, cfg.DSN())
 	}
 }
+
+// The idle timeout is served to clients by /me, so it can be changed with a
+// backend env var and a restart.
+//
+// Baking it into the Flutter build would mean an app-store release and a full
+// rollout to change a security control — and the APK path cannot be hot-fixed
+// at all. The number therefore lives here.
+func TestLoad_SessionIdleTimeout(t *testing.T) {
+	// A conservative default, NOT zero. An operator who sets nothing must get a
+	// timeout, not an unlimited session — the AUDIT_RETENTION_DAYS=0 mistake,
+	// where "unset" silently meant "the most permissive option".
+	os.Clearenv()
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Session.IdleTimeoutMinutes != 30 {
+		t.Errorf("default IdleTimeoutMinutes = %d, want 30. Unset must mean a timeout, "+
+			"never an unlimited session.", cfg.Session.IdleTimeoutMinutes)
+	}
+	if cfg.Session.WarnBeforeSeconds != 60 {
+		t.Errorf("default WarnBeforeSeconds = %d, want 60", cfg.Session.WarnBeforeSeconds)
+	}
+
+	// Env overrides.
+	os.Clearenv()
+	t.Setenv("IDLE_TIMEOUT_MINUTES", "15")
+	t.Setenv("IDLE_WARN_BEFORE_SECONDS", "30")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Session.IdleTimeoutMinutes != 15 {
+		t.Errorf("IdleTimeoutMinutes = %d, want 15", cfg.Session.IdleTimeoutMinutes)
+	}
+	if cfg.Session.WarnBeforeSeconds != 30 {
+		t.Errorf("WarnBeforeSeconds = %d, want 30", cfg.Session.WarnBeforeSeconds)
+	}
+}
+
+// Zero and negative must not disable the timeout.
+//
+// "0 means off" is the convention that made AUDIT_RETENTION_DAYS inert for
+// months, and here it would be worse: a typo in a compose file would silently
+// remove a security control and look like configuration.
+func TestLoad_SessionIdleTimeout_RefusesToBeDisabled(t *testing.T) {
+	for _, v := range []string{"0", "-1", "notanumber"} {
+		os.Clearenv()
+		t.Setenv("IDLE_TIMEOUT_MINUTES", v)
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Session.IdleTimeoutMinutes != 30 {
+			t.Errorf("IDLE_TIMEOUT_MINUTES=%q gave %d; a value that cannot be honoured "+
+				"must fall back to the default, never to 'no timeout'",
+				v, cfg.Session.IdleTimeoutMinutes)
+		}
+	}
+}

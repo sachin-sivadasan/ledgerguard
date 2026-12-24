@@ -701,3 +701,51 @@ comparison and refuses when unconfigured). The mock server was the soft spot.*
   constants have no helper at all. A constant with no producer reads as a working feature for the
   same reason a helper with no caller does.
 - **Alerting** on any of the above. Nothing reads the audit log except the `/admin/audit` page.
+
+## Session policy from a second source — considered, not built (2026-12-25)
+
+Asked whether the idle-timeout policy should also come from Firebase (Firestore/Remote Config)
+so it survives the backend being down.
+
+**No.** The value it buys is "change the timeout during a backend outage", and during that
+window the timeout does nothing useful: the refresh token only unlocks our API, so if the API is
+gone there is nothing to reach. The compiled 30-minute fallback already covers the outage.
+
+What it would cost: two sources of truth for a security control (needing a most-restrictive-wins
+rule that nothing would test), and a new attack surface where there is none today — Firestore
+rules got wrong once makes the document writable, someone sets `idle_timeout: 99999`, and the
+control is gone with no deploy and no trace. Today the only way to change it is an env var on a
+box we control.
+
+**Revisit for a different feature:** a global kill switch — "sign everyone out right now",
+reachable when the backend is not. That is worth building the day it is needed, and it is not a
+duplicate of this number.
+
+## Native app lock (biometric / device PIN) — for the store release (2026-12-25)
+
+Face ID / Touch ID / fingerprint / device-PIN unlock on returning to the app, the way banking
+apps do it. **Trigger: the Play Store and App Store release.** Deferred only because today CI
+builds the APK and throws it away — no signing config, no fastlane, no store listing — so it
+would ship to a platform with no users. `local_auth` is the package; roughly half a day.
+
+**Two layers, not a replacement.** A lock is fast re-entry over a session that is still live:
+the refresh token stays on the device the whole time. The idle sign-out (merged 2026-12-25) is
+what actually *ends* the session and revokes at Firebase. Shape:
+
+```
+backgrounded > lock_after (~60s)  →  lock screen  →  biometric/PIN  →  resume
+idle > idle_timeout (30m)         →  full sign-out + revoke   (already built)
+```
+
+**The rule to build it under:** if no biometric is enrolled, the hardware is absent, or the
+check fails or is cancelled — **fall back to full sign-out, never to unlocked.** "Cannot ask"
+is not "allowed". That is the same shape as `AUDIT_RETENTION_DAYS=0` meaning keep-forever: the
+absent case silently choosing the most permissive answer. A three-state verdict
+(unlocked / refused / unavailable) rather than a bool makes it hard to get wrong by accident.
+
+**It does nothing for web**, which is where every current user is — `local_auth` is a platform
+plugin and the web build has no platform authenticator. So this is mobile-only value, which is
+the other reason it waits for mobile to exist.
+
+`lock_after_seconds` belongs in the same `/me` `session_policy` block as the idle timeout, so
+it is tunable without a release.

@@ -168,7 +168,10 @@ class ProfitTab extends StatelessWidget {
 /// revenue-share tier, else a warning with the signed variance ("Shopify may have
 /// charged the wrong rate").
 class _FeeGuardCell extends StatelessWidget {
-  final bool ok;
+  /// Null means the Guard did not run for this month — NOT that it passed.
+  /// A green "OK" for an audit that never happened is the thing this cell
+  /// used to do, because the field defaulted to true.
+  final bool? ok;
   final int varianceCents;
   const _FeeGuardCell({required this.ok, required this.varianceCents});
 
@@ -176,9 +179,19 @@ class _FeeGuardCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final dollars = (varianceCents.abs() / 100).toStringAsFixed(0);
     final sign = varianceCents >= 0 ? '+' : '−';
+    if (ok == null) {
+      return const Padding(
+        padding: EdgeInsets.all(8),
+        child: Tooltip(
+          message: 'Fee Guard has not checked this month',
+          child: Text('—',
+              style: TextStyle(fontSize: 13, color: LgColors.textSecondary)),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.all(8),
-      child: ok
+      child: ok!
           ? const Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.verified_outlined, size: 15, color: LgColors.success),
               SizedBox(width: 4),

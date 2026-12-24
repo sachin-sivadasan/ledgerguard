@@ -1687,6 +1687,10 @@ sides move together.
 | C-017 | Revoking another tenant's token is refused and the token survives | `handler.TestRevokeWebhookToken_RefusesAnAppTheCallerDoesNotOwn` | ✓ mutation-verified (same mutation) |
 | C-018 | Mint returns the plaintext once, stores only the hash, and the response never carries the hash | `handler.TestMintWebhookToken_ReturnsThePlaintextOnceAndStoresTheHash`, `..._DoesNotLeakTheHash` | ✓ mutation-verified (persisting the plaintext trips it) |
 | C-019 | Revoking clears the hash, so a leaked URL stops working | `handler.TestRevokeWebhookToken_ClearsTheHash` | ✓ |
+| C-020 | `feeGuardOk` is **null** when the server reported no verdict — the profit table renders `—`, not a green OK for an audit that never ran | `no_invented_numbers_test.dart`, `models/expense_fee_guard_test.dart` | ✓ mutation-verified (restoring `?? true` trips it) |
+| C-021 | A chart point with no date is **dropped**, not dated today — an undated datum would land at the right-hand edge where a reader looks for "now" | `no_invented_numbers_test.dart` | ✓ mutation-verified |
+| C-022 | The fee calculator does not invent a payment-processing rate | `no_invented_numbers_test.dart` | ✓ mutation-verified (reinstating 2.9% trips it) |
+| C-023 | The MRR movement breakdown is empty rather than derived from a net delta — a deletion, so the test pins the absence | `no_invented_numbers_test.dart` | ✓ (no mutation: no behaviour remains to break) |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

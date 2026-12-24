@@ -6,10 +6,19 @@ class MrrSnapshot {
 
   double get mrrDollars => mrrCents / 100;
 
-  factory MrrSnapshot.fromJson(Map<String, dynamic> json) {
+  /// Null when the point carries no usable date.
+  ///
+  /// This used to default to `DateTime.now()`, which places a fabricated point
+  /// at the right-hand edge of the chart — precisely where a reader looks for
+  /// "now". A gap in the series is true; an invented datum is not. Callers
+  /// filter nulls out.
+  static MrrSnapshot? fromJson(Map<String, dynamic> json) {
+    final raw = json['date'] as String?;
+    if (raw == null || raw.isEmpty) return null;
+    final date = DateTime.tryParse(raw);
+    if (date == null) return null;
     return MrrSnapshot(
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: date,
       mrrCents: (json['mrr_cents'] as int?) ??
           (json['active_mrr_cents'] as int?) ??
           0,
@@ -112,10 +121,14 @@ class ForecastPoint {
     required this.pessimistic,
   });
 
-  factory ForecastPoint.fromJson(Map<String, dynamic> json) {
+  /// Null when the point carries no usable date — see [MrrSnapshot.fromJson].
+  static ForecastPoint? fromJson(Map<String, dynamic> json) {
+    final raw = json['date'] as String?;
+    if (raw == null || raw.isEmpty) return null;
+    final date = DateTime.tryParse(raw);
+    if (date == null) return null;
     return ForecastPoint(
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: date,
       expected: (json['expected_cents'] as num?)?.toDouble() ?? 0,
       optimistic: (json['optimistic_cents'] as num?)?.toDouble() ?? 0,
       pessimistic: (json['pessimistic_cents'] as num?)?.toDouble() ?? 0,
@@ -143,9 +156,11 @@ class ForecastResult {
     return ForecastResult(
       model: json['model'] as String? ?? 'linear',
       dataPointsUsed: json['data_points_used'] as int? ?? 0,
+      // whereType drops points with no usable date rather than dating them
+      // today — see ForecastPoint.fromJson.
       points: (json['forecast'] as List<dynamic>?)
-              ?.map(
-                  (e) => ForecastPoint.fromJson(e as Map<String, dynamic>))
+              ?.map((e) => ForecastPoint.fromJson(e as Map<String, dynamic>))
+              .whereType<ForecastPoint>()
               .toList() ??
           [],
     );
@@ -264,11 +279,16 @@ class ExpenseBreakdown {
   final int paymentFeesCents;
 
   /// Fee Guard: expected Shopify cut (gross × the app's revenue-share tier), the
-  /// actual−expected variance, and whether they agree within tolerance. `feeGuardOk`
-  /// defaults to true so pre-Guard/empty payloads don't render a false alarm.
+  /// actual−expected variance, and whether they agree within tolerance.
+  ///
+  /// [feeGuardOk] is NULLABLE and null means **the Guard did not run** — a
+  /// pre-Guard or empty payload. It used to default to `true` on exactly that
+  /// case, so a month the Guard never examined rendered a green "OK": an audit
+  /// verdict for an audit that did not happen. A bool cannot express "not run",
+  /// and "no alarm" is not the same claim as "checked and fine".
   final int expectedCutCents;
   final int feeVarianceCents;
-  final bool feeGuardOk;
+  final bool? feeGuardOk;
   final double effectiveFeePct;
 
   const ExpenseBreakdown({
@@ -279,7 +299,7 @@ class ExpenseBreakdown {
     required this.paymentFeesCents,
     this.expectedCutCents = 0,
     this.feeVarianceCents = 0,
-    this.feeGuardOk = true,
+    this.feeGuardOk,
     this.effectiveFeePct = 0,
   });
 
@@ -292,7 +312,7 @@ class ExpenseBreakdown {
       paymentFeesCents: json['processing_fee_cents'] as int? ?? 0,
       expectedCutCents: json['expected_cut_cents'] as int? ?? 0,
       feeVarianceCents: json['fee_variance_cents'] as int? ?? 0,
-      feeGuardOk: json['fee_guard_ok'] as bool? ?? true,
+      feeGuardOk: json['fee_guard_ok'] as bool?,
       effectiveFeePct: (json['effective_fee_pct'] as num?)?.toDouble() ?? 0,
     );
   }

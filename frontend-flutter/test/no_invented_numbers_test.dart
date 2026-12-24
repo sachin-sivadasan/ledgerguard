@@ -1,0 +1,108 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ledgerguard_flutter/core/network/api_client.dart';
+import 'package:ledgerguard_flutter/models/analytics_model.dart';
+import 'package:ledgerguard_flutter/models/earning_model.dart';
+import 'package:ledgerguard_flutter/providers/earnings_provider.dart';
+import 'package:ledgerguard_flutter/services/earnings_service.dart';
+import 'package:ledgerguard_flutter/services/metrics_service.dart';
+
+/// Numbers the client invented when the server gave it none.
+///
+/// The same class as F143, whose lesson was that the fabrication lived in the
+/// *selection* (`orElse`) rather than in the data. These live in **defaults** —
+/// which is the same thing in different syntax. A `?? true` or a
+/// `?? DateTime.now()` reads as a sensible fallback and renders as a fact.
+///
+/// The fix in each case is to make absence representable, and let the UI say
+/// so instead of guessing.
+void main() {
+  group('Fee Guard verdict', () {
+    test('is null — not OK — when the server did not report one', () {
+      final e = ExpenseBreakdown.fromJson({
+        'month': '2026-11',
+        'gross_cents': 100000,
+        // no fee_guard_ok: this payload never ran the Guard
+      });
+
+      expect(e.feeGuardOk, isNull,
+          reason: 'feeGuardOk defaulted to TRUE, so a payload that never ran '
+              'Fee Guard rendered a green "OK" — an audit verdict for an audit '
+              'that did not happen. A bool cannot express "not run", which is '
+              'why the field has to be nullable.');
+    });
+
+    test('a real verdict survives, either way', () {
+      expect(ExpenseBreakdown.fromJson({'fee_guard_ok': true}).feeGuardOk, isTrue);
+      expect(ExpenseBreakdown.fromJson({'fee_guard_ok': false}).feeGuardOk, isFalse,
+          reason: 'making the field nullable must not collapse a real FAILING '
+              'verdict into "unknown" — that would hide the alarm the Guard exists to raise');
+    });
+  });
+
+  group('chart series points', () {
+    test('a point with no date is dropped, not dated today', () {
+      expect(MrrSnapshot.fromJson({'mrr_cents': 5000}), isNull,
+          reason: 'a missing date defaulted to DateTime.now(), which puts a '
+              'fabricated point at the right-hand edge of the chart — exactly '
+              'where a reader looks for "now". Dropping it leaves a gap, which '
+              'is true.');
+      expect(ForecastPoint.fromJson({'expected_cents': 100}), isNull,
+          reason: 'same, on the forecast');
+    });
+
+    test('a point with a date is kept', () {
+      final s = MrrSnapshot.fromJson({'date': '2026-11-01', 'mrr_cents': 5000});
+      expect(s, isNotNull);
+      expect(s!.mrrCents, 5000);
+    });
+  });
+
+  group('MRR movement breakdown', () {
+    // Not a mutation-provable fix — it is a deletion, so there is no behaviour
+    // left to break. This pins the absence instead, because the tempting thing
+    // is to re-derive it: the net delta is right there, and spreading it over
+    // four buckets looks like a breakdown.
+    test('is empty rather than derived from a net delta', () async {
+      final svc = MetricsService(ApiClient(baseUrl: 'http://localhost'));
+
+      // No network: the method must not even try, because there is nothing on
+      // the server to ask for.
+      expect(await svc.fetchMrrMovements('any-app'), isEmpty,
+          reason: 'this used to take each month\'s net MRR change and assign '
+              'it wholly to NEW (if positive) or CONTRACTION (if negative), '
+              'then render four bars labelled new / expansion / contraction / '
+              'churn. A month where one store upgraded \$500 and another '
+              'churned \$500 drew four empty bars and reported a quiet month. '
+              'Attribution is the entire reason anyone opens that chart, and '
+              'it was the part being invented.');
+    });
+  });
+
+  group('fee estimate', () {
+    test('is withheld when the tier is unknown', () {
+      final p = EarningsProvider(
+          EarningsService(ApiClient(baseUrl: 'http://localhost')));
+      expect(p.calculateFees(100000), isNull);
+    });
+
+    test('does not invent a payment-processing rate', () {
+      final p = EarningsProvider(
+          EarningsService(ApiClient(baseUrl: 'http://localhost')))
+        ..debugSetTiers([
+          const RevenueShareTier(
+              name: 'T', description: '', ratePct: 15, isCurrentTier: true),
+        ]);
+
+      final b = p.calculateFees(100000);
+      expect(b, isNotNull);
+      expect(b!.processingFeeCents, 0,
+          reason: 'a flat 2.9% was hardcoded and shown as "Processing Fee" '
+              'directly ABOVE the server\'s authoritative breakdown. We do not '
+              'know the developer\'s payment processor or their rate — Shopify '
+              'does not tell us. Zero with the row hidden is honest; 2.9% is a '
+              'guess wearing arithmetic.');
+      expect(b.netCents, 100000 - 15000,
+          reason: 'net must not be reduced by a fee we invented');
+    });
+  });
+}

@@ -4716,3 +4716,54 @@ were.
 
 Wiring `appGIDFromWebhook` to the verified app — the step that wakes `ProcessAppUninstalled`.
 Now that a token can be minted, that can be tried on one app and watched.
+
+---
+
+## Four invented numbers (2026-12-24)
+
+The F143 review turned these up and they were left open. Same class as F143 — a figure a
+developer would act on, produced from absence — but living in **defaults** rather than in a
+selection. `?? true` and `?? DateTime.now()` read as sensible fallbacks and render as facts.
+
+### 1. A green audit verdict for an audit that never ran
+
+`ExpenseBreakdown.feeGuardOk` defaulted to `true`, so a month Fee Guard never examined showed
+a green **OK** in the profit table. A bool has two values and this field has three states.
+Now `bool?`, where null renders `—` with "Fee Guard has not checked this month".
+
+An existing test asserted the old behaviour: *"defaults feeGuardOk to true when absent"*. Its
+stated intent — don't raise a false alarm — was right; `true` served it by making a different
+false claim. Null serves it honestly: no alarm and no all-clear.
+
+### 2. A fabricated MRR waterfall
+
+`fetchMrrMovements` took each month's net MRR delta and assigned it wholly to NEW (positive)
+or CONTRACTION (negative), then drew four bars labelled new / expansion / contraction / churn.
+
+A month where one store upgraded by $500 and another churned for $500 nets to zero — four
+empty bars, reported as a quiet month. **Attribution is the whole reason anyone opens that
+chart, and attribution was the invented part.** Returns empty; the tab's existing empty state
+is accurate. Logged in `future.md` with the Mantle pipeline as the way to compute it properly.
+
+### 3. A hardcoded 2.9% processing fee
+
+Shown as "Processing Fee" in the calculator, directly **above** the server's authoritative
+breakdown — an invented rate beside a real one, in the same list, looking the same. We do not
+know the developer's processor or their rate, and the Partner API reports only Shopify's cut.
+Now zero.
+
+### 4. Undated chart points dated today
+
+`MrrSnapshot` and `ForecastPoint` defaulted a missing date to `DateTime.now()`, placing a
+fabricated point at the right-hand edge of the chart — precisely where a reader looks for
+"now". Both return null now and callers drop them. A gap is true.
+
+**19 other `?? DateTime.now()` defaults remain**, deliberately: they are record timestamps
+rather than plot points, and making them nullable ripples through every formatter and sort —
+a mechanical change big enough to hide a real one inside. Logged with that reasoning.
+
+### Verification
+
+Three of the four mutation-proved. The fourth is a deletion, so there is no behaviour left to
+break; a test pins the absence instead, because the tempting thing is to re-derive it — the
+net delta is right there, and spreading it over four buckets looks like a breakdown.

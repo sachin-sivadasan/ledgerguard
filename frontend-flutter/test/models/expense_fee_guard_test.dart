@@ -32,10 +32,16 @@ void main() {
       expect(e.feeGuardOk, isFalse);
     });
 
-    // Pre-Guard/empty payloads must not raise a false alarm.
-    test('defaults feeGuardOk to true when absent', () {
+    // Pre-Guard/empty payloads must not raise a false alarm. That intent was
+    // always right; `true` was the wrong way to serve it.
+    //
+    // Defaulting to true avoided the false alarm by making a different false
+    // claim — the UI rendered a green "OK", an audit verdict for an audit that
+    // never ran. Null serves the same intent honestly: no alarm, and no
+    // all-clear either. A bool has two values and this field has three states.
+    test('feeGuardOk is null when absent — not OK, and not an alarm', () {
       final e = ExpenseBreakdown.fromJson({'month': 'x', 'gross_cents': 0});
-      expect(e.feeGuardOk, isTrue);
+      expect(e.feeGuardOk, isNull);
       expect(e.expectedCutCents, 0);
     });
   });

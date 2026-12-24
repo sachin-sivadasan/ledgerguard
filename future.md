@@ -617,7 +617,37 @@ anyone clear a real payment failure, which is the more dangerous direction of th
 
 ---
 
-## The other 19 `?? DateTime.now()` defaults (2026-12-24)
+## The remaining 11 `?? DateTime.now()` record timestamps (2026-12-24, revised)
+
+**Nine of the nineteen are now done.** The two chart-series points
+(`MrrSnapshot`, `ForecastPoint`) and all seven report trend parsers
+(`ChurnTrendPoint`, `UsageTrendPoint`, `UsageWeekPoint`, `RetentionTrendPoint`,
+`RevenueAtRiskTrendPoint`, `ActiveTrendPoint`, `MrrTrendPoint`) return null for a dateless
+row and callers drop them.
+
+**One of the nineteen is not a defect and must stay:** `ChatMessage`'s
+`timestamp ?? DateTime.now()` (`providers/insights_provider.dart:12`) stamps a message being
+created right now. That is a real "now", not a parse fallback.
+
+**Eleven record timestamps remain** — `subscription_model` ×3, `organization_model` ×4, and
+one each in `earning_model`, `transaction_model`, `insight_model`, `review_model`,
+`event_model`.
+
+**Attempted and deliberately reverted on 2026-12-24.** Making them nullable produced 30
+compile errors, and the shape of them is the finding: they are not all display sites.
+There are `compareTo` calls in at least three sorts and `isAfter` comparisons in two
+providers. So a null date changes **ordering and filtering**, not just rendering — a record
+with no date currently sorts as the most recent thing in the list.
+
+That makes the fix *more* worth doing and *less* safe to do in a tail-end mechanical pass:
+every sort needs an explicit decision about where undated rows belong (almost certainly
+last, not first), and every filter needs one about whether they are included.
+
+Do it as its own change, sort by sort, with each ordering decision stated.
+
+---
+
+## (superseded) The other 19 `?? DateTime.now()` defaults (2026-12-24)
 
 Two were fixed — `MrrSnapshot` and `ForecastPoint`, the chart-series points, where an
 undated datum lands at the right-hand edge of the graph, exactly where a reader looks for

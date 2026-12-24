@@ -47,9 +47,16 @@ class RevenueAtRiskTrendPoint {
 
   RevenueAtRiskTrendPoint({required this.date, required this.atRiskCents});
 
-  factory RevenueAtRiskTrendPoint.fromJson(Map<String, dynamic> json) {
+  /// Null when the row carries no usable date.
+  ///
+  /// This defaulted to `DateTime.now()`, which puts a fabricated point at the
+  /// right-hand edge of the trend — exactly where a reader looks for "now". A
+  /// gap in the series is true; an invented datum is not. Callers drop nulls.
+  static RevenueAtRiskTrendPoint? fromJson(Map<String, dynamic> json) {
+    final d = _parseDate(json['date'] as String?);
+    if (d == null) return null;
     return RevenueAtRiskTrendPoint(
-      date: _parseDate(json['date'] as String?) ?? DateTime.now(),
+      date: d,
       atRiskCents: (json['atRiskCents'] as num?)?.toInt() ?? 0,
     );
   }
@@ -105,6 +112,7 @@ class RevenueAtRiskReport {
       trend: (json['trend'] as List<dynamic>?)
               ?.map((e) => RevenueAtRiskTrendPoint.fromJson(
                   e as Map<String, dynamic>))
+              .whereType<RevenueAtRiskTrendPoint>()
               .toList() ??
           [],
       stores: stores,

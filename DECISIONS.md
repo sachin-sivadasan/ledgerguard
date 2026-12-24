@@ -1942,3 +1942,75 @@ prefix fails it).
 milliseconds apart, so `snapshotDate` silently replaced by `time.Now()` yields the same
 wrong answer twice and the test stays green — confirmed by mutation. Closing that needs an
 injectable clock on `LedgerService`; logged in `future.md`.
+
+---
+
+## ADR-063 — a Shopify webhook's app identity travels in the URL, as a token (2026-12-24)
+
+**Status:** Accepted · **Findings:** F74, F147 · **Plan:** `docs/superpowers/plans/2026-12-24-webhook-app-identity.md`
+
+### Context
+
+A Shopify webhook as received names the **shop** and never the **app**.
+`X-Shopify-Webhook-Id` is a per-delivery UUID; the generic handler reads
+`X-Shopify-API-Version`. Two handlers looked an app up by that field and matched nothing,
+leaving install and uninstall inert (F80), and the five routes verified no signature while
+the published spec told integrators they did (F147).
+
+### Decision
+
+**One opaque token in the delivery URL, which is both the identity and the credential**,
+stored as SHA-256 (`apps.webhook_token_hash`, migration 000055) exactly as `api_keys` stores
+its key.
+
+| Alternative | Why not |
+|---|---|
+| Shopify's app **client secret** | Authenticity without identity — you must already know the app to choose the secret. We neither store nor collect it; it would need a new step in the connect flow and would have us holding the developer's app credential. |
+| A **custom header** | Keeps the secret out of request logs, but Partner Dashboard webhook configuration is a **URL field**. Not a channel we can rely on. |
+
+The two problems were one problem, which is why one value solves both.
+
+### Why the developer must paste it
+
+Checked before building: **we cannot register on their behalf.**
+`webhookSubscriptionCreate` is an **Admin API** mutation requiring a shop access token we do
+not hold, and the **Partner API has no webhook mutation** — it does have mutations
+(`appSubscriptionCancel`), so this is not a read-only API; registration simply is not among
+them. We hold a Partner API token: read access to the developer's *account*, not credentials
+for their *app*.
+
+So they paste a URL once per app. That is not a shortcoming of the design but the reason for
+it: they must paste something regardless, and this way they never hand us their client secret.
+
+### Off by default, and the routes do not exist when off
+
+`WEBHOOK_VERIFY_MODE` is `off` unless set to `on`. Off means the routes are **not mounted** —
+no surface to protect, rather than a surface protected by a check. Unknown values fail closed
+and are logged at Error, because an operator who typed `enforce` believes webhooks are live.
+Case and surrounding whitespace are tolerated: those are the mistakes people actually make in
+a `.env`, and neither should silently disable what they just enabled.
+
+### The legacy routes are deleted, not kept
+
+They had **never received a delivery** — the webhooks were never registered — so there was no
+traffic to preserve. Keeping them would have left F147's claim false for them and required a
+`warn` mode to be lenient with traffic that does not exist. Deleting them is what lets F147
+close completely.
+
+### What this deliberately does not do
+
+**`appGIDFromWebhook` still returns `""`.** A verified delivery now carries its app on the
+request context, and nothing reads it yet, so install and uninstall remain inert. Reading it
+is a separate change because it wakes `ProcessAppUninstalled`, which soft-deletes
+subscriptions and fires churn alerts and has never executed for a single delivery.
+
+**Shopify's HMAC is still unverified.** The token is the control. Adding the signature as a
+second factor needs the client secret we chose not to collect.
+
+### Consequence that had to be handled, not accepted
+
+The token is in the path, and `response_logger.go` logs `r.URL.Path` on every request — so
+without redaction each delivery would write a live credential to a searchable, shipped,
+retained log store. `redactWebhookToken` keeps the prefix and suffix so the route stays
+identifiable, and `TestWebhookTokenIsNotLogged` checks the **whole log record**, not the path
+field alone.

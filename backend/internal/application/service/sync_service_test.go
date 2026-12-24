@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"testing"
 	"time"
 
@@ -430,4 +431,13 @@ func TestTriggerSync_BackgroundContextKeepsRequestIDAndSurvivesCancel(t *testing
 	case <-time.After(2 * time.Second):
 		t.Fatal("SyncApp never reached the repo layer — background sync did not start")
 	}
+}
+
+// Webhook identity (F74) is not exercised by these tests; a token never resolves
+// and nothing mints one, which is the production default.
+func (m *mockAppRepoForSync) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepoForSync) SetWebhookTokenHash(context.Context, uuid.UUID, string) error {
+	return nil
 }

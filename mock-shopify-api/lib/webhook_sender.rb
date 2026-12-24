@@ -60,8 +60,17 @@ class WebhookSender
     gid.to_s.split('/').last.to_i
   end
 
-  def self.endpoint_for(type)
-    "/webhooks/shopify/#{type}"
+  # The webhook routes are token-scoped since F74: a Shopify delivery names the
+  # shop and never the app, so the app identity (and the credential proving it)
+  # live in the URL. Mint a token for the app in LedgerGuard and paste it here.
+  #
+  # Without a token this builds the old unauthenticated path, which no longer
+  # exists — the request will 404, and that is the correct, visible failure
+  # rather than a silent one.
+  def self.endpoint_for(type, token = nil)
+    return "/webhooks/shopify/#{type}" if token.nil? || token.strip.empty?
+
+    "/webhooks/shopify/t/#{token.strip}/#{type}"
   end
 
   def self.topic_for(type)

@@ -659,3 +659,12 @@ func TestQueueSyncHandler_EnqueueSync_HonoursTrackingEnabled(t *testing.T) {
 		t.Errorf("%d sync jobs were created for an untracked app", n)
 	}
 }
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockAppRepoForQueueSync) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepoForQueueSync) SetWebhookTokenHash(context.Context, uuid.UUID, string) error {
+	return nil
+}

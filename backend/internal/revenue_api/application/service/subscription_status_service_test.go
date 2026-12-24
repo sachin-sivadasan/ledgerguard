@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"testing"
 
 	"github.com/google/uuid"
@@ -242,3 +243,10 @@ func TestGetByDomain_OnlyUsersApps(t *testing.T) {
 		t.Errorf("expected ErrSubscriptionNotFound for another org's domain, got %v", err)
 	}
 }
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockAppRepo) FindByWebhookTokenHash(context.Context, string) (*domainentity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepo) SetWebhookTokenHash(context.Context, uuid.UUID, string) error { return nil }

@@ -213,7 +213,10 @@ class MockShopifyAPI < Sinatra::Base
       plan_name: params[:plan_name],
       status: status_value
     )
-    endpoint = WebhookSender.endpoint_for(webhook_type)
+    # params[:webhook_token] is the per-app token minted in LedgerGuard (F74).
+    # Blank builds the old unauthenticated path, which no longer exists, so the
+    # tester 404s visibly rather than appearing to work.
+    endpoint = WebhookSender.endpoint_for(webhook_type, params[:webhook_token])
     topic = WebhookSender.topic_for(webhook_type)
 
     result = settings.webhook_sender.send_webhook(

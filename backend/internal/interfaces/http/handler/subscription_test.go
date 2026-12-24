@@ -1331,3 +1331,10 @@ func TestSubscriptionHandler_DetailEndpoints_DenyAnotherTenant(t *testing.T) {
 		})
 	}
 }
+
+// Webhook identity (F74) is not exercised by these tests; a token never resolves
+// and nothing mints one, which is the production default.
+func (m *mockAppRepoForSub) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepoForSub) SetWebhookTokenHash(context.Context, uuid.UUID, string) error { return nil }

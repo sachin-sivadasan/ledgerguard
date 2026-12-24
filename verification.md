@@ -737,3 +737,36 @@ Plan `docs/superpowers/plans/2026-12-21-demo-app-stage-a.md`, amended after revi
 - [ ] **A two-hour wedge is still a wedge.** This converts "blocked until restart" into
       "blocked two hours, then a failed job", which is the right trade for a nightly, but with
       no alerting the job can fail every night and nothing escalates
+
+---
+
+## F74/F147 — webhook app identity (2026-12-24)
+
+Plan: `docs/superpowers/plans/2026-12-24-webhook-app-identity.md`
+
+- [x] `go build ./...`, `go vet ./internal/... ./cmd/...`, `gofmt -l`
+- [x] `golangci-lint run --no-config --default=none --enable=unused ./...` — 0 issues
+- [x] `go test -count=1 ./internal/...` — gated on exit code, not on grep output
+- [x] OpenAPI parses; redocly lint unchanged from main (8 errors / 5 warnings, all
+      pre-existing in the schema components and untouched here)
+- [x] `ruby -c` on both changed mock-shopify-api files
+- [x] Mutations, each failing for its stated reason:
+  - zeroed token buffer → `token collision after 2 mints`
+  - plaintext stored as the hash → `hash == plaintext`
+  - `HashWebhookToken("")` returning a real hash → the empty-token assertion
+  - default `on` → `A missing env var must not mount an ingress route`
+  - accept any env value → 8 fail-closed cases trip
+  - 401 *and* call the handler → `the handler RAN for an unknown token`
+  - remove log redaction → the test prints the leaked token
+  - look up plaintext not hash → `passed the PLAINTEXT token to the repository`
+- [x] Pre-existing guard `TestAppRepositoryScanOrderMatchesTheColumnList` caught a real
+      column/scan mismatch introduced by this change — fixed, and the guard's own list
+      extended
+
+**Not done, deliberately:** `appGIDFromWebhook` still returns `""`, so install/uninstall
+stay inert. Waking them is a separate PR — `ProcessAppUninstalled` soft-deletes
+subscriptions and fires churn alerts and has never executed.
+
+**Process note:** I committed once with a failing test because the verification command was
+chained with `&&` after a `grep` that succeeded on finding failure output. Amended. Later
+sweeps gate on `go test ... >/dev/null && echo PASS || ...` so the exit code decides.

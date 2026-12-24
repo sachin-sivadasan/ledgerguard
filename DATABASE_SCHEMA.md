@@ -552,6 +552,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000052_usage_status_app_scope | Add app_id to api_usage_status; UNIQUE (app_id, shopify_gid) replaces the global one, which let one app's rebuild overwrite another's row in the public read model (F70) | ✓ Implemented |
 | 000053_revenue_share_tier_no_default | DROP DEFAULT on apps.revenue_share_tier — 000017's `DEFAULT_20` never fired (the INSERT always binds) and contradicted two other defaults. NULL now means **not stated**, and the tier is inferred from observed Shopify fees (F91) | ✓ Implemented |
 | 000054_snapshot_is_derived_not_audit | Comment-only: daily_metrics_snapshot is a derived cache, not the immutable audit trail 000006 declared — four code paths overwrite or delete it (ADR-062, F92) | ✓ Implemented |
+| 000055_app_webhook_token | Add `apps.webhook_token_hash` + partial unique index — a Shopify webhook names the shop and never the app, so the delivery URL carries a per-app token that is both identity and credential (F74). NULL = webhooks off, which is the default and the per-app switch |  ✓ Implemented |
 
 ---
 

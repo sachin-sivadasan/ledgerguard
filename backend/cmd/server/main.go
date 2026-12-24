@@ -1225,6 +1225,25 @@ func run() error {
 		return fmt.Errorf("server shutdown error: %w", err)
 	}
 
+	// Audit writes last, AFTER the server stops accepting requests — otherwise
+	// new ones keep arriving and the wait never settles.
+	//
+	// AuditService.Log writes in a goroutine, so until now SIGTERM dropped
+	// whatever had not landed and said nothing. A log that looks complete and
+	// has holes is worse than one known to be lossy, so if the wait is abandoned
+	// it is reported rather than swallowed.
+	if platformAuditService != nil {
+		flushCtx, flushCancel := context.WithTimeout(ctx, 10*time.Second)
+		start := time.Now()
+		if err := platformAuditService.Flush(flushCtx); err != nil {
+			zap.L().Error("audit writes abandoned at shutdown — rows were lost",
+				zap.Duration("waited", time.Since(start)), zap.Error(err))
+		} else {
+			zap.L().Info("audit writes flushed", zap.Duration("waited", time.Since(start)))
+		}
+		flushCancel()
+	}
+
 	zap.L().Info("Server stopped")
 	return nil
 }

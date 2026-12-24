@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,14 +12,49 @@ import (
 	"go.uber.org/zap"
 )
 
+// auditWriteTimeout bounds a single background audit write.
+//
+// The goroutine below used context.Background() with no deadline, so a write
+// against a wedged connection never returned: the goroutine leaked, and a
+// shutdown that waits for it could only ever time out. Generous, because the
+// write is off the request path and a slow database should still produce a row.
+const auditWriteTimeout = 15 * time.Second
+
 // AuditService provides audit logging functionality
 type AuditService struct {
 	repo repository.AuditLogRepository
+
+	// inFlight counts background writes so Flush can wait for them. Without it
+	// SIGTERM drops whatever has not landed and reports nothing, which leaves a
+	// log that looks complete and has holes — worse than one known to be lossy.
+	inFlight sync.WaitGroup
 }
 
 // NewAuditService creates a new audit service
 func NewAuditService(repo repository.AuditLogRepository) *AuditService {
 	return &AuditService{repo: repo}
+}
+
+// Flush waits for background audit writes to finish, or for ctx to expire.
+//
+// Call it during shutdown, AFTER the HTTP server has stopped accepting requests
+// — otherwise new writes keep arriving and the wait never settles.
+//
+// Returns ctx.Err() when it gives up. Abandoning rows loudly beats holding the
+// process open, and beats dropping them in silence: the caller logs how long it
+// waited, so "we lost audit rows at 03:14" is answerable.
+func (s *AuditService) Flush(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.inFlight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Log creates an audit log entry
@@ -42,10 +78,20 @@ func (s *AuditService) Log(
 		userAgent,
 	)
 
-	// Log asynchronously to avoid blocking the main request
+	// Log asynchronously to avoid blocking the main request.
+	//
+	// Not the request's context: that is cancelled once the response is written,
+	// which would cancel the audit write itself. Its own bounded context instead,
+	// registered with inFlight so Flush can wait for it at shutdown.
+	s.inFlight.Add(1)
 	go func() {
+		defer s.inFlight.Done()
 		defer logging.Recover(ctx, "audit-log-write")
-		if err := s.repo.Create(context.Background(), auditLog); err != nil {
+
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditWriteTimeout)
+		defer cancel()
+
+		if err := s.repo.Create(writeCtx, auditLog); err != nil {
 			logging.FromContext(ctx).Error("Failed to create audit log", zap.Error(err))
 		}
 	}()

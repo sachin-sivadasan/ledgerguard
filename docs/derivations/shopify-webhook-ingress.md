@@ -30,7 +30,7 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
         └─ need: a dispatcher keyed on something in the request, since four of the five
                  routes are topic-specific and the fifth must serve the rest
            ⟹ ADD: ProcessEvent — a switch over four topic strings, defaulting to a log
-                  backend/internal/application/service/webhook_service.go:521-534
+                  backend/internal/application/service/webhook_service.go:521-535
                   ⚠ Only the generic route reaches it; the four specific routes call
                     their handler directly, so the dispatcher and the routes are two
                     independent spellings of the same table.
@@ -75,6 +75,19 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     delivery and another tenant's row.
                   ⚠ An empty ShopID is treated as unverifiable and refused (:249-254) —
                     the generic path is the one that can omit it.
+                  ⚠ And for one subset of rows the GID is NOT a secret. Where a recurring
+                    transaction carried no SubscriptionGID, the rebuild synthesises one
+                    as "lg_sub_" + uuid.NewSHA1(NameSpaceDNS, domain)
+                    (domain/service/ledger_service.go:248-254) — a deterministic function
+                    of the PUBLIC myshopify domain. For those rows the domain yields both
+                    of this step's inputs, and the boundary is not a boundary at all.
+                    Size the exposure before reasoning about it:
+                    SELECT count(*) FROM subscriptions WHERE shopify_gid LIKE 'lg_sub_%'.
+                  ⚠ The field this step scopes on is still mislabelled.
+                    WebhookEvent.ShopID's doc comment says "Shopify shop GID"
+                    (webhook_service.go:25); it holds a DOMAIN. That is the exact class of
+                    bug F80 was — a field name asserting something no caller supplies —
+                    sitting one line above F80's own ten-line warning.
 
 ⑥ WANT: a status Shopify reports is believed
         └─ need: the status to be one the risk classifier can read, since Shopify's
@@ -82,7 +95,7 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
            ⟹ ADD: NormalizeShopifyStatus, and a REFUSAL when it does not map — the row
                   keeps the last status we understood
                   backend/internal/domain/valueobject/subscription_status.go:57
-                  refused at backend/internal/application/service/webhook_service.go:300-308
+                  refused at backend/internal/application/service/webhook_service.go:301-308
                   ⚠ payload.Status used to be assigned verbatim, so a DECLINED webhook —
                     a payment failure — wrote a status that then parsed to ACTIVE and
                     read as SAFE (F131). Refusing is the safe direction: the next sync
@@ -103,9 +116,14 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                  behind, which needs the app (④)
            ⟹ ADD: ProcessAppInstalled — PENDING + SAFE + Restore() on a row previously
                   UNINSTALLED or CANCELLED
-                  backend/internal/application/service/webhook_service.go:139-226
-                  ⚠ UNREACHABLE. Its first act is the ④ lookup, which matches nothing.
-                    The code is correct and runs for no delivery.
+                  backend/internal/application/service/webhook_service.go:139-209 (the
+                  PENDING + SAFE + Restore() block is :177-181)
+                  ⚠ UNREACHABLE. Its first act is the ④ lookup, which matches nothing;
+                    the handler returns at :151-154 on len(apps) == 0. The code is
+                    correct and runs for no delivery.
+                  ⚠ Its RELATIONSHIP_INSTALLED write into app_events (:158-163) sits
+                    inside the same dead loop, so this path contributes nothing to that
+                    table either — the sync's event pass is its only live producer.
 
 ⑨ WANT: a store that uninstalls stops being counted as a payer
         └─ need: the same app identity, for the same reason
@@ -127,14 +145,23 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     three of them churn a paying store — 60 days before the canonical
                     rule would, and in direct contradiction of the 30-day grace that
                     exists to absorb Shopify's retry window
-                    (domain/entity/subscription.go:177-178).
+                    (domain/entity/subscription.go:178-179).
                   ⚠ A classifier is idempotent; a transition is not. ⑫ and ⑪ then fire on
                     the change, and neither is retractable.
+                  ⚠ The ladder SATURATES: there is no case for CHURNED, so once a store
+                    reaches it no further delivery changes anything and no further alert
+                    fires. The damage is bounded at three deliveries per store — which is
+                    also why it is quiet.
 
 ⑪ WANT: the partner is told, rather than finding out on the dashboard next week
         └─ need: a push of its own, since the whole point of ① was not waiting
-           ⟹ ADD: sendRiskChangeNotification, fired on any risk change from ⑨ or ⑩
+           ⟹ ADD: sendRiskChangeNotification, fired on a risk change by ⑦, ⑨ or ⑩
                   backend/internal/application/service/webhook_service.go:538
+                  called at :346 (⑦), :434 (⑨), :511 (⑩)
+                  ⚠ Corrected 2026-12-24, in review before publishing: this step said
+                    "⑨ or ⑩" and omitted ⑦ — one of the only two LIVE paths. A reader
+                    would have concluded the subscription-update route is silent. It is
+                    not. ⑧ genuinely does not notify.
                   wired only when partnerRepo AND notificationService both exist
                   backend/cmd/server/main.go:714-716
                   ⚠ Optional by construction — degradation-policy covers the pattern. A
@@ -154,7 +181,7 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     fed by ⑦ and ⑩ alone.
                   ⚠ It is also genuinely unrecoverable — no sync re-derives an event
                     history (durability-and-recovery §0). So ⑩'s row, which carries the
-                    payload's error_code and error_message VERBATIM (:485), is permanent
+                    payload's error_code and error_message VERBATIM (:492), is permanent
                     in a way the risk_state column is not: the column is overwritten by
                     the next rebuild (risk_state = EXCLUDED.risk_state,
                     persistence/subscription_repository.go:56), the event is not.
@@ -175,14 +202,33 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     handlers do not read the header at all.
                   ⚠ So ⑤'s domain equality is not a layer of defence on top of
                     authentication. It is the only check there is.
+                  ⚠ FIVE records in this repository describe the validation as happening,
+                    and one of them reaches customers: docs/api/openapi.yaml:256
+                    ("Validates HMAC signature before processing") and :262
+                    ("security: []  # No API key auth - validated via HMAC") are the
+                    PUBLISHED API contract, and docs/SEQUENCE_current.puml:482 draws
+                    ValidateHMAC as an actual call. Logged as F147.
 
 ⑭ WANT: Shopify actually delivers to ①
         └─ need: a webhook subscription registered against the app, since Shopify sends
                  only where it has been told to
-           ⟹ ADD (NOT BUILT): nothing. There is no webhookSubscriptionCreate, no topic
-                  registration, and no caller of ⑬'s RegisterWebhookSecret anywhere in
-                  the repository.
-                  ⚠ See the centrepiece. This is what makes ① a door rather than a path.
+           ⟹ ADD (NOT BUILT IN CODE): no webhookSubscriptionCreate, no topic
+                  registration, no shopify.app.toml, and no caller of ⑬'s
+                  RegisterWebhookSecret anywhere in the repository.
+                  ⚠ But registration for Partner webhooks happens in the Shopify Partner
+                    DASHBOARD, and this repository instructs that step twice —
+                    docs/api/openapi.yaml:36 and :259, "Configure webhook subscriptions in
+                    your Shopify Partner dashboard." So the absence of code proves only
+                    that registration is not AUTOMATED. Whether it was done by hand is not
+                    knowable from the repository. See the centrepiece.
+                  ⚠ There is also an in-repo producer the first draft of this chain missed:
+                    mock-shopify-api/lib/webhook_sender.rb:8-29 POSTs to
+                    /webhooks/shopify/<type> (:64) with X-Shopify-Shop-Domain and
+                    X-Shopify-Topic and NO HMAC header, driven from a developer UI
+                    (mock-shopify-api/app.rb:199-219). It works only BECAUSE ⑬ is
+                    unwired — so wiring HMAC breaks the dev tool, a real cost ⑬ does not
+                    price. Its billing-failure payload carries no subscription_contract_id
+                    (:51-55), so ⑩ no-ops on it today.
 
 CONSUMER: the subscription row itself, read by every surface that shows risk or status
           (handler/risk_handler.go, store_handler.go — both using the PERSISTED value and
@@ -194,40 +240,62 @@ CONSUMER: the subscription row itself, read by every surface that shows risk or 
           after the next sync's status_sync wave.
 ```
 
-## Nobody asked Shopify to send these
+## Unregistered by code, HMAC-claimed in the public spec, reachable by anyone
 
-The question this document exists for is whether the endpoints in ① are a live ingestion
-path or an unused door. **They are a door.** Nothing in the repository ever registers a
-webhook subscription with Shopify: there is no `webhookSubscriptionCreate` call, no topic
-registration, and no caller of `RegisterWebhookSecret` — the function whose map is the only
-place a signing secret could come from.
+The question this document exists for is what a Shopify webhook can change here, and the
+honest headline is the three clauses above.
 
-Three things follow, and they are easy to get backwards:
+**No code registers these endpoints.** There is no `webhookSubscriptionCreate`, no topic
+registration, no `shopify.app.toml`, and no caller of `RegisterWebhookSecret` — the function
+whose map is the only place a signing secret could come from.
 
-**It does not make the endpoints harmless.** They are routed, the handler is constructed
-whenever the database is up (`main.go:706-717`), and two of them mutate subscription state
-and fire an unretractable alert. An endpoint nobody legitimately calls, with no signature
-check, is strictly worse than one that is called — because any delivery that does arrive is
-by definition not from a configured integration.
+**But that is not the same as nothing delivering to them.** Shopify *Partner* webhooks are
+registered in the Partner Dashboard UI, and this repository instructs exactly that, twice:
+*"Configure webhook subscriptions in your Shopify Partner dashboard"*
+(`docs/api/openapi.yaml:36`, `:259`). So the absence of registration code proves only that
+registration is not **automated**. Whether the manual step was taken is not knowable from the
+repository, and the first thing to do is look — the Partner Dashboard, and the access log for
+`POST /webhooks/shopify*`. There is also an in-repo sender: `mock-shopify-api` ships a
+developer webhook tester that POSTs to these paths with no HMAC header.
 
-**It does change what F146 is.** The at-least-once retry argument needs a real producer, and
-there is none; a duplicate delivery is possible but not routine. What survives without a
-producer is the correctness defect: the ladder in ⑩ is the wrong rule whatever delivers to
-it, and the moment registration *is* wired, a single declined card walks a paying store to
-CHURNED in three legitimate events. **Wiring ⑭ before fixing ⑩ turns a dormant defect into a
-live one.**
+*An earlier draft of this section was headed "Nobody asked Shopify to send these" and
+concluded "they are a door." Literally defensible about the code, and misleading in effect:
+it invites a reader to deprioritise an unauthenticated, unrate-limited, state-mutating,
+alert-firing endpoint that the project's own published API contract tells integrators to
+point Shopify at. The review that caught it is the reason this form requires one.*
 
-**And it explains why ④ reads the way it does.** An unregistered webhook could not carry an
-app identity even in principle, because nothing chose which app to register it for. F74 is
-not a missing header — it is the absence of the step that would have decided what the header
-should say. A per-app endpoint or a per-app secret both answer ④ and ⑬ at once, which is why
-those two findings are one decision and not two.
+**And the published contract says the opposite of the code.** `openapi.yaml:256` states
+*"Validates HMAC signature before processing"* and `:262` declares
+`security: []  # No API key auth - validated via HMAC`. Five records in the repository
+describe a validation that does not run, and this one is the customer-facing one. An
+integrator reading it has been told the endpoint is authenticated. That is **F147**, and it is
+a different and worse problem than the missing check itself.
 
-*A note on what is checked, because the shape invites the wrong reading.* ⑤ looks like
-tenant scoping layered on authentication. There is no authentication (⑬), and
-`FindByShopifyGID` has no tenant filter, so a single case-insensitive string comparison on a
-caller-supplied header is the whole boundary. That is a defensible design for a *verified*
-sender and nothing at all for an unverified one.
+### What one crafted POST achieves
+
+Concretely, so the risk can be sized rather than adjectivally described:
+
+| | |
+|---|---|
+| **Needs** | a subscription GID and the matching `myshopify_domain` (⑤). A capability token — **except** for rows whose GID was synthesised from the public domain (`lg_sub_…`), where the domain alone supplies both |
+| **Changes** | one store's `status` (⑥, normalised or refused) and `risk_state` (⑦, or ⑩'s ladder) |
+| **Self-heals** | `risk_state` — the next rebuild overwrites it unconditionally (`subscription_repository.go:56`) |
+| **Does not** | the `subscription_events` row (⑫, carrying attacker-supplied text) and the partner alert (⑪). Neither is retracted by any sync |
+| **Bounded by** | ⑩'s saturation at CHURNED: three deliveries per store, then silence |
+
+### Why F74 and the missing HMAC are one decision
+
+An unregistered webhook could not carry an app identity even in principle, because nothing
+chose which app to register it for. **F74 is not a missing header — it is the absence of the
+step that would have decided what the header should say.** A per-app endpoint and a per-app
+secret both answer ④ and ⑬ at once, which is why those are one decision and not two.
+
+### The ordering constraint, if you act on this
+
+**Fixing ⑩ comes before wiring ⑭.** The ladder is the wrong rule whatever delivers to it, and
+registration is what makes a single declined card walk a paying store to CHURNED in three
+*legitimate* dunning events. Wiring registration first converts a quiet defect into a live
+one, on real customers, with an unretractable alert attached.
 
 ## Detail
 
@@ -262,7 +330,7 @@ defect first and an unauthenticated-endpoint problem second.
 
 The grace period it contradicts is explicit and reasoned in the code it bypasses: 30 days
 past due is still SAFE because that window "absorbs Shopify's own retry window"
-(`domain/entity/subscription.go:177-178`). The ladder reaches CHURNED inside that window.
+(`domain/entity/subscription.go:178-179`). The ladder reaches CHURNED inside that window.
 
 </details>
 
@@ -287,12 +355,20 @@ damage on this path is the record and the notification, not the state.**
 with `hmac.Equal`. It is unreachable, and the map it reads has no writer with a caller, so it
 would answer `false` universally even if called.
 
-Three records in the repository describe a validation that does not run: the route group's
-comment "no auth - validated via HMAC" (`router.go:136`), the generic handler's in-line
-"In production, validate HMAC using the webhook secret / For now, we log but don't reject to
-support development" (`handler/webhook.go:48-49`), and the function's own doc comment. The
-second of those is the honest one — it records a deliberate development-time choice and its
-reason. The first reads as a statement of fact and is not.
+**Five** records in the repository describe a validation that does not run:
+
+| Where | Says | |
+|---|---|---|
+| `router.go:136` | "no auth - validated via HMAC" | reads as fact |
+| `handler/webhook.go:48-49` | "In production, validate HMAC … For now, we log but don't reject to support development" | **the honest one** — records a deliberate development-time choice and its reason |
+| `webhook_service.go:122` | the function's own doc comment | reads as fact |
+| `docs/api/openapi.yaml:256`, `:262` | "Validates HMAC signature before processing" / `security: []  # … validated via HMAC` | **customer-facing** — an integrator has been told this endpoint is authenticated (F147) |
+| `docs/SEQUENCE_current.puml:482` | draws `API -> Webhook: ValidateHMAC(appID, body, signature)` as an actual call | reads as fact |
+
+The honest one is the exception, and it is the only one of the five written next to the code
+it describes. The four that assert the validation happens are all at a distance from it —
+which is the general shape: *a claim drifts in proportion to how far it sits from what it
+claims about.*
 
 </details>
 

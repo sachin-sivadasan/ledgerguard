@@ -232,9 +232,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           if (formatRateDateLabel(dp.rateDate).isNotEmpty) ...[
             const SizedBox(height: LgSpacing.s200),
             Text(
-              dp.isCurrencyConversionPeriodFixed
-                  ? '${formatRateDateLabel(dp.rateDate)} — figures are for This Month, independent of the range selected above.'
-                  : formatRateDateLabel(dp.rateDate),
+              formatRateDateLabel(dp.rateDate),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: LgColors.textSecondary,
               ),

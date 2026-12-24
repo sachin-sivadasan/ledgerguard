@@ -367,6 +367,16 @@ type metricsResponse struct {
 	Current  *metricsSummaryResponse `json:"current,omitempty"`
 	Previous *metricsSummaryResponse `json:"previous,omitempty"`
 	Delta    *metricsDeltaResponse   `json:"delta,omitempty"`
+	// Currency, RateDate and Source are the basis of a ?display_currency=
+	// conversion, present only when one happened -- omitempty keeps the
+	// native response byte-identical to today's (Task 4f fix round 1).
+	// Top-level (not nested in Current/Previous): one rate converts BOTH
+	// summaries, the same "one rate per response" policy as GetLatestMetrics
+	// and the MRR report, mirroring this struct's sibling fields rather than
+	// GetLatestMetrics's flat map.
+	Currency string `json:"currency,omitempty"`
+	RateDate string `json:"rate_date,omitempty"`
+	Source   string `json:"source,omitempty"`
 }
 
 type periodResponse struct {
@@ -455,8 +465,81 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 		periodMetrics.Current = &entity.MetricsSummary{}
 	}
 
+	// ?display_currency= converts Current AND Previous at ONE rate — the
+	// REQUESTED period's own end (dateRange.End), never "now". This is the
+	// one thing GetLatestMetrics cannot do (it ignores any date range and
+	// always reports "this month"): this handler already has the date range
+	// the caller asked for, so it converts at that range's end rather than
+	// routing to the other handler and showing the wrong period under the
+	// right label (Task 4f fix round 1 — a note cannot fix a mislabelled
+	// figure). ConvertAtPeriodEnd, never ConvertFlow: these are point-in-time
+	// balances (MRR, revenue-at-risk, usage, total), identical policy to
+	// GetLatestMetrics and the MRR report (Task 4e brief, ADR-067).
+	displayCurrency := requestedDisplayCurrency(r)
+	var respCurrency, rateDate, source string
+	if displayCurrency != "" {
+		if h.converter == nil {
+			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
+			return
+		}
+
+		// Same source-currency inference as GetLatestMetrics: the snapshot
+		// cents carry no currency column, so the subscriptions are the best
+		// available signal, and a subscription set that disagrees on
+		// currency must 503 the WHOLE response rather than convert at the
+		// first subscription's rate.
+		sourceCurrency := ""
+		var subs []*entity.Subscription
+		if h.subRepo != nil {
+			if s, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
+				subs = s
+				sourceCurrency = reportCurrencyFromSubs(subs)
+			}
+		}
+		if sourceCurrency == "" {
+			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		if known, unknown := domainservice.SubscriptionCurrencyBreakdown(subs); unknown > 0 || len(known) > 1 {
+			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
+			return
+		}
+
+		convertedCurrent, basis, convErr := convertMetricsSummaryAtPeriodEnd(
+			r.Context(), h.converter, *periodMetrics.Current, sourceCurrency, displayCurrency, dateRange.End)
+		if convErr != nil {
+			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+			return
+		}
+		periodMetrics.Current = &convertedCurrent
+		if basis != nil {
+			rateDate = basis.rateDate
+			source = basis.source
+		}
+
+		if periodMetrics.Previous != nil {
+			convertedPrevious, _, convErr := convertMetricsSummaryAtPeriodEnd(
+				r.Context(), h.converter, *periodMetrics.Previous, sourceCurrency, displayCurrency, dateRange.End)
+			if convErr != nil {
+				writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+				return
+			}
+			periodMetrics.Previous = &convertedPrevious
+		}
+
+		respCurrency = displayCurrency
+	}
+
 	// Convert to response
 	resp := h.toMetricsResponse(periodMetrics)
+	// Only present when a conversion actually happened -- the native response
+	// must stay byte-identical to today's, with no new keys (same rule as
+	// GetLatestMetrics, Task 4e brief).
+	if displayCurrency != "" {
+		resp.Currency = respCurrency
+		resp.RateDate = rateDate
+		resp.Source = source
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)

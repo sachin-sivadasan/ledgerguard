@@ -149,7 +149,7 @@ class DashboardProvider extends ChangeNotifier {
         appId,
         from: range.from,
         to: range.to,
-        displayCurrency: _effectiveDisplayCurrency,
+        displayCurrency: _settings?.currency ?? '',
         cancelToken: _cancelToken,
       );
       // Trend + forecast come from their own endpoints (the /metrics payload has neither)
@@ -218,25 +218,6 @@ class DashboardProvider extends ChangeNotifier {
     _settings?.removeListener(_onSettingsChanged);
     super.dispose();
   }
-
-  /// The display-currency preference to send with the next metrics fetch.
-  ///
-  /// GetLatestMetrics (the only metrics route that honours
-  /// `display_currency`) ignores any date range and always answers "this
-  /// month" — so while a non-native currency is selected, the KPI grid shows
-  /// this month's figures regardless of the range chip above it. Rather than
-  /// silently reverting to native (which this provider did in an earlier
-  /// version of this feature, hiding the preference whenever the chip wasn't
-  /// "This Month"), the dashboard shows the conversion unconditionally and
-  /// [isCurrencyConversionPeriodFixed] drives a note explaining why the chip
-  /// has no visible effect meanwhile.
-  String get _effectiveDisplayCurrency => _settings?.currency ?? '';
-
-  /// True whenever a non-native currency is selected — the KPI grid is then
-  /// always "this month", independent of [timeRange]. Drives the explanatory
-  /// note in the dashboard screen.
-  bool get isCurrencyConversionPeriodFixed =>
-      _settings?.currency.isNotEmpty ?? false;
 
   /// The basis of a currency conversion that actually happened: "" when the
   /// response is native. See [formatRateDateLabel].

@@ -6,7 +6,7 @@ import '../helpers/fake_api_client.dart';
 
 void main() {
   group('DashboardMetrics.fromJson — currency basis', () {
-    test('parses rate_date/source from the top level (GetLatestMetrics shape)', () {
+    test('parses rate_date/source from the top level (GetMetricsByPeriod shape)', () {
       final m = DashboardMetrics.fromJson({
         'currency': 'INR',
         'active_mrr_cents': 500000,
@@ -39,8 +39,7 @@ void main() {
           from: DateTime(2026, 12, 1), to: DateTime(2026, 12, 25));
 
       final (path, query) = api.lastGet!;
-      expect(path, '/api/v1/apps/app1/metrics',
-          reason: 'native figures keep using the date-range-aware route');
+      expect(path, '/api/v1/apps/app1/metrics');
       expect(query, isNotNull);
       expect(query!.containsKey('display_currency'), isFalse,
           reason: 'native must omit the parameter entirely, not send it empty');
@@ -48,8 +47,8 @@ void main() {
       expect(query['end'], '2026-12-25');
     });
 
-    test('a requested displayCurrency sends the parameter and hits the converting route',
-        () async {
+    test('a requested displayCurrency sends the parameter to the SAME /metrics route, '
+        'alongside the actual date range', () async {
       final api = FakeApiClient(jsonBody: {
         'currency': 'INR',
         'active_mrr_cents': 4150000,
@@ -58,15 +57,19 @@ void main() {
       });
       final service = MetricsService(api);
 
-      final result = await service.fetchMetrics('app1', displayCurrency: 'INR');
+      final result = await service.fetchMetrics('app1',
+          from: DateTime(2026, 11, 1),
+          to: DateTime(2026, 11, 30),
+          displayCurrency: 'INR');
 
       final (path, query) = api.lastGet!;
-      expect(path, '/api/v1/apps/app1/metrics/latest',
-          reason:
-              'ONLY GetLatestMetrics (bound to /metrics/latest) honours display_currency — '
-              '/metrics (GetMetricsByPeriod) silently ignores it, which this test pins so '
-              'that trap can never recur unnoticed');
+      expect(path, '/api/v1/apps/app1/metrics',
+          reason: 'GetMetricsByPeriod itself now honours display_currency (fix round 1) — '
+              'a non-native request must not route anywhere else, and must still carry '
+              'the requested date range rather than losing it');
       expect(query!['display_currency'], 'INR');
+      expect(query['start'], '2026-11-01');
+      expect(query['end'], '2026-11-30');
       expect(result.rateDate, '2026-12-24');
       expect(result.source, 'ecb');
     });

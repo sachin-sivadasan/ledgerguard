@@ -130,15 +130,18 @@ class MetricsService {
   /// at all, not an empty one (the backend treats both as "no conversion",
   /// but an empty param is still a different request worth not sending).
   ///
-  /// A non-empty [displayCurrency] routes to `/metrics/latest`
-  /// (GetLatestMetrics), the ONLY metrics route that honours
-  /// `display_currency` — `/metrics` (GetMetricsByPeriod, used for [from]/
-  /// [to]) silently ignores the parameter, which is exactly the
-  /// "converted on 3 screens, ignored on 18" trap this feature must not fall
-  /// into. GetLatestMetrics also ignores any date range and always reports
-  /// the current month, so [from]/[to] are not sent alongside it; callers
-  /// restrict display-currency requests to the "this month" selection for
-  /// that reason (see DashboardProvider).
+  /// Always calls `/metrics` (`GetMetricsByPeriod`), which now honours
+  /// `display_currency` itself (fix round 1 of Task 4f): an earlier version
+  /// of this method routed a converting request to `/metrics/latest`
+  /// (`GetLatestMetrics`) instead, because that was the only metrics route
+  /// that converted at the time. That handler ignores any date range and
+  /// always reports "this month," so switching routes meant a selected
+  /// "Last Month" chip would silently show this-month figures under the
+  /// wrong label the moment a non-native currency was chosen — a note
+  /// explaining the mismatch does not fix a mislabelled figure. The backend
+  /// fix wires conversion into `GetMetricsByPeriod` itself, at the REQUESTED
+  /// period's own end, so one route now serves both native and converted
+  /// requests for whatever range the caller actually asked for.
   Future<DashboardMetrics> fetchMetrics(String appId,
       {DateTime? from,
       DateTime? to,
@@ -146,16 +149,14 @@ class MetricsService {
       CancelToken? cancelToken}) async {
     try {
       final Map<String, dynamic> query = {};
-      if (displayCurrency.isNotEmpty) {
-        query['display_currency'] = displayCurrency;
-      } else if (from != null && to != null) {
+      if (from != null && to != null) {
         query['start'] = _fmtDate(from);
         query['end'] = _fmtDate(to);
       }
-      final path = displayCurrency.isNotEmpty
-          ? '/api/v1/apps/$appId/metrics/latest'
-          : '/api/v1/apps/$appId/metrics';
-      final response = await _client.get(path,
+      if (displayCurrency.isNotEmpty) {
+        query['display_currency'] = displayCurrency;
+      }
+      final response = await _client.get('/api/v1/apps/$appId/metrics',
           queryParameters: query.isEmpty ? null : query,
           cancelToken: cancelToken);
       debugPrint('[MetricsService] response: ${response.data}');

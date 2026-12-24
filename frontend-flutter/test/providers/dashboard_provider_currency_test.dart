@@ -17,6 +17,7 @@ class _FakeMetricsService extends MetricsService {
   DashboardMetrics? result;
   Object? failure;
   final List<String> displayCurrenciesRequested = [];
+  final List<(DateTime?, DateTime?)> rangesRequested = [];
 
   @override
   Future<DashboardMetrics> fetchMetrics(String appId,
@@ -25,6 +26,7 @@ class _FakeMetricsService extends MetricsService {
       String displayCurrency = '',
       CancelToken? cancelToken}) async {
     displayCurrenciesRequested.add(displayCurrency);
+    rangesRequested.add((from, to));
     if (failure != null) throw failure!;
     return result ??
         DashboardMetrics(
@@ -65,7 +67,7 @@ void main() {
       expect(service.displayCurrenciesRequested.single, isEmpty);
     });
 
-    test('INR preference: fetchMetrics gets displayCurrency="INR" regardless of the range chip',
+    test('INR preference: fetchMetrics gets displayCurrency="INR" AND the actual selected range',
         () async {
       final service = _FakeMetricsService(
         result: DashboardMetrics(
@@ -84,28 +86,21 @@ void main() {
       );
       final settings = SettingsProvider()..setCurrency('INR');
       final provider = DashboardProvider(service, null, settings);
-      // GetLatestMetrics (the only metrics route honouring display_currency)
-      // ignores any date range and always answers "this month" — the
-      // selected chip must not block the preference being sent.
+      // GetMetricsByPeriod now honours display_currency itself (fix round
+      // 1), so a non-"this week" chip must no longer be blocked or
+      // special-cased — the range travels with the request exactly as it
+      // does natively.
       provider.setTimeRange(DashboardTimeRange.lastMonth);
 
       await provider.loadMetrics('app1', refreshTrendForecast: false);
 
       expect(service.displayCurrenciesRequested.last, 'INR');
+      final (from, to) = service.rangesRequested.last;
+      final expectedRange = DashboardProvider.periodRangeFor(
+          DashboardTimeRange.lastMonth, DateTime.now());
+      expect(from, expectedRange.from);
+      expect(to, expectedRange.to);
       expect(provider.rateDate, '2026-12-24');
-      expect(provider.isCurrencyConversionPeriodFixed, isTrue,
-          reason: 'drives the "this month, independent of the chip" note');
-    });
-
-    test('native preference: isCurrencyConversionPeriodFixed is false', () async {
-      final service = _FakeMetricsService();
-      final settings = SettingsProvider();
-      final provider = DashboardProvider(service, null, settings);
-
-      await provider.loadMetrics('app1');
-
-      expect(provider.isCurrencyConversionPeriodFixed, isFalse);
-      expect(provider.rateDate, isEmpty);
     });
 
     test('changing the Settings currency reloads the dashboard automatically', () async {

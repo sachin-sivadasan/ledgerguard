@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -116,21 +115,32 @@ func TestAuditRouteIsInsideTheAdminGate(t *testing.T) {
 		t.Fatalf("read router: %v", err)
 	}
 
-	// From the guard that mounts the group to its closing brace, so the
-	// condition is in scope too — the group not existing at all when a
-	// middleware is missing is half of what makes this safe.
+	// From the mounting condition to its closing brace.
 	group := regexp.MustCompile(`(?s)if cfg\.AdminHandler != nil.*?\n\t\t\}`).FindString(string(src))
 	if group == "" {
 		t.Fatal("could not find the /admin route group; this guard no longer describes the router")
 	}
-	if !strings.Contains(group, "cfg.AuthMW") || !strings.Contains(group, "cfg.AdminMW") {
-		t.Fatalf("the /admin group no longer applies both gates:\n%s", group)
+
+	// Assert on the r.Use CALLS, not on the middleware names appearing anywhere
+	// in the captured text.
+	//
+	// The first version checked strings.Contains(group, "cfg.AdminMW") — and the
+	// captured text BEGINS with `if cfg.AdminHandler != nil && cfg.AuthMW != nil
+	// && cfg.AdminMW != nil {`, which already contains both names. So the
+	// assertion was satisfied by the condition line alone. Review proved it by
+	// deleting r.Use(cfg.AdminMW) — removing the platform-admin gate from the
+	// entire /admin group, ResetAppData included — and this test still passed,
+	// while TEST_PLAN recorded it as mutation-verified.
+	for _, use := range []string{"r.Use(cfg.AuthMW)", "r.Use(cfg.AdminMW)"} {
+		if !strings.Contains(group, use) {
+			t.Errorf("the /admin group does not apply %s. Every route in it, including "+
+				"ResetAppData, is then reachable without that gate.", use)
+		}
 	}
+
 	if !strings.Contains(group, "AuditHandler") {
 		t.Error("the audit route is not inside the /admin group. It exposes every user's " +
 			"actions cross-tenant; mounted anywhere else it is reachable by any " +
 			"authenticated developer, or by anyone at all")
 	}
 }
-
-var _ = time.Now

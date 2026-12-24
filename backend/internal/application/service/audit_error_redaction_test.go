@@ -40,6 +40,27 @@ func TestRedactErrorForAudit_RemovesSecretsFromTheMessage(t *testing.T) {
 		{"bare token in prose — no key, so only the prefix pattern can catch it",
 			`sync aborted: the token shpat_bareInProse1234 was rejected`,
 			"shpat_bareInProse1234"},
+		// All five below passed through UNCHANGED until a review proved it on
+		// 2026-12-24. The original patterns were written against URL and query
+		// shapes only, so the snake_case and JSON holes were never exercised.
+		{"snake_case key — \\b never matches before an underscore",
+			`oauth failed: client_secret=sk_live_9f3a2b`,
+			"sk_live_9f3a2b"},
+		{"another snake_case key",
+			`refresh_token=rt_abcdef expired`,
+			"rt_abcdef"},
+		{"JSON body — the old value class excluded a quote, so it stopped at one",
+			`{"api_key":"lg_live_abc123"}`,
+			"lg_live_abc123"},
+		{"JSON with a space after the colon",
+			`request body {"token": "tok_secret_value"}`,
+			"tok_secret_value"},
+		{"Basic auth — base64 of user:password",
+			`Authorization: Basic dXNlcjpwYXNzd29yZA==`,
+			"dXNlcjpwYXNzd29yZA=="},
+		{"connection string",
+			`dial error: postgres://ledgerguard:S3cretPw@db:5432/lg`,
+			"S3cretPw"},
 		{"webhook url token",
 			`dial failed for https://api.ledgerspear.com/webhooks/shopify/t/Sup3rSecret/subscriptions`,
 			"Sup3rSecret"},
@@ -73,9 +94,23 @@ func TestRedactErrorForAudit_KeepsTheDiagnostic(t *testing.T) {
 
 // An ordinary error must pass through intact.
 func TestRedactErrorForAudit_LeavesCleanErrorsAlone(t *testing.T) {
-	in := "connection refused: no route to host"
-	if got := RedactErrorForAudit(in); got != in {
-		t.Errorf("a clean error was altered:\n  in:  %s\n  out: %s", in, got)
+	// fmt.Errorf("refresh token: %w", err) is ordinary Go error wrapping, and
+	// the original pattern accepted ':' as an assignment — so this came out as
+	// "refresh token=[redacted] deadline exceeded": a word destroyed AND a
+	// false claim that a credential was present. The earlier version of this
+	// test used only "connection refused: no route to host", which contains no
+	// trigger word and so could never have caught it.
+	for _, in := range []string{
+		"connection refused: no route to host",
+		"refresh token: context deadline exceeded",
+		"secret: the config value is missing",
+		"api key rotation scheduled for tomorrow",
+	} {
+		if got := RedactErrorForAudit(in); got != in {
+			t.Errorf("a clean error was altered:\n  in:  %s\n  out: %s\n"+
+				"Over-redaction is its own failure: the only reason anyone reads a "+
+				"failed-sync record is to find out what went wrong.", in, got)
+		}
 	}
 }
 

@@ -26,7 +26,7 @@ The risk vocabulary and the webhook paths these records describe are derived els
                  cross-tenant and cannot be shown to a tenant
            ⟹ ADD: org_audit_log, with a tenant-scoped reader
                   backend/migrations/000036_create_organizations_tables.up.sql:58-68
-                  read at backend/internal/interfaces/http/router/router.go:551
+                  read at backend/internal/interfaces/http/router/router.go:554
                   (RequireOrgAdmin → OrgAuditHandler.ListAuditLog)
 
 ③ WANT: an API consumer's requests are attributable
@@ -36,7 +36,7 @@ The risk vocabulary and the webhook paths these records describe are derived els
                   backend/migrations/000015_create_api_audit_log_table.up.sql
                   backend/internal/revenue_api/interfaces/http/middleware/audit_logger.go
                   ⚠ It redacts nine sensitive PARAMETER NAMES before storing
-                    (audit_logger.go:115-118). That is a key denylist, and ⑧ is why it is
+                    (audit_logger.go:115). That is a key denylist, and ⑧ is why it is
                     not enough on its own.
 
 ④ WANT: a record exists even when the thing recording it is having a bad day
@@ -45,7 +45,7 @@ The risk vocabulary and the webhook paths these records describe are derived els
                  could in principle be edited
            ⟹ ADD: OrgService.recordAudit, which reports a failed write instead of
                   discarding it
-                  backend/internal/application/service/org_service.go:52-70
+                  backend/internal/application/service/org_service.go:69
                   ⚠ All eleven call sites in that file were `_ = s.auditService.LogAction(...)`
                     until 2026-12-24. LogAction always returned an error; it was thrown
                     away eleven times.
@@ -58,12 +58,12 @@ The risk vocabulary and the webhook paths these records describe are derived els
            ⟹ ADD (NOT BUILT): org_audit_log.org_id is
                   REFERENCES organizations(id) ON DELETE CASCADE
                   (migrations/000036_create_organizations_tables.up.sql:60), and the
-                  org.deleted row is written at org_service.go:121 — one statement BEFORE
+                  org.deleted row is written at org_service.go:146 — one statement BEFORE
                   the delete at :122. The row recording the deletion is destroyed by it.
                   ⚠ ON DELETE SET NULL is NOT the fix and was tried: SET NULL writes NULL
                     into the column, so the surviving row no longer says which org it was,
                     and nothing can read it — the only query is WHERE org_id = $1
-                    (persistence/audit_repository.go:57). The fix needs a non-FK snapshot
+                    (persistence/audit_repository.go:52). The fix needs a non-FK snapshot
                     column plus a reader keyed on it. Deferred, with that reasoning.
                   ⚠ This is why ④ does not make DeleteOrganization refuse. Refusing would
                     protect a row the next statement deletes.
@@ -88,7 +88,7 @@ The risk vocabulary and the webhook paths these records describe are derived els
                     this codebase — transactions do not otherwise cross repository
                     boundaries here.
                   ⚠ The handler refuses when it cannot identify the actor
-                    (handler/admin.go:120-135). In production the route is behind AuthMW
+                    (handler/admin.go:130). In production the route is behind AuthMW
                     and AdminMW so that cannot arise, but a deletion record naming nobody
                     is not an audit trail.
 
@@ -97,16 +97,17 @@ The risk vocabulary and the webhook paths these records describe are derived els
                  tenant-scoped and cannot show a cross-tenant platform record
            ⟹ ADD: GET /api/v1/admin/audit, inside the /admin group
                   backend/internal/interfaces/http/handler/audit.go
-                  backend/internal/interfaces/http/router/router.go:616-619
+                  backend/internal/interfaces/http/router/router.go:554
                   FindPage at persistence/audit_log_repository.go
                   ⚠ Before this, audit_log had NEITHER a writer nor a reader.
                     AuditService was never constructed anywhere, and FindRecent /
                     GetRecentActivity both existed with nothing calling them — F145's
                     "built, tested, never wired" pattern. Every row was reachable only by
                     psql on a host the operator is told not to SSH into.
-                  ⚠ ORDER BY created_at DESC, id — not created_at alone. ⑥ writes several
-                    rows in one transaction, so ties are real, and a paged reader without a
-                    tiebreak sees a row twice or not at all.
+                  ⚠ ORDER BY created_at DESC, id — not created_at alone. ties are possible whenever two actions land in
+                    the same clock tick, and a paged reader without a total order sees a
+                    row twice or misses one. (Corrected 2026-12-24: an earlier draft said
+                    ⑥ writes several rows per transaction. It writes one.)
                   ⚠ A failed read answers 503, never an empty list. "Nothing happened" and
                     "we could not look" are opposite answers, and the second matters most
                     during an incident — the only time anyone opens this.
@@ -172,7 +173,7 @@ and withdrawn, because `SET NULL` does exactly what it says: it writes NULL into
 referencing column.
 
 After an org delete the row survives with `org_id IS NULL`. The only query over this table is
-`WHERE org_id = $1` (`persistence/audit_repository.go:57`), so no code path can reach it. And
+`WHERE org_id = $1` (`persistence/audit_repository.go:52`), so no code path can reach it. And
 `entity.OrgAuditEntry.OrgID` is a `uuid.UUID`, not a pointer — scanning SQL NULL into it
 errors. The result would be rows that are retained, unattributed, and unreadable.
 

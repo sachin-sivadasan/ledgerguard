@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestOrgServiceDoesNotDiscardAuditErrors(t *testing.T) {
 		if strings.Contains(line, "auditService.LogAction") {
 			auditCalls++
 			if strings.Contains(line, "_ =") {
-				offenders = append(offenders, strings.TrimSpace(line)+"  (line "+itoa(i+1)+")")
+				offenders = append(offenders, strings.TrimSpace(line)+"  (line "+strconv.Itoa(i+1)+")")
 			}
 		}
 	}
@@ -56,18 +57,6 @@ func TestOrgServiceDoesNotDiscardAuditErrors(t *testing.T) {
 			"every org operation and nothing anywhere says so. Log at Error with the "+
 			"action name.", len(offenders), auditCalls, strings.Join(offenders, "\n  "))
 	}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
-	}
-	return string(b)
 }
 
 // The source guard above proves no call site discards the error. This proves

@@ -801,3 +801,24 @@ No DB harness exists; the note lives in `admin_repository.go` where the next rea
 **Two gaps found by mutating this work's own tests**, both fixed: the redaction unit tests
 did not cover the call site, and one redaction pattern was unprovable because another
 subsumed every case written.
+
+### Final review found three more, all mine, all fixed
+
+- **`TestAuditRouteIsInsideTheAdminGate` was vacuous**, and this row previously called it
+  mutation-verified. It asserted `strings.Contains(group, "cfg.AdminMW")` over text that
+  *begins* with `if cfg.AdminHandler != nil && cfg.AuthMW != nil && cfg.AdminMW != nil {` —
+  so the condition line satisfied it. Deleting `r.Use(cfg.AdminMW)`, which removes the
+  platform-admin gate from the whole `/admin` group including `ResetAppData`, passed. Now
+  asserts the `r.Use(...)` calls, and all three mutations are confirmed to fail.
+- **`RedactErrorForAudit` leaked five realistic shapes**, proved by running them: `\b` never
+  matches before an underscore so every snake_case key (`client_secret=`, `refresh_token=`)
+  passed through, and the value class excluded `"` so no JSON-embedded credential matched —
+  which is the likeliest shape, an HTTP client error wrapping a response body. Also missed
+  `Basic` auth and connection-string passwords.
+- **And it over-redacted**: `fmt.Errorf("refresh token: %w", err)` — ordinary Go wrapping —
+  became `refresh token=[redacted] deadline exceeded`, losing a word and falsely implying a
+  credential. `:` now only counts as assignment when quoted (JSON) or on an `X-` header.
+
+Also corrected: a comment justifying `FindPage`'s tiebreak by claiming `ResetAppData` writes
+several rows per transaction (it writes one), and seven stale `file:line` citations in the
+derivation that Task 5's citation check should have caught.

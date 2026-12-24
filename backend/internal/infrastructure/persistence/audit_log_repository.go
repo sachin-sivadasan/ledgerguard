@@ -129,11 +129,16 @@ func (r *PostgresAuditLogRepository) FindByAction(ctx context.Context, action en
 
 // FindPage is FindRecent with an offset and a stable tiebreak.
 //
-// ORDER BY created_at DESC, id — not created_at alone. created_at has
-// millisecond ties in practice (several rows written in one transaction, as
-// ResetAppData does), and without a tiebreak Postgres may order tied rows
-// differently between two queries, so a paged reader sees a row twice or not at
-// all. The id is arbitrary but total.
+// ORDER BY created_at DESC, id — not created_at alone.
+//
+// Without a total order, Postgres may return tied rows in a different order
+// between two queries, so an offset-paged reader can see a row twice or miss
+// one. The id is arbitrary but total, which is all that is needed.
+//
+// Corrected 2026-12-24: this comment claimed ties are common because
+// "ResetAppData writes several rows in one transaction". It writes exactly
+// ONE. The tiebreak is still right — ties are possible whenever two actions
+// land in the same clock tick — but the reason given was invented.
 func (r *PostgresAuditLogRepository) FindPage(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error) {
 	query := `
 		SELECT id, user_id, action, resource_type, resource_id,

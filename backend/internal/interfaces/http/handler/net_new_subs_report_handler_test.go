@@ -296,8 +296,9 @@ func TestNetNewSubs_CurrencyFirstNonEmpty(t *testing.T) {
 	empty := nnNewSub(appID, "c.myshopify.com", "Pro", 1000, nnJul5)
 	empty.Currency = ""
 	_, pa2, h2 := nnFixture([]*entity.Subscription{empty})
-	if got := decodeNetNew(t, doNetNew(t, h2, appID, pa2, nnRange)).Currency; got != "USD" {
-		t.Errorf("currency: expected USD default, got %q", got)
+	// An unknown currency is now "" rather than USD. USD is a currency partners are genuinely paid in, so using it as the marker for "we do not know" made the two indistinguishable — the same sentinel defect fixed in parseAmounts on 2026-12-25. The client renders an amount with no symbol rather than the wrong one.
+	if got := decodeNetNew(t, doNetNew(t, h2, appID, pa2, nnRange)).Currency; got != "" {
+		t.Errorf("a subscription with no currency should report none, got %q", got)
 	}
 }
 

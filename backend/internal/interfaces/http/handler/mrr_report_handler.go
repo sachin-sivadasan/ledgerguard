@@ -147,13 +147,7 @@ func momChangePct(snapshots []*entity.DailyMetricsSnapshot) float64 {
 // and currency. The headline mrrCents is the latest in-range snapshot's
 // ActiveMRRCents (0 when no snapshot in range).
 func buildMRRReport(subs []*entity.Subscription, plans []mrrPlan, snapshots []*entity.DailyMetricsSnapshot, from, to time.Time) mrrReport {
-	currency := "USD"
-	for _, s := range subs {
-		if s.Currency != "" {
-			currency = s.Currency
-			break
-		}
-	}
+	currency := reportCurrencyFromSubs(subs)
 
 	var mrrCents int64
 	if latest := latestSnapshot(snapshots); latest != nil {

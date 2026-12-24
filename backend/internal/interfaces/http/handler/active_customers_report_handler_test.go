@@ -337,8 +337,9 @@ func TestActiveCustomers_EmptyData(t *testing.T) {
 	if resp.ActiveCustomers != 0 || resp.NewCount != 0 || resp.ChurnedCount != 0 || resp.NetChange != 0 {
 		t.Errorf("empty: expected all-zero counts, got %+v", resp)
 	}
-	if resp.Currency != "USD" {
-		t.Errorf("empty currency: expected USD, got %q", resp.Currency)
+	// An unknown currency is now "" rather than USD. USD is a currency partners are genuinely paid in, so using it as the marker for "we do not know" made the two indistinguishable — the same sentinel defect fixed in parseAmounts on 2026-12-25. The client renders an amount with no symbol rather than the wrong one.
+	if resp.Currency != "" {
+		t.Errorf("empty data should report no currency, got %q", resp.Currency)
 	}
 	if len(resp.Plans) != 0 || len(resp.Trend) != 0 {
 		t.Errorf("empty: expected no plans/trend, got %d plans / %d trend", len(resp.Plans), len(resp.Trend))

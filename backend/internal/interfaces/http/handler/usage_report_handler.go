@@ -218,12 +218,9 @@ func buildUsageReport(txs []*entity.Transaction) usageReport {
 // usageCurrency returns the first transaction's non-empty currency, defaulting to
 // "USD" when no transaction carries one.
 func usageCurrency(txs []*entity.Transaction) string {
-	for _, tx := range txs {
-		if tx.Currency != "" {
-			return tx.Currency
-		}
-	}
-	return "USD"
+	// Delegates: this was one of three near-identical copies, each ending
+	// `return "USD"` — a fallback indistinguishable from real dollars.
+	return reportCurrency(txs)
 }
 
 // buildUsageTrend converts daily snapshots (ascending) to the usage-revenue time

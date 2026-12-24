@@ -242,8 +242,9 @@ func TestEarningsReport_CurrencyDefaultsUSD(t *testing.T) {
 		earningsTx("a.myshopify.com", "Acme", "", 100, 90, entity.EarningsStatusPending, dayC1, dayA),
 	}
 	_, report := serveEarnings(t, txs, "")
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD (default)", report.Currency)
+	// An unknown currency is now "" rather than USD. USD is a currency partners are genuinely paid in, so using it as the marker for "we do not know" made the two indistinguishable — the same sentinel defect fixed in parseAmounts on 2026-12-25. The client renders an amount with no symbol rather than the wrong one.
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 }
 
@@ -264,8 +265,9 @@ func TestEarningsReport_EmptyCase(t *testing.T) {
 	if report.NetEarningsCents != 0 || report.PendingCents != 0 || report.AvailableCents != 0 || report.PaidOutCents != 0 {
 		t.Errorf("expected all-zero KPIs, got %+v", report)
 	}
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD", report.Currency)
+	// An unknown currency is now "" rather than USD — USD is a real currency, so using it as the "we do not know" marker made the two indistinguishable (same sentinel defect as parseAmounts, 2026-12-25).
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 	// charges must serialize as [] not null.
 	if !strings.Contains(rec.Body.String(), `"charges":[]`) {

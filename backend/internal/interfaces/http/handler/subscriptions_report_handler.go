@@ -155,15 +155,12 @@ func buildSubscriptionsReport(ctx context.Context, subs []*entity.Subscription, 
 	byPlan := map[string]*agg{}
 	order := make([]string, 0)
 
-	currency := "USD"
+	currency := reportCurrencyFromSubs(subs)
 	var activeSubs int
 	var activeMrrCents int64
 	var churnedCount int
 
 	for _, s := range subs {
-		if currency == "USD" && s.Currency != "" {
-			currency = s.Currency
-		}
 		if s.RiskState == valueobject.RiskStateChurned {
 			churnedCount++
 		}

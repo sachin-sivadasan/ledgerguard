@@ -153,13 +153,7 @@ func snapshotActiveCount(s *entity.DailyMetricsSnapshot) int {
 // on rebuild) falls in [from, to]; Churned counts subs that churned in-range. A sub that
 // started AND churned in-window counts toward both (net nets to zero).
 func buildActiveCustomersReport(subs []*entity.Subscription, plans []activeCustomersPlan, from, to time.Time) activeCustomersReport {
-	currency := "USD"
-	for _, s := range subs {
-		if s.Currency != "" {
-			currency = s.Currency
-			break
-		}
-	}
+	currency := reportCurrencyFromSubs(subs)
 
 	active := 0
 	for _, p := range plans {

@@ -295,8 +295,8 @@ func TestUsageTrends_Empty(t *testing.T) {
 	if resp.UsageMrrEquivCents != 0 || resp.WowChangePct != 0 || resp.ActiveStores != 0 {
 		t.Errorf("expected zero headlines, got %+v", resp)
 	}
-	if resp.Currency != "USD" {
-		t.Errorf("expected USD default currency, got %q", resp.Currency)
+	if resp.Currency != "" {
+		t.Errorf("expected no currency when the data does not say, got %q", resp.Currency)
 	}
 	body := rec.Body.String()
 	if !strings.Contains(body, `"weeklyTrend":[]`) {

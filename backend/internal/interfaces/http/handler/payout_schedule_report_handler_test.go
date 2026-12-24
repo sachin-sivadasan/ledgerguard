@@ -210,8 +210,9 @@ func TestPayoutSchedule_CurrencyDefaultAndFirstNonEmpty(t *testing.T) {
 	// Default USD when none carry a currency.
 	noCur := earningsTx("a.myshopify.com", "Acme", "", 100, 90, entity.EarningsStatusPending, psCreate, psAvail1)
 	_, report := servePayoutSchedule(t, []*entity.Transaction{noCur}, "")
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD", report.Currency)
+	// An unknown currency is now "" rather than USD — USD is a real currency, so using it as the "we do not know" marker made the two indistinguishable (same sentinel defect as parseAmounts, 2026-12-25).
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 
 	// First non-empty wins.

@@ -173,12 +173,9 @@ func segmentPct(amountCents, grossCents int64) float64 {
 // revenueMixCurrency returns the first transaction's non-empty currency, defaulting
 // to "USD" when no transaction carries one.
 func revenueMixCurrency(txs []*entity.Transaction) string {
-	for _, tx := range txs {
-		if tx.Currency != "" {
-			return tx.Currency
-		}
-	}
-	return "USD"
+	// Delegates: this was one of three near-identical copies, each ending
+	// `return "USD"` — a fallback indistinguishable from real dollars.
+	return reportCurrency(txs)
 }
 
 // writeRevenueMixRepoError logs a repository failure and responds 503. The transaction

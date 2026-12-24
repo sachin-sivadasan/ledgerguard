@@ -151,13 +151,7 @@ func (h *CustomerInsightsReportHandler) GetCustomerInsights(w http.ResponseWrite
 // active base (SAFE + at-risk) drives revenue bands, the plan crosstab, top customers, and
 // the headline KPIs; churned subs contribute only the CHURNED risk segment.
 func buildCustomerInsights(subs []*entity.Subscription, labeler planLabeler) customerInsightsReport {
-	currency := "USD"
-	for _, s := range subs {
-		if s.Currency != "" {
-			currency = s.Currency
-			break
-		}
-	}
+	currency := reportCurrencyFromSubs(subs)
 
 	report := customerInsightsReport{Currency: currency}
 

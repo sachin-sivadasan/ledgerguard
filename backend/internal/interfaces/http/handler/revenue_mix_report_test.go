@@ -215,8 +215,9 @@ func TestRevenueMix_EmptyPctGuard(t *testing.T) {
 			t.Errorf("empty segment %s: amount=%d pct=%v, want 0/0", s.Type, s.AmountCents, s.Pct)
 		}
 	}
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD", report.Currency)
+	// An unknown currency is now "" rather than USD — USD is a real currency, so using it as the "we do not know" marker made the two indistinguishable (same sentinel defect as parseAmounts, 2026-12-25).
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 	// segments must serialize as a JSON array, not null.
 	if !strings.Contains(rec.Body.String(), `"segments":[`) {
@@ -229,8 +230,11 @@ func TestRevenueMix_CurrencyDefaultsUSD(t *testing.T) {
 		mixTx(valueobject.ChargeTypeRecurring, 100, ""),
 	}
 	_, report := serveRevenueMix(t, txs, "")
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD (default)", report.Currency)
+	// An unknown currency is now "" rather than USD. USD is a real currency, so
+	// using it as the "we do not know" marker made the two indistinguishable
+	// (same sentinel defect as parseAmounts, 2026-12-25).
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 }
 

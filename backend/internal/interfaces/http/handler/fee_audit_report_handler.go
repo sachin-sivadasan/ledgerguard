@@ -99,7 +99,7 @@ func (h *FeeAuditReportHandler) GetFeeAudit(w http.ResponseWriter, r *http.Reque
 	savings := defaultCut - audit.TotalCutCents
 
 	report := feeAuditReport{
-		Currency:              "USD",
+		Currency:              audit.Currency,
 		ConfiguredTier:        tier.String(),
 		ConfiguredFeePct:      tier.RevenueSharePercent(),
 		DetectedFeePct:        audit.DetectedFeePct,

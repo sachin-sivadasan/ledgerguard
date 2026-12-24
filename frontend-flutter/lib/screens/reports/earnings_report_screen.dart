@@ -369,9 +369,7 @@ class _ChargesTable extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: TextButton(
               onPressed: () => context.go('/reports/earnings/charges'),
-              child: Text(
-                'View all ${report.chargesTotal} charges  →',
-              ),
+              child: Text('View all ${report.chargesTotal} charges  →'),
             ),
           ),
         ],

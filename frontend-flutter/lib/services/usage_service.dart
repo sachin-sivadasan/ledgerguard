@@ -81,7 +81,7 @@ class UsageReport {
             .toList() ??
         [];
     return UsageReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       usageCents: (json['usageCents'] as num?)?.toInt() ?? 0,
       oneTimeCents: (json['oneTimeCents'] as num?)?.toInt() ?? 0,
       chargesCount: (json['chargesCount'] as num?)?.toInt() ?? 0,
@@ -98,7 +98,7 @@ class UsageReport {
   }
 
   static UsageReport empty() => UsageReport(
-        currency: 'USD',
+        currency: '',
         usageCents: 0,
         oneTimeCents: 0,
         chargesCount: 0,

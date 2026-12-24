@@ -1,7 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+
+import '../../core/format/money.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
@@ -17,8 +18,12 @@ import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_service_unavailable.dart';
 
-String _money(int cents) =>
-    NumberFormat.currency(symbol: '\$', decimalDigits: 0).format(cents / 100);
+/// Formats in the currency the report reported — "" renders unlabelled.
+///
+/// The '\$' that used to be hardcoded here rendered every partner's figures in
+/// dollars regardless of what they were paid in.
+String _money(int cents, String currency) =>
+    formatMoneyCentsWhole(cents, currency);
 
 class LedgerReconScreen extends StatefulWidget {
   const LedgerReconScreen({super.key});
@@ -43,45 +48,55 @@ class _LedgerReconScreenState extends State<LedgerReconScreen>
       if (bytes == null || bytes.isEmpty) {
         if (!mounted) return;
         messenger.showSnackBar(
-            const SnackBar(content: Text('CSV export returned no data.')));
+          const SnackBar(content: Text('CSV export returned no data.')),
+        );
         return;
       }
       final ok = downloadBytes(bytes, 'ledger-reconciliation.csv', 'text/csv');
       if (!mounted) return;
       if (!ok) {
-        messenger.showSnackBar(const SnackBar(
-            content: Text('CSV export is only available on the web app.')));
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('CSV export is only available on the web app.'),
+          ),
+        );
       }
     } catch (e) {
       debugPrint('ledger-recon: CSV export failed: $e');
       if (!mounted) return;
       final unavailable = e is DioException && e.response?.statusCode == 503;
-      messenger.showSnackBar(SnackBar(
-        content: Text(unavailable
-            ? 'Service temporarily unavailable. Please try again shortly.'
-            : 'Could not export CSV. Please try again.'),
-      ));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            unavailable
+                ? 'Service temporarily unavailable. Please try again shortly.'
+                : 'Could not export CSV. Please try again.',
+          ),
+        ),
+      );
     }
   }
 
   LgPage _shell(Widget child) => LgPage(
-        title: 'Ledger Reconciliation',
-        breadcrumb: 'Reports › Guard',
-        backAction: () => context.go('/reports'),
-        child: child,
-      );
+    title: 'Ledger Reconciliation',
+    breadcrumb: 'Reports › Guard',
+    backAction: () => context.go('/reports'),
+    child: child,
+  );
 
   @override
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     if (appsProvider.apps.isEmpty) {
-      return _shell(LgEmptyState(
-        icon: Icons.balance_outlined,
-        heading: 'No data yet',
-        description: 'Connect your Shopify app to reconcile its ledger.',
-        actionLabel: 'Go to Apps',
-        onAction: () => context.go('/apps'),
-      ));
+      return _shell(
+        LgEmptyState(
+          icon: Icons.balance_outlined,
+          heading: 'No data yet',
+          description: 'Connect your Shopify app to reconcile its ledger.',
+          actionLabel: 'Go to Apps',
+          onAction: () => context.go('/apps'),
+        ),
+      );
     }
 
     final provider = context.watch<LedgerReconProvider>();
@@ -102,7 +117,8 @@ class _LedgerReconScreenState extends State<LedgerReconScreen>
     return LgPage(
       title: 'Ledger Reconciliation',
       breadcrumb: 'Reports › Guard',
-      subtitle: 'Does the money add up? Gross = net + revenue share + processing.',
+      subtitle:
+          'Does the money add up? Gross = net + revenue share + processing.',
       backAction: () => context.go('/reports'),
       onRefresh: refreshData,
       secondaryActions: [
@@ -117,10 +133,14 @@ class _LedgerReconScreenState extends State<LedgerReconScreen>
                 .map((a) => PopupMenuItem(value: a.id, child: Text(a.name)))
                 .toList(),
             child: Chip(
-              label: Text(appsList
-                  .firstWhere((a) => a.id == provider.selectedAppId,
-                      orElse: () => appsList.first)
-                  .name),
+              label: Text(
+                appsList
+                    .firstWhere(
+                      (a) => a.id == provider.selectedAppId,
+                      orElse: () => appsList.first,
+                    )
+                    .name,
+              ),
             ),
           ),
           const SizedBox(height: LgSpacing.s400),
@@ -140,9 +160,9 @@ class _LedgerReconScreenState extends State<LedgerReconScreen>
             const SizedBox(height: LgSpacing.s400),
             Text(
               'Reconciled when net + revenue share + processing accounts for gross (within 1%). Processing (~3%) is Shopify\'s payment fee, derived per sale. A residual is money those buckets don\'t explain — usually a refund whose fee reversal hasn\'t synced.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: LgColors.textSecondary,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],
@@ -163,8 +183,11 @@ class _Verdict extends StatelessWidget {
     return LgCard(
       child: Row(
         children: [
-          Icon(ok ? Icons.verified_outlined : Icons.warning_amber_rounded,
-              color: color, size: 28),
+          Icon(
+            ok ? Icons.verified_outlined : Icons.warning_amber_rounded,
+            color: color,
+            size: 28,
+          ),
           const SizedBox(width: LgSpacing.s400),
           Expanded(
             child: Column(
@@ -174,16 +197,19 @@ class _Verdict extends StatelessWidget {
                   ok
                       ? 'Reconciled — every dollar accounted for'
                       : '${report.monthsFlagged} of ${report.monthsAudited} months don\'t reconcile',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700, color: color),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
                 ),
                 const SizedBox(height: LgSpacing.s100),
                 Text(
                   ok
                       ? 'Net + revenue share + processing accounts for gross in every audited month.'
                       : 'Some months leave a residual the buckets don\'t explain — usually an unsynced refund fee; review the table.',
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: LgColors.textSecondary),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: LgColors.textSecondary,
+                  ),
                 ),
               ],
             ),
@@ -201,10 +227,30 @@ class _KpiRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cards = [
-      _Kpi(label: 'Gross', value: _money(report.totalGrossCents), color: LgColors.textPrimary, footnote: 'merchants paid'),
-      _Kpi(label: 'Net', value: _money(report.totalNetCents), color: LgColors.success, footnote: 'your payout'),
-      _Kpi(label: 'Revenue share', value: _money(report.totalRevenueShareCents), color: LgColors.warning, footnote: "Shopify's cut"),
-      _Kpi(label: 'Processing', value: _money(report.totalProcessingCents), color: LgColors.warning, footnote: 'derived'),
+      _Kpi(
+        label: 'Gross',
+        value: _money(report.totalGrossCents, report.currency),
+        color: LgColors.textPrimary,
+        footnote: 'merchants paid',
+      ),
+      _Kpi(
+        label: 'Net',
+        value: _money(report.totalNetCents, report.currency),
+        color: LgColors.success,
+        footnote: 'your payout',
+      ),
+      _Kpi(
+        label: 'Revenue share',
+        value: _money(report.totalRevenueShareCents, report.currency),
+        color: LgColors.warning,
+        footnote: "Shopify's cut",
+      ),
+      _Kpi(
+        label: 'Processing',
+        value: _money(report.totalProcessingCents, report.currency),
+        color: LgColors.warning,
+        footnote: 'derived',
+      ),
     ];
     if (LgBreakpoints.isMobile(context)) {
       return Column(
@@ -236,11 +282,12 @@ class _Kpi extends StatelessWidget {
   final String value;
   final Color color;
   final String footnote;
-  const _Kpi(
-      {required this.label,
-      required this.value,
-      required this.color,
-      required this.footnote});
+  const _Kpi({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.footnote,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -249,17 +296,27 @@ class _Kpi extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: LgColors.textSecondary)),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: LgColors.textSecondary,
+            ),
+          ),
           const SizedBox(height: LgSpacing.s200),
-          Text(value,
-              style: theme.textTheme.headlineMedium
-                  ?.copyWith(color: color, fontWeight: FontWeight.w700)),
+          Text(
+            value,
+            style: theme.textTheme.headlineMedium?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           const SizedBox(height: LgSpacing.s100),
-          Text(footnote,
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: LgColors.textSecondary)),
+          Text(
+            footnote,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: LgColors.textSecondary,
+            ),
+          ),
         ],
       ),
     );
@@ -276,12 +333,16 @@ class _ReconTable extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Monthly reconciliation',
-              style: Theme.of(context).textTheme.titleSmall),
+          Text(
+            'Monthly reconciliation',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
           const SizedBox(height: LgSpacing.s300),
           LgBreakpoints.isMobile(context)
               ? SingleChildScrollView(
-                  scrollDirection: Axis.horizontal, child: _table())
+                  scrollDirection: Axis.horizontal,
+                  child: _table(),
+                )
               : _table(),
         ],
       ),
@@ -301,27 +362,35 @@ class _ReconTable extends StatelessWidget {
       children: [
         TableRow(
           decoration: BoxDecoration(color: LgColors.surfaceSecondary),
-          children: ['Month', 'Gross', 'Net', 'Revenue share', 'Processing', 'Status']
-              .map((h) => Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(h,
+          children:
+              ['Month', 'Gross', 'Net', 'Revenue share', 'Processing', 'Status']
+                  .map(
+                    (h) => Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        h,
                         style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: LgColors.textSecondary)),
-                  ))
-              .toList(),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: LgColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
         ),
-        ...report.months.map((m) => TableRow(
-              children: [
-                _cell(m.month),
-                _cell(_money(m.grossCents)),
-                _cell(_money(m.netCents)),
-                _cell(_money(m.revenueShareCents)),
-                _processingCell(m),
-                _statusCell(m),
-              ],
-            )),
+        ...report.months.map(
+          (m) => TableRow(
+            children: [
+              _cell(m.month),
+              _cell(_money(m.grossCents, report.currency)),
+              _cell(_money(m.netCents, report.currency)),
+              _cell(_money(m.revenueShareCents, report.currency)),
+              _processingCell(m),
+              _statusCell(m),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -335,13 +404,18 @@ class _ReconTable extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(_money(m.processingCents),
-              style: const TextStyle(fontSize: 13)),
-          Text('${m.processingPct.toStringAsFixed(1)}%',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: suspect ? FontWeight.w700 : FontWeight.w400,
-                  color: suspect ? LgColors.warning : LgColors.textSecondary)),
+          Text(
+            _money(m.processingCents, report.currency),
+            style: const TextStyle(fontSize: 13),
+          ),
+          Text(
+            '${m.processingPct.toStringAsFixed(1)}%',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: suspect ? FontWeight.w700 : FontWeight.w400,
+              color: suspect ? LgColors.warning : LgColors.textSecondary,
+            ),
+          ),
         ],
       ),
     );
@@ -353,25 +427,38 @@ class _ReconTable extends StatelessWidget {
     if (m.reconciled) {
       return const Padding(
         padding: EdgeInsets.all(8),
-        child: Icon(Icons.check_circle_outline,
-            size: 16, color: LgColors.success),
+        child: Icon(
+          Icons.check_circle_outline,
+          size: 16,
+          color: LgColors.success,
+        ),
       );
     }
-    final label = m.processingSuspect ? 'fee unsynced' : _money(m.residualCents);
+    final label = m.processingSuspect
+        ? 'fee unsynced'
+        : _money(m.residualCents, report.currency);
     return Padding(
       padding: const EdgeInsets.all(8),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.warning_amber_rounded,
-            size: 16, color: LgColors.warning),
-        const SizedBox(width: 4),
-        Text(label,
-            style: const TextStyle(fontSize: 12, color: LgColors.warning)),
-      ]),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            size: 16,
+            color: LgColors.warning,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 12, color: LgColors.warning),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _cell(String text) => Padding(
-        padding: const EdgeInsets.all(8),
-        child: Text(text, style: const TextStyle(fontSize: 13)),
-      );
+    padding: const EdgeInsets.all(8),
+    child: Text(text, style: const TextStyle(fontSize: 13)),
+  );
 }

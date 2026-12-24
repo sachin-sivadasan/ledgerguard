@@ -47,8 +47,10 @@ class _ChurnStoresScreenState extends State<ChurnStoresScreen>
       _error = null;
     });
     try {
-      final page =
-          await churn.fetchStoresPage(limit: _pageSize, offset: _offset);
+      final page = await churn.fetchStoresPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;

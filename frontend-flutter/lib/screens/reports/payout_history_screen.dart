@@ -188,18 +188,16 @@ class _PayoutHistoryScreenState extends State<PayoutHistoryScreen>
                 child: TextButton(
                   onPressed: () =>
                       context.go('/reports/payout-history/payouts'),
-                  child: Text(
-                    'View all ${report.rowsTotal} payouts  →',
-                  ),
+                  child: Text('View all ${report.rowsTotal} payouts  →'),
                 ),
               ),
             ],
             const SizedBox(height: LgSpacing.s400),
             Text(
               'Each row is one calendar month of paid earnings; amounts are net of Shopify\'s revenue share. Upcoming earnings live in Payout Schedule.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

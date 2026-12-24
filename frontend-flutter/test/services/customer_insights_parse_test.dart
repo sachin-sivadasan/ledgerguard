@@ -44,7 +44,12 @@ void main() {
       expect(r.totalCustomers, 0);
       expect(r.revenueBands, isEmpty);
       expect(r.planRisk, isEmpty);
-      expect(r.currency, 'USD');
+      // An empty payload now reports no currency, not USD. USD is a currency
+      // partners are genuinely paid in, so defaulting to it made "we do not
+      // know" indistinguishable from "it is dollars" — the sentinel defect
+      // fixed across the backend and the services on 2026-12-25. The UI renders
+      // an unlabelled amount rather than a mislabelled one.
+      expect(r.currency, '');
     });
   });
 }

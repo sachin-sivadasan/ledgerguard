@@ -49,8 +49,10 @@ class _RevenueAtRiskStoresScreenState extends State<RevenueAtRiskStoresScreen>
       _error = null;
     });
     try {
-      final page =
-          await risk.fetchStoresPage(limit: _pageSize, offset: _offset);
+      final page = await risk.fetchStoresPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -59,7 +61,9 @@ class _RevenueAtRiskStoresScreenState extends State<RevenueAtRiskStoresScreen>
     } catch (e) {
       // Don't swallow the cause; distinguish a transient 503 from a real failure
       // (mirrors the CSV-export handler on the Revenue at Risk report screen).
-      debugPrint('revenue-at-risk: stores page load failed (offset=$_offset): $e');
+      debugPrint(
+        'revenue-at-risk: stores page load failed (offset=$_offset): $e',
+      );
       if (!mounted) return;
       final isUnavailable = e is DioException && e.response?.statusCode == 503;
       setState(() {
@@ -128,8 +132,10 @@ class _RevenueAtRiskStoresScreenState extends State<RevenueAtRiskStoresScreen>
         for (final s in rows)
           [
             _StoreCell(store: s),
-            Text('${_money(s.mrrCents, currency)}/mo',
-                style: theme.textTheme.titleSmall),
+            Text(
+              '${_money(s.mrrCents, currency)}/mo',
+              style: theme.textTheme.titleSmall,
+            ),
             LgRiskBadge(riskState: s.riskState),
             Text('${s.daysLate}d', style: theme.textTheme.bodySmall),
             Text(
@@ -140,8 +146,9 @@ class _RevenueAtRiskStoresScreenState extends State<RevenueAtRiskStoresScreen>
             ),
             Text(
               _money(s.recoverableCents, currency),
-              style: theme.textTheme.titleSmall
-                  ?.copyWith(color: LgColors.success),
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: LgColors.success,
+              ),
             ),
           ],
       ],
@@ -182,8 +189,9 @@ class _StoreCell extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 store.planName,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: LgColors.textSecondary),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: LgColors.textSecondary,
+                ),
               ),
             ],
           ],

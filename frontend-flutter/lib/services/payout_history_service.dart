@@ -64,7 +64,7 @@ class PayoutHistoryReport {
             .toList() ??
         [];
     return PayoutHistoryReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       totalPaidCents: (json['totalPaidCents'] as num?)?.toInt() ?? 0,
       payoutCount: (json['payoutCount'] as num?)?.toInt() ?? 0,
       avgPayoutCents: (json['avgPayoutCents'] as num?)?.toInt() ?? 0,
@@ -75,7 +75,7 @@ class PayoutHistoryReport {
   }
 
   static PayoutHistoryReport empty() => PayoutHistoryReport(
-        currency: 'USD',
+        currency: '',
         totalPaidCents: 0,
         payoutCount: 0,
         avgPayoutCents: 0,

@@ -65,7 +65,7 @@ class EarningsReport {
             .toList() ??
         [];
     return EarningsReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       netEarningsCents: (json['netEarningsCents'] as num?)?.toInt() ?? 0,
       pendingCents: (json['pendingCents'] as num?)?.toInt() ?? 0,
       availableCents: (json['availableCents'] as num?)?.toInt() ?? 0,
@@ -77,7 +77,7 @@ class EarningsReport {
   }
 
   static EarningsReport empty() => EarningsReport(
-        currency: 'USD',
+        currency: '',
         netEarningsCents: 0,
         pendingCents: 0,
         availableCents: 0,

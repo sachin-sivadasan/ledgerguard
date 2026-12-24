@@ -68,7 +68,7 @@ class FeeAuditReport {
   bool get allClear => flaggedMonths == 0 && monthsAudited > 0;
 
   factory FeeAuditReport.fromJson(Map<String, dynamic> json) => FeeAuditReport(
-        currency: json['currency'] as String? ?? 'USD',
+        currency: json['currency'] as String? ?? '',
         configuredTier: json['configured_tier'] as String? ?? '',
         configuredFeePct: (json['configured_fee_pct'] as num?)?.toDouble() ?? 0,
         detectedFeePct: (json['detected_fee_pct'] as num?)?.toDouble() ?? 0,
@@ -87,7 +87,7 @@ class FeeAuditReport {
       );
 
   static FeeAuditReport empty() => const FeeAuditReport(
-        currency: 'USD',
+        currency: '',
         configuredTier: '',
         configuredFeePct: 0,
         detectedFeePct: 0,

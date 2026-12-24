@@ -78,7 +78,7 @@ class MrrReport {
 
   factory MrrReport.fromJson(Map<String, dynamic> json) {
     return MrrReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       mrrCents: (json['mrrCents'] as num?)?.toInt() ?? 0,
       // Signed growth ratio — do NOT clamp.
       momChangePct: (json['momChangePct'] as num?)?.toDouble() ?? 0,
@@ -98,7 +98,7 @@ class MrrReport {
   }
 
   static MrrReport empty() => MrrReport(
-        currency: 'USD',
+        currency: '',
         mrrCents: 0,
         momChangePct: 0,
         newMrrCents: 0,

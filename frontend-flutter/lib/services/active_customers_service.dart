@@ -76,7 +76,7 @@ class ActiveCustomersReport {
 
   factory ActiveCustomersReport.fromJson(Map<String, dynamic> json) {
     return ActiveCustomersReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       activeCustomers: (json['activeCustomers'] as num?)?.toInt() ?? 0,
       newCount: (json['newCount'] as num?)?.toInt() ?? 0,
       churnedCount: (json['churnedCount'] as num?)?.toInt() ?? 0,
@@ -96,7 +96,7 @@ class ActiveCustomersReport {
   }
 
   static ActiveCustomersReport empty() => ActiveCustomersReport(
-        currency: 'USD',
+        currency: '',
         activeCustomers: 0,
         newCount: 0,
         churnedCount: 0,

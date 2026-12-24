@@ -1,6 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+
+import '../../core/format/money.dart';
 import 'package:provider/provider.dart';
 import '../../core/dashboard_registry.dart';
 import '../../core/mixins/data_loading_mixin.dart';
@@ -65,10 +66,26 @@ class _DashboardScreenState extends State<DashboardScreen>
             const SizedBox(height: LgSpacing.s600),
             LgMetricGrid(
               children: [
-                LgMetricCard(label: 'Monthly Recurring Revenue', value: '\$0', icon: Icons.attach_money),
-                LgMetricCard(label: 'Renewal Rate', value: '0%', icon: Icons.autorenew),
-                LgMetricCard(label: 'Revenue at Risk', value: '\$0', icon: Icons.warning_amber),
-                LgMetricCard(label: 'Usage Revenue', value: '\$0', icon: Icons.trending_up),
+                LgMetricCard(
+                  label: 'Monthly Recurring Revenue',
+                  value: '\$0',
+                  icon: Icons.attach_money,
+                ),
+                LgMetricCard(
+                  label: 'Renewal Rate',
+                  value: '0%',
+                  icon: Icons.autorenew,
+                ),
+                LgMetricCard(
+                  label: 'Revenue at Risk',
+                  value: '\$0',
+                  icon: Icons.warning_amber,
+                ),
+                LgMetricCard(
+                  label: 'Usage Revenue',
+                  value: '\$0',
+                  icon: Icons.trending_up,
+                ),
               ],
             ),
           ],
@@ -105,54 +122,78 @@ class _DashboardScreenState extends State<DashboardScreen>
             runSpacing: LgSpacing.s200,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (showAppFilter) Builder(builder: (context) {
-                final canViewAllApps = context.watch<OrganizationProvider>().canViewAllApps;
-                return PopupMenuButton<String?>(
-                  onSelected: dp.setSelectedApp,
-                  itemBuilder: (_) => [
-                    if (canViewAllApps)
-                      const PopupMenuItem(
-                          value: null, child: Text('All Apps')),
-                    ...appsList.map((app) => PopupMenuItem(
-                          value: app.id,
-                          child: Text(app.name),
-                        )),
-                  ],
-                  child: Chip(
-                    label: Text(dp.selectedAppId != null
-                        ? appsList
-                            .firstWhere(
-                                (a) => a.id == dp.selectedAppId,
-                                orElse: () => appsList.first)
-                            .name
-                        : canViewAllApps
-                            ? 'All Apps'
-                            : appsList.first.name),
-                    deleteIcon: canViewAllApps && dp.selectedAppId != null
-                        ? const Icon(Icons.close, size: 14)
-                        : null,
-                    onDeleted: canViewAllApps && dp.selectedAppId != null
-                        ? () => dp.setSelectedApp(null)
-                        : null,
-                  ),
-                );
-              }),
+              if (showAppFilter)
+                Builder(
+                  builder: (context) {
+                    final canViewAllApps = context
+                        .watch<OrganizationProvider>()
+                        .canViewAllApps;
+                    return PopupMenuButton<String?>(
+                      onSelected: dp.setSelectedApp,
+                      itemBuilder: (_) => [
+                        if (canViewAllApps)
+                          const PopupMenuItem(
+                            value: null,
+                            child: Text('All Apps'),
+                          ),
+                        ...appsList.map(
+                          (app) => PopupMenuItem(
+                            value: app.id,
+                            child: Text(app.name),
+                          ),
+                        ),
+                      ],
+                      child: Chip(
+                        label: Text(
+                          dp.selectedAppId != null
+                              ? appsList
+                                    .firstWhere(
+                                      (a) => a.id == dp.selectedAppId,
+                                      orElse: () => appsList.first,
+                                    )
+                                    .name
+                              : canViewAllApps
+                              ? 'All Apps'
+                              : appsList.first.name,
+                        ),
+                        deleteIcon: canViewAllApps && dp.selectedAppId != null
+                            ? const Icon(Icons.close, size: 14)
+                            : null,
+                        onDeleted: canViewAllApps && dp.selectedAppId != null
+                            ? () => dp.setSelectedApp(null)
+                            : null,
+                      ),
+                    );
+                  },
+                ),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: SegmentedButton<DashboardTimeRange>(
                   segments: [
                     ButtonSegment(
-                        value: DashboardTimeRange.thisWeek,
-                        label: Text(LgBreakpoints.isMobile(context) ? '1W' : 'This Week')),
+                      value: DashboardTimeRange.thisWeek,
+                      label: Text(
+                        LgBreakpoints.isMobile(context) ? '1W' : 'This Week',
+                      ),
+                    ),
                     ButtonSegment(
-                        value: DashboardTimeRange.thisMonth,
-                        label: Text(LgBreakpoints.isMobile(context) ? '1M' : 'This Month')),
+                      value: DashboardTimeRange.thisMonth,
+                      label: Text(
+                        LgBreakpoints.isMobile(context) ? '1M' : 'This Month',
+                      ),
+                    ),
                     ButtonSegment(
-                        value: DashboardTimeRange.lastMonth,
-                        label: Text(LgBreakpoints.isMobile(context) ? 'Last' : 'Last Month')),
+                      value: DashboardTimeRange.lastMonth,
+                      label: Text(
+                        LgBreakpoints.isMobile(context) ? 'Last' : 'Last Month',
+                      ),
+                    ),
                     ButtonSegment(
-                        value: DashboardTimeRange.threeMonths,
-                        label: Text(LgBreakpoints.isMobile(context) ? '3M' : '3 Months')),
+                      value: DashboardTimeRange.threeMonths,
+                      label: Text(
+                        LgBreakpoints.isMobile(context) ? '3M' : '3 Months',
+                      ),
+                    ),
                   ],
                   selected: {dp.timeRange},
                   onSelectionChanged: (s) => dp.setTimeRange(s.first),
@@ -173,7 +214,8 @@ class _DashboardScreenState extends State<DashboardScreen>
                     // Real period-over-period delta when live; falls back to the def's
                     // static trend (demo mode / KPIs without a delta).
                     trend: dp.kpiTrend(kpiId)?.label ?? def.trend,
-                    trendPositive: dp.kpiTrend(kpiId)?.positive ?? def.trendPositive,
+                    trendPositive:
+                        dp.kpiTrend(kpiId)?.positive ?? def.trendPositive,
                     icon: def.icon,
                   ),
             ],
@@ -181,91 +223,121 @@ class _DashboardScreenState extends State<DashboardScreen>
           const SizedBox(height: LgSpacing.s600),
 
           // Row 1: MRR Trend + Risk Distribution (only if active)
-          if (activeWidgets.contains('mrr_trend') || activeWidgets.contains('risk_distribution_chart'))
-            ...[
-              LgResponsive(
-                mobile: Column(
-                  children: [
-                    if (activeWidgets.contains('mrr_trend'))
-                      LgCard(
-                        title: 'MRR Trend (12 months)',
-                        child: SizedBox(height: 200, child: _MrrChart(snapshots: dp.mrrTrend)),
+          if (activeWidgets.contains('mrr_trend') ||
+              activeWidgets.contains('risk_distribution_chart')) ...[
+            LgResponsive(
+              mobile: Column(
+                children: [
+                  if (activeWidgets.contains('mrr_trend'))
+                    LgCard(
+                      title: 'MRR Trend (12 months)',
+                      child: SizedBox(
+                        height: 200,
+                        child: _MrrChart(snapshots: dp.mrrTrend),
                       ),
-                    if (activeWidgets.contains('mrr_trend') && activeWidgets.contains('risk_distribution_chart'))
-                      const SizedBox(height: LgSpacing.s400),
-                    if (activeWidgets.contains('risk_distribution_chart'))
-                      LgCard(
-                        title: 'Risk Distribution',
-                        child: SizedBox(height: 200, child: _RiskDonut(dist: dp.riskDistribution)),
+                    ),
+                  if (activeWidgets.contains('mrr_trend') &&
+                      activeWidgets.contains('risk_distribution_chart'))
+                    const SizedBox(height: LgSpacing.s400),
+                  if (activeWidgets.contains('risk_distribution_chart'))
+                    LgCard(
+                      title: 'Risk Distribution',
+                      child: SizedBox(
+                        height: 200,
+                        child: _RiskDonut(dist: dp.riskDistribution),
                       ),
-                  ],
-                ),
-                desktop: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (activeWidgets.contains('mrr_trend'))
-                      Expanded(
-                        flex: 2,
-                        child: LgCard(
-                          title: 'MRR Trend (12 months)',
-                          child: SizedBox(height: 250, child: _MrrChart(snapshots: dp.mrrTrend)),
-                        ),
-                      ),
-                    if (activeWidgets.contains('mrr_trend') && activeWidgets.contains('risk_distribution_chart'))
-                      const SizedBox(width: LgSpacing.s400),
-                    if (activeWidgets.contains('risk_distribution_chart'))
-                      Expanded(
-                        child: LgCard(
-                          title: 'Risk Distribution',
-                          child: SizedBox(height: 250, child: _RiskDonut(dist: dp.riskDistribution)),
-                        ),
-                      ),
-                  ],
-                ),
+                    ),
+                ],
               ),
-              const SizedBox(height: LgSpacing.s600),
-            ],
+              desktop: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (activeWidgets.contains('mrr_trend'))
+                    Expanded(
+                      flex: 2,
+                      child: LgCard(
+                        title: 'MRR Trend (12 months)',
+                        child: SizedBox(
+                          height: 250,
+                          child: _MrrChart(snapshots: dp.mrrTrend),
+                        ),
+                      ),
+                    ),
+                  if (activeWidgets.contains('mrr_trend') &&
+                      activeWidgets.contains('risk_distribution_chart'))
+                    const SizedBox(width: LgSpacing.s400),
+                  if (activeWidgets.contains('risk_distribution_chart'))
+                    Expanded(
+                      child: LgCard(
+                        title: 'Risk Distribution',
+                        child: SizedBox(
+                          height: 250,
+                          child: _RiskDonut(dist: dp.riskDistribution),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: LgSpacing.s600),
+          ],
 
           // Row 2: Forecast + Revenue Mix + Weekly Activity + Earnings (only if active)
-          if (activeWidgets.contains('forecast') || activeWidgets.contains('revenue_mix_chart') || activeWidgets.contains('weekly_activity') || activeWidgets.contains('earnings_timeline'))
-            Builder(builder: (context) {
-              final row2Widgets = <Widget>[];
-              if (activeWidgets.contains('forecast')) {
-                row2Widgets.add(_ForecastCard(dp: dp, theme: theme));
-              }
-              if (activeWidgets.contains('revenue_mix_chart')) {
-                row2Widgets.add(_RevenueMixCard(dp: dp));
-              }
-              if (activeWidgets.contains('weekly_activity')) {
-                row2Widgets.add(_WeeklyActivityCard(title: dp.activityTitle, activity: dp.activity));
-              }
-              if (activeWidgets.contains('earnings_timeline')) {
-                row2Widgets.add(_EarningsOverviewCard(ep: context.watch<EarningsProvider>()));
-              }
+          if (activeWidgets.contains('forecast') ||
+              activeWidgets.contains('revenue_mix_chart') ||
+              activeWidgets.contains('weekly_activity') ||
+              activeWidgets.contains('earnings_timeline'))
+            Builder(
+              builder: (context) {
+                final row2Widgets = <Widget>[];
+                if (activeWidgets.contains('forecast')) {
+                  row2Widgets.add(_ForecastCard(dp: dp, theme: theme));
+                }
+                if (activeWidgets.contains('revenue_mix_chart')) {
+                  row2Widgets.add(_RevenueMixCard(dp: dp));
+                }
+                if (activeWidgets.contains('weekly_activity')) {
+                  row2Widgets.add(
+                    _WeeklyActivityCard(
+                      title: dp.activityTitle,
+                      activity: dp.activity,
+                    ),
+                  );
+                }
+                if (activeWidgets.contains('earnings_timeline')) {
+                  row2Widgets.add(
+                    _EarningsOverviewCard(
+                      ep: context.watch<EarningsProvider>(),
+                    ),
+                  );
+                }
 
-              return LgResponsive(
-                mobile: Column(
-                  // Stretch so every card fills the width — without this, short cards
-                  // (Forecast, Activity) shrink to their content and float centered.
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (int i = 0; i < row2Widgets.length; i++) ...[
-                      row2Widgets[i],
-                      if (i < row2Widgets.length - 1) const SizedBox(height: LgSpacing.s400),
+                return LgResponsive(
+                  mobile: Column(
+                    // Stretch so every card fills the width — without this, short cards
+                    // (Forecast, Activity) shrink to their content and float centered.
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (int i = 0; i < row2Widgets.length; i++) ...[
+                        row2Widgets[i],
+                        if (i < row2Widgets.length - 1)
+                          const SizedBox(height: LgSpacing.s400),
+                      ],
                     ],
-                  ],
-                ),
-                desktop: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (int i = 0; i < row2Widgets.length; i++) ...[
-                      Expanded(child: row2Widgets[i]),
-                      if (i < row2Widgets.length - 1) const SizedBox(width: LgSpacing.s400),
+                  ),
+                  desktop: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (int i = 0; i < row2Widgets.length; i++) ...[
+                        Expanded(child: row2Widgets[i]),
+                        if (i < row2Widgets.length - 1)
+                          const SizedBox(width: LgSpacing.s400),
+                      ],
                     ],
-                  ],
-                ),
-              );
-            }),
+                  ),
+                );
+              },
+            ),
         ],
       ),
     );
@@ -282,10 +354,19 @@ class _MixRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
         const SizedBox(width: LgSpacing.s200),
-        Expanded(child: Text(label, style: Theme.of(context).textTheme.bodyMedium)),
-        Text('${pct.toStringAsFixed(1)}%', style: Theme.of(context).textTheme.bodySmall),
+        Expanded(
+          child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+        ),
+        Text(
+          '${pct.toStringAsFixed(1)}%',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
       ],
     );
   }
@@ -346,10 +427,50 @@ class _RiskDonut extends StatelessWidget {
               sectionsSpace: 2,
               centerSpaceRadius: 40,
               sections: [
-                PieChartSectionData(value: dist.safe.toDouble(), color: LgColors.riskSafe, title: '${dist.safe}', titleStyle: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600), radius: 30),
-                PieChartSectionData(value: dist.oneCycle.toDouble(), color: LgColors.riskOneCycle, title: '${dist.oneCycle}', titleStyle: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600), radius: 30),
-                PieChartSectionData(value: dist.twoCycle.toDouble(), color: LgColors.riskTwoCycle, title: '${dist.twoCycle}', titleStyle: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600), radius: 30),
-                PieChartSectionData(value: dist.churned.toDouble(), color: LgColors.riskChurned, title: '${dist.churned}', titleStyle: const TextStyle(fontSize: 12, color: Colors.white, fontWeight: FontWeight.w600), radius: 30),
+                PieChartSectionData(
+                  value: dist.safe.toDouble(),
+                  color: LgColors.riskSafe,
+                  title: '${dist.safe}',
+                  titleStyle: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  radius: 30,
+                ),
+                PieChartSectionData(
+                  value: dist.oneCycle.toDouble(),
+                  color: LgColors.riskOneCycle,
+                  title: '${dist.oneCycle}',
+                  titleStyle: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  radius: 30,
+                ),
+                PieChartSectionData(
+                  value: dist.twoCycle.toDouble(),
+                  color: LgColors.riskTwoCycle,
+                  title: '${dist.twoCycle}',
+                  titleStyle: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  radius: 30,
+                ),
+                PieChartSectionData(
+                  value: dist.churned.toDouble(),
+                  color: LgColors.riskChurned,
+                  title: '${dist.churned}',
+                  titleStyle: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  radius: 30,
+                ),
               ],
             ),
           ),
@@ -379,7 +500,11 @@ class _Legend extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
         const SizedBox(width: 4),
         Text(label, style: const TextStyle(fontSize: 11)),
       ],
@@ -392,7 +517,12 @@ class _ForecastCard extends StatelessWidget {
   final ThemeData theme;
   const _ForecastCard({required this.dp, required this.theme});
 
-  static final _money = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
+  /// Formats in the currency the dashboard reported — "" renders unlabelled.
+  ///
+  /// The '\$' hardcoded here rendered every partner's forecast in dollars
+  /// regardless of what they were actually paid in.
+  String _money(double dollars) =>
+      formatMoneyCentsWhole((dollars * 100).round(), dp.currency);
 
   @override
   Widget build(BuildContext context) {
@@ -403,19 +533,22 @@ class _ForecastCard extends StatelessWidget {
           ? Text(
               dp.forecastError ??
                   'Not enough history yet — the forecast appears once more daily snapshots accumulate.',
-              style: theme.textTheme.bodySmall
-                  ?.copyWith(color: LgColors.textSecondary),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: LgColors.textSecondary,
+              ),
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Expected MRR', style: theme.textTheme.bodySmall),
                 const SizedBox(height: LgSpacing.s100),
-                Text(_money.format(f.expectedDollars),
-                    style: theme.textTheme.headlineSmall),
+                Text(
+                  _money(f.expectedDollars),
+                  style: theme.textTheme.headlineSmall,
+                ),
                 const SizedBox(height: LgSpacing.s200),
                 Text(
-                  'Range: ${_money.format(f.pessimisticDollars)} – ${_money.format(f.optimisticDollars)}',
+                  'Range: ${_money(f.pessimisticDollars)} – ${_money(f.optimisticDollars)}',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -459,8 +592,9 @@ class _WeeklyActivityCard extends StatelessWidget {
         title: title,
         child: Text(
           'No activity data for this period.',
-          style: theme.textTheme.bodySmall
-              ?.copyWith(color: LgColors.textSecondary),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: LgColors.textSecondary,
+          ),
         ),
       );
     }
@@ -477,8 +611,9 @@ class _WeeklyActivityCard extends StatelessWidget {
                 ),
                 Text(
                   '${entry.value}',
-                  style: theme.textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w600),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ],
             ),
@@ -523,9 +658,13 @@ class _EarningsRow extends StatelessWidget {
     return Row(
       children: [
         Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
-        Text(value, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+        Text(
+          value,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ],
     );
   }
 }
-

@@ -26,7 +26,8 @@ class NetNewSubsSubscriptionsScreen extends StatefulWidget {
 }
 
 class _NetNewSubsSubscriptionsScreenState
-    extends State<NetNewSubsSubscriptionsScreen> with DataLoadingMixin {
+    extends State<NetNewSubsSubscriptionsScreen>
+    with DataLoadingMixin {
   static const _pageSize = kNetNewSubsPageSize;
 
   int _offset = 0;
@@ -48,8 +49,10 @@ class _NetNewSubsSubscriptionsScreenState
       _error = null;
     });
     try {
-      final page =
-          await subs.fetchSubscriptionsPage(limit: _pageSize, offset: _offset);
+      final page = await subs.fetchSubscriptionsPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -59,7 +62,8 @@ class _NetNewSubsSubscriptionsScreenState
       // Don't swallow the cause; distinguish a transient 503 from a real failure
       // (mirrors the CSV-export handler on the Net-New Subscriptions screen).
       debugPrint(
-          'net-new-subs: subscriptions page load failed (offset=$_offset): $e');
+        'net-new-subs: subscriptions page load failed (offset=$_offset): $e',
+      );
       if (!mounted) return;
       final isUnavailable = e is DioException && e.response?.statusCode == 503;
       setState(() {
@@ -114,8 +118,9 @@ class _NetNewSubsSubscriptionsScreenState
     final total = report.newStoresTotal;
     final rows = report.newStores;
     final theme = Theme.of(context);
-    final secondary =
-        theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: LgColors.textSecondary,
+    );
     final to = _offset + rows.length;
 
     return LgPaginatedTable(

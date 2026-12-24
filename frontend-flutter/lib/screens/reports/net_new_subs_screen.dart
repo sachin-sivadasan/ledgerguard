@@ -192,9 +192,9 @@ class _NetNewSubsScreenState extends State<NetNewSubsScreen>
             const SizedBox(height: LgSpacing.s400),
             Text(
               'New = subscriptions started; churned = cancelled/churned. Net = new − churned.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

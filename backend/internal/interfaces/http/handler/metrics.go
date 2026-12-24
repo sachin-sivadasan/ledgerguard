@@ -33,6 +33,23 @@ type MetricsHandler struct {
 	appRepo       repository.AppRepository
 	partnerRepo   repository.PartnerAccountRepository
 	tracker       domainservice.EventTracker
+
+	// subRepo exists only to answer "what currency is this app's money in?".
+	//
+	// The dashboard's figures come from daily_metrics_snapshot, which has ten
+	// *_cents columns and NO currency column (migration 000006) — so the number
+	// and its unit are stored in different places, and the Flutter dashboard
+	// papered over the gap by hardcoding a '$'. Until the snapshot carries a
+	// currency (Task 3 of the currency plan), the subscriptions are where it
+	// can be read.
+	subRepo repository.SubscriptionRepository
+}
+
+// SetSubscriptionRepo supplies the repository used to resolve the display
+// currency. Optional: with no repo the response reports no currency, and the
+// client renders an amount with no symbol rather than a wrong one.
+func (h *MetricsHandler) SetSubscriptionRepo(r repository.SubscriptionRepository) {
+	h.subRepo = r
 }
 
 // SetTracker sets the event tracker for dashboard view events.
@@ -106,9 +123,20 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		current = *periodMetrics.Current
 	}
 
+	// The snapshot stores cents with no currency, so the unit is read from the
+	// subscriptions. "" when it cannot be determined — the client then renders
+	// the amount unlabelled, which is honest, rather than assuming dollars.
+	currency := ""
+	if h.subRepo != nil {
+		if subs, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
+			currency = reportCurrencyFromSubs(subs)
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"app_id":                  app.ID.String(),
+		"currency":                currency,
 		"active_mrr_cents":        current.ActiveMRRCents,
 		"revenue_at_risk_cents":   current.RevenueAtRiskCents,
 		"usage_revenue_cents":     current.UsageRevenueCents,

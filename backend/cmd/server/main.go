@@ -249,6 +249,11 @@ func run() error {
 		metricsEngine := domainservice.NewMetricsEngine()
 		metricsAggregator := appservice.NewMetricsAggregationService(snapshotRepo, txRepo, metricsEngine)
 		metricsHandler = handler.NewMetricsHandler(metricsAggregator, appRepo, partnerRepo)
+		// Supplies the display currency: the snapshot stores cents with no
+		// currency column, so the unit comes from the subscriptions.
+		if subscriptionRepo != nil {
+			metricsHandler.SetSubscriptionRepo(subscriptionRepo)
+		}
 		metricsHandler.SetTrendProvider(metricsAggregator)
 		zap.L().Info("Metrics handler initialized with aggregation service")
 	} else {

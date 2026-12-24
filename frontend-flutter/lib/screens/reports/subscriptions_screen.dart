@@ -184,9 +184,9 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen>
             const SizedBox(height: LgSpacing.s400),
             Text(
               'RECURRING subscriptions only — USAGE charges are excluded from ARPU / LTV.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

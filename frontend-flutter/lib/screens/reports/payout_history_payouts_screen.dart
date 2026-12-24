@@ -24,8 +24,8 @@ class PayoutHistoryPayoutsScreen extends StatefulWidget {
       _PayoutHistoryPayoutsScreenState();
 }
 
-class _PayoutHistoryPayoutsScreenState
-    extends State<PayoutHistoryPayoutsScreen> with DataLoadingMixin {
+class _PayoutHistoryPayoutsScreenState extends State<PayoutHistoryPayoutsScreen>
+    with DataLoadingMixin {
   static const _pageSize = kPayoutHistoryPageSize;
 
   int _offset = 0;
@@ -47,8 +47,10 @@ class _PayoutHistoryPayoutsScreenState
       _error = null;
     });
     try {
-      final page =
-          await payouts.fetchPayoutsPage(limit: _pageSize, offset: _offset);
+      final page = await payouts.fetchPayoutsPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -57,7 +59,9 @@ class _PayoutHistoryPayoutsScreenState
     } catch (e) {
       // Don't swallow the cause; distinguish a transient 503 from a real failure
       // (mirrors the CSV-export handler on the Payout History report screen).
-      debugPrint('payout-history: payouts page load failed (offset=$_offset): $e');
+      debugPrint(
+        'payout-history: payouts page load failed (offset=$_offset): $e',
+      );
       if (!mounted) return;
       final isUnavailable = e is DioException && e.response?.statusCode == 503;
       setState(() {
@@ -111,8 +115,9 @@ class _PayoutHistoryPayoutsScreenState
     final total = report.rowsTotal;
     final rows = report.rows;
     final theme = Theme.of(context);
-    final secondary =
-        theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: LgColors.textSecondary,
+    );
     final to = _offset + rows.length;
 
     return LgPaginatedTable(
@@ -134,8 +139,9 @@ class _PayoutHistoryPayoutsScreenState
             Text('${row.chargeCount}', style: secondary),
             Text(
               _money(row.amountCents, currency),
-              style:
-                  theme.textTheme.titleSmall?.copyWith(color: LgColors.success),
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: LgColors.success,
+              ),
             ),
             Text(
               row.availableDateTime != null

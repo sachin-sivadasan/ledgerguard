@@ -192,9 +192,9 @@ class _UsageScreenState extends State<UsageScreen> with DataLoadingMixin {
             const SizedBox(height: LgSpacing.s400),
             Text(
               'USAGE never mixed into MRR — Usage Revenue = USAGE charges only.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

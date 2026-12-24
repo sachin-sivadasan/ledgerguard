@@ -495,9 +495,7 @@ class _StoresTable extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: TextButton(
               onPressed: () => context.go('/reports/churn/stores'),
-              child: Text(
-                'View all ${report.storesTotal} churned stores  →',
-              ),
+              child: Text('View all ${report.storesTotal} churned stores  →'),
             ),
           ),
         ],

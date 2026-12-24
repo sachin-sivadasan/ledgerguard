@@ -82,7 +82,8 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
     return LgPage(
       title: 'Charges',
       breadcrumb: 'Reports › Revenue & Billing › Earnings',
-      subtitle: 'Every charge — net earnings by store, payout status, available date.',
+      subtitle:
+          'Every charge — net earnings by store, payout status, available date.',
       backAction: () => context.go('/reports/earnings'),
       // scrollable:false — the table owns its own layout: sticky header, scrolling
       // rows, and a fixed footer pager (LgPaginatedTable).
@@ -115,8 +116,9 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
     final total = report.chargesTotal;
     final rows = report.charges;
     final theme = Theme.of(context);
-    final secondary =
-        theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: LgColors.textSecondary,
+    );
     final to = _offset + rows.length;
 
     return LgPaginatedTable(
@@ -139,7 +141,10 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
               style: theme.textTheme.titleSmall,
             ),
             Text(_money(c.grossCents, currency), style: secondary),
-            Text(_money(c.netCents, currency), style: theme.textTheme.titleSmall),
+            Text(
+              _money(c.netCents, currency),
+              style: theme.textTheme.titleSmall,
+            ),
             _StatusChip(status: c.status),
             Text(_date(c.availableDate), style: secondary),
           ],
@@ -165,16 +170,23 @@ class _StatusChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final (bg, fg) = switch (status.toLowerCase()) {
       'pending' => (LgColors.warning.withValues(alpha: 0.14), LgColors.warning),
-      'available' => (LgColors.success.withValues(alpha: 0.14), LgColors.success),
+      'available' => (
+        LgColors.success.withValues(alpha: 0.14),
+        LgColors.success,
+      ),
       _ => (LgColors.surfaceSecondary, LgColors.textSecondary),
     };
     final label = status.isNotEmpty ? status : '—';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration:
-          BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
-      child: Text(label,
-          style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600)),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600),
+      ),
     );
   }
 }

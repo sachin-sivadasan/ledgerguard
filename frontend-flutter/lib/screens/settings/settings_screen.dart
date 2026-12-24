@@ -45,8 +45,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: SwitchListTile(
               title: const Text('Demo Mode'),
               subtitle: const Text(
-                  'Adds a sample app with example data, so you can see how the '
-                  'reports work. Your own apps are unaffected.'),
+                'Adds a sample app with example data, so you can see how the '
+                'reports work. Your own apps are unaffected.',
+              ),
               value: appsProvider.demoMode,
               // Disabled mid-flight: the switch reflects the server, and the
               // server has not answered yet.
@@ -56,12 +57,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       final messenger = ScaffoldMessenger.of(context);
                       final demoService = context.read<DemoService>();
                       final ok = await appsProvider.setDemoModeOnServer(
-                          v, demoService);
+                        v,
+                        demoService,
+                      );
                       if (!ok) {
-                        messenger.showSnackBar(SnackBar(
-                          content: Text(appsProvider.error ??
-                              'Could not change demo mode.'),
-                        ));
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              appsProvider.error ??
+                                  'Could not change demo mode.',
+                            ),
+                          ),
+                        );
                       }
                     },
             ),
@@ -88,7 +95,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               leading: const Icon(Icons.webhook_outlined),
               title: const Text('Webhook URL'),
               subtitle: const Text(
-                  'Let Shopify tell us about changes as they happen'),
+                'Let Shopify tell us about changes as they happen',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.go('/settings/webhook-url'),
             ),
@@ -99,7 +107,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListTile(
               leading: const Icon(Icons.sell_outlined),
               title: const Text('Plan labels'),
-              subtitle: const Text('Name your price tiers for the plan reports'),
+              subtitle: const Text(
+                'Name your price tiers for the plan reports',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.go('/settings/plan-labels'),
             ),
@@ -167,7 +177,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 SwitchListTile(
                   title: const Text('Churn Risk Alerts'),
-                  subtitle: const Text('When a subscription enters at-risk state'),
+                  subtitle: const Text(
+                    'When a subscription enters at-risk state',
+                  ),
                   value: provider.churnAlerts,
                   onChanged: provider.setChurnAlerts,
                 ),
@@ -186,7 +198,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 ListTile(
                   title: const Text('Risk Threshold'),
-                  subtitle: Text('Alert when ${provider.riskThresholdDays} days overdue'),
+                  subtitle: Text(
+                    'Alert when ${provider.riskThresholdDays} days overdue',
+                  ),
                   trailing: SizedBox(
                     width: 200,
                     child: Slider(
@@ -195,7 +209,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       max: 90,
                       divisions: 83,
                       label: '${provider.riskThresholdDays} days',
-                      onChanged: (v) => provider.setRiskThresholdDays(v.round()),
+                      onChanged: (v) =>
+                          provider.setRiskThresholdDays(v.round()),
                     ),
                   ),
                 ),
@@ -219,9 +234,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: const Text('Sync Frequency'),
                   trailing: DropdownButton<String>(
                     value: provider.syncFrequency,
-                    items: ['Every hour', 'Every 6 hours', 'Every 12 hours', 'Daily']
-                        .map((f) => DropdownMenuItem(value: f, child: Text(f)))
-                        .toList(),
+                    items:
+                        [
+                              'Every hour',
+                              'Every 6 hours',
+                              'Every 12 hours',
+                              'Daily',
+                            ]
+                            .map(
+                              (f) => DropdownMenuItem(value: f, child: Text(f)),
+                            )
+                            .toList(),
                     onChanged: (v) {
                       if (v != null) provider.setSyncFrequency(v);
                     },
@@ -242,30 +265,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: SizedBox(
                     width: 200,
                     child: TextField(
-                      controller: TextEditingController(text: provider.workspaceName),
+                      controller: TextEditingController(
+                        text: provider.workspaceName,
+                      ),
                       onSubmitted: provider.setWorkspaceName,
                     ),
                   ),
                 ),
-                ListTile(
-                  title: const Text('Currency'),
-                  trailing: DropdownButton<String>(
-                    value: provider.currency,
-                    items: ['USD', 'EUR', 'GBP', 'CAD', 'AUD']
-                        .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) provider.setCurrency(v);
-                    },
-                  ),
-                ),
+                // The Currency dropdown was removed on 2026-12-25.
+                //
+                // It offered USD/EUR/GBP/CAD/AUD, persisted the choice to
+                // user_preferences.currency, and NOTHING read it for
+                // rendering — no conversion function or FX rate exists
+                // anywhere in the product. A currency selector that silently
+                // does nothing, in a revenue product, is a worse defect than
+                // any formatting bug: it tells the user their figures are in a
+                // currency they are not.
+                //
+                // Task 4 of docs/superpowers/plans/2026-12-25-currency-display.md
+                // restores it as native/USD/INR, once there are rates behind
+                // it. Removed rather than disabled so nobody ships it back by
+                // deleting an `enabled: false`.
                 ListTile(
                   title: const Text('Timezone'),
                   trailing: DropdownButton<String>(
                     value: provider.timezone,
-                    items: ['America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Europe/London', 'Asia/Tokyo']
-                        .map((tz) => DropdownMenuItem(value: tz, child: Text(tz)))
-                        .toList(),
+                    items:
+                        [
+                              'America/New_York',
+                              'America/Chicago',
+                              'America/Los_Angeles',
+                              'Europe/London',
+                              'Asia/Tokyo',
+                            ]
+                            .map(
+                              (tz) =>
+                                  DropdownMenuItem(value: tz, child: Text(tz)),
+                            )
+                            .toList(),
                     onChanged: (v) {
                       if (v != null) provider.setTimezone(v);
                     },

@@ -5,6 +5,16 @@ import '../core/network/api_client.dart';
 import '../models/analytics_model.dart';
 
 class DashboardMetrics {
+  /// Currency the cent amounts are denominated in, or "" when the API does not
+  /// know.
+  ///
+  /// The dashboard's figures come from daily_metrics_snapshot, which stores
+  /// cents with no currency column — so the server reads the unit from the
+  /// subscriptions and may legitimately have none. Empty renders unlabelled;
+  /// it must never be defaulted to USD here, which is the defect this change
+  /// removed from the backend.
+  final String currency;
+
   final int mrrCents;
   final double renewalRate;
   final int revenueAtRiskCents;
@@ -20,6 +30,7 @@ class DashboardMetrics {
   final double? riskDeltaPct;
 
   DashboardMetrics({
+    this.currency = '',
     required this.mrrCents,
     required this.renewalRate,
     required this.revenueAtRiskCents,
@@ -62,6 +73,7 @@ class DashboardMetrics {
     double? deltaPct(String key) => (delta?[key] as num?)?.toDouble();
 
     return DashboardMetrics(
+      currency: (json['currency'] as String?) ?? '',
       mrrCents: mrrCents,
       renewalRate: renewalRate * 100, // Convert 0.92 → 92.0
       revenueAtRiskCents: revenueAtRiskCents,

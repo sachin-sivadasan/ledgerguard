@@ -655,7 +655,12 @@ is enough billing data, which is true.
 
 ---
 
-## Mock server binds to every interface with no auth (2026-12-24)
+## ✅ DONE — Mock server binds to every interface with no auth (2026-12-24)
+
+Fixed the same day: `app.rb:14` now binds `127.0.0.1`, overridable with `MOCK_BIND` for the
+deliberate case. The entry below is kept for the reasoning.
+
+## (fixed) Mock server binds to every interface with no auth (2026-12-24)
 
 `mock-shopify-api/app.rb:9` sets `bind, '0.0.0.0'`. The admin UI at `:4000/admin` has no
 authentication of any kind, and it ships a webhook tester that POSTs to **any

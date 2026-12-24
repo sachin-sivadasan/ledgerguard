@@ -4934,3 +4934,56 @@ written a statement earlier. `DeleteOrganization` therefore does not refuse on a
 the row it would protect is destroyed by the action it records. And retention is **unchosen** —
 `AUDIT_RETENTION_DAYS` is 0 and nothing prunes `audit_log`, which against CIS 8.10 is an
 absent decision rather than a conservative one.
+
+---
+
+## Three deferred items, done (2026-12-24)
+
+Each had been found, written down, and left. None needed anything from the user, which is
+why leaving them was wrong.
+
+### Email verification was unreachable — and it blocked more than it looked like
+
+The client **never sent a verification email** and `AuthUser` did not carry the flag, so no
+account created through this product could ever become verified. Two things depended on that:
+
+- `FIREBASE_REQUIRE_EMAIL_VERIFIED` could never be switched on. Its own config comment says
+  enabling it requires "the client to send verification emails" first — which did not exist,
+  so the comment described a prerequisite nobody had built.
+- **`RequirePlatformAdmin` hard-requires a verified email**, independently of that flag. With
+  no verification flow, the entire `/admin` surface — including the audit reader shipped
+  hours earlier — was reachable only if the operator had verified their address out of band.
+
+I had recorded this as *"a default-off toggle is off"* and moved on. It was not a toggle
+problem.
+
+Signup now sends the email (best-effort — a failure must not fail the signup), with
+`resendVerificationEmail` for accounts that predate this and `refreshVerificationStatus`,
+because clicking the link changes state on Firebase's side and not in the running app.
+`AuthUser.emailVerified` defaults to **false**: an absent flag means unverified, never the
+reverse — the Fee Guard `?? true` shape.
+
+### `ResetAppData` now requires the app id to be confirmed
+
+One `DELETE` with a parsed UUID wiped every subscription, transaction, snapshot, sync job,
+event and review for any app, cross-tenant, with no undo. The backups restore the whole
+database, not one app.
+
+The body must repeat the app id. **Not a security control** — the route is already behind the
+platform-admin gate — it guards the operator's own slip, which is the realistic failure mode
+for a single-operator tool. ADR-064 gave attribution for this action; attribution says who
+destroyed the data, not how to get it back.
+
+### The mock server stopped listening on every interface
+
+`app.rb` bound `0.0.0.0` with no authentication on its admin UI, and that UI can POST a
+webhook to any `backend_url` the caller types. On shared wifi, anyone could drive this
+machine's requests at any address it can reach. Now `127.0.0.1`, with `MOCK_BIND` for the
+deliberate case.
+
+### Not done, and why
+
+MFA Task 2 (reading the second-factor claim) is part of
+`docs/superpowers/plans/2026-12-24-mfa.md`, whose header requires a `review-plan` pass first.
+Two plans in that area were already withdrawn on review. Building one task out of an
+unreviewed plan because it looks safe is the shortcut that rule exists to prevent.

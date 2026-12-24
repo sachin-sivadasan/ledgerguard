@@ -29,8 +29,9 @@ Legend: ✅ done · ⚠️ partial · ❌ not done · ➖ not meaningful yet
 |---|---|---|
 | ✅ | **Deny by default** | The `/admin` group is not mounted at all unless both `AuthMW` and `AdminMW` exist (`router.go:609`) — the route fails to exist rather than failing open |
 | ⚠️ | **Permissions checked server-side for every action** | Mostly — **and this is the category that keeps failing.** F6, F7, F8, F72, F83 were all the same bug, and all were found by reading code, not by a test. |
-| ❌ | **Exports and bulk deletes restricted separately** | `ResetAppData` is admin-gated but sits in the same group as the read endpoints. No separate gate for destructive or bulk-export actions. |
+| ⚠️ | **Exports and bulk deletes restricted separately** | **Partly, 2026-12-24.** `ResetAppData` now requires the app id to be **repeated in the request body** — a mistyped or stale id in a URL is a 400 rather than an unrecoverable wipe. Not a separate *gate* (it is still in the admin group), and not a security control: it guards the operator's own slip, which is the realistic failure for a single-operator tool. Exports still have no separate restriction. |
 | ❌ | **Admin behind VPN, SSO or IP allowlist** | Public, protected by auth alone |
+| ✅ | **Email verification actually reachable** | **Fixed 2026-12-24.** The client never sent a verification email, so no account could become verified through the product — which meant `FIREBASE_REQUIRE_EMAIL_VERIFIED` could never be enabled, **and** the platform-admin gate (which requires verification independently) was passable only by verifying out of band. Signup now sends one, with resend and refresh. |
 | ❌ | **Least privilege for the application database role** | **Found 2026-12-24.** The app connects as the Postgres **cluster superuser** — `POSTGRES_USER` in the official image is the superuser (`docker-compose.cohost.yml:15`) and the code default is literally `postgres` (`config.go:134`). It can disable any trigger, drop any table, read anything. This is a bigger gap than most rows above it and the checklist did not have it. |
 | ➖ | **Roles reviewed quarterly** | One person |
 

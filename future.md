@@ -595,3 +595,22 @@ compared. Touches the rebuild path, so CLAUDE.md §6 applies — confirm before 
 Until then the defence is review: anything under `BackfillHistoricalSnapshots` must derive
 from `snapshotDate`, never from the wall clock. The one legitimate `time.Now()` is the cap
 that stops the loop running into the future.
+
+---
+
+## No unfreeze handler on the webhook path (from F146)
+
+`ProcessBillingFailure` now records a payment failure as `FROZEN` and lets the classifier
+decide the risk. There is **no counterpart for recovery**: nothing on the webhook path
+handles `SUBSCRIPTION_CHARGE_UNFROZEN`, so a store whose card succeeds on retry stays FROZEN
+until `ApplyEventStatus` reconciles it on the next sync.
+
+That is acceptable — the sync is the authority on status and runs nightly — but it is an
+asymmetry, and the Partner API models these as a pair. Mantle's own event pipeline
+(`~/development/reference/mantle-brain/customer-events/implementation-spec.md:232-233`) maps
+`SUBSCRIPTION_CHARGE_FROZEN` and `SUBSCRIPTION_CHARGE_UNFROZEN` as mirror transitions, taking
+MRR to 0 and restoring it. Ours is gentler — FROZEN moves MRR into Revenue at Risk rather
+than zeroing it — but it is one-directional.
+
+Worth doing only alongside F74: an unfreeze handler on an unauthenticated endpoint would let
+anyone clear a real payment failure, which is the more dangerous direction of the two.

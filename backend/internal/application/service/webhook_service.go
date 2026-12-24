@@ -468,31 +468,55 @@ func (s *WebhookService) ProcessBillingFailure(ctx context.Context, event Webhoo
 		return nil
 	}
 
+	oldStatus := sub.Status
 	oldRiskState := sub.RiskState
 
-	// Escalate risk state on billing failure
-	switch sub.RiskState {
-	case valueobject.RiskStateSafe:
-		sub.RiskState = valueobject.RiskStateOneCycleMissed
-	case valueobject.RiskStateOneCycleMissed:
-		sub.RiskState = valueobject.RiskStateTwoCyclesMissed
-	case valueobject.RiskStateTwoCyclesMissed:
-		sub.RiskState = valueobject.RiskStateChurned
-	}
-
-	// Mark churn as involuntary
+	// A billing failure IS what FROZEN means, so record it as a status and let
+	// the one classifier decide the risk (ADR-058).
+	//
+	// This was a ladder over the CURRENT risk state — SAFE→ONE_CYCLE_MISSED→
+	// TWO_CYCLES_MISSED→CHURNED, one rung per delivery. Shopify's dunning emits
+	// several failure events for a single declined card, so three of them
+	// churned a paying customer: 60 days before the canonical rule would, and
+	// against the 30-day grace that exists to absorb exactly that retry window
+	// (entity/subscription.go:178). It is the F135 defect surviving in the
+	// sibling handler, and F146 is its number.
+	//
+	// The difference that matters is idempotence. A classifier gives the same
+	// answer however many times it runs; a transition does not. Repetition is
+	// not an edge case on an at-least-once channel with no dedup — it is the
+	// normal case — and each state change fires a churn notification and writes
+	// a subscription_events row, neither of which any sync retracts.
+	//
+	// Why the STATUS write and not the classifier alone: for an ACTIVE store
+	// that is not yet due, the classifier answers SAFE on timing alone, so
+	// without this line the handler would silently DOWNGRADE the risk it was
+	// called to raise. The status column is what carries the payment-failure
+	// fact, and FROZEN takes whichever of status and timing is worse — so a
+	// store genuinely long overdue is still CHURNED.
+	//
+	// Asymmetry, recorded in future.md: there is no unfreeze handler here. A
+	// recovered card is reconciled by ApplyEventStatus on the next sync, not by
+	// a webhook. Mantle's Partner-API model handles FROZEN/UNFROZEN as a pair.
+	sub.Status = string(valueobject.SubscriptionStatusFrozen)
+	sub.RiskState = sub.RiskFromStatusAndTiming(time.Now().UTC())
 	sub.UpdatedAt = time.Now().UTC()
 
 	if err := s.subRepo.Upsert(ctx, sub); err != nil {
 		return fmt.Errorf("failed to update subscription: %w", err)
 	}
 
-	// Record billing failure event
-	if s.subEventRepo != nil && oldRiskState != sub.RiskState {
+	// Record billing failure event.
+	//
+	// Gated on EITHER field changing. It used to be risk-only, and with the
+	// classifier in place the common first delivery moves ACTIVE→FROZEN while
+	// risk was already ONE_CYCLE_MISSED — a real transition the audit trail
+	// would otherwise have dropped.
+	if s.subEventRepo != nil && (oldRiskState != sub.RiskState || oldStatus != sub.Status) {
 		reason := fmt.Sprintf("Billing failure: %s - %s", payload.ErrorCode, payload.ErrorMessage)
 		subEvent := entity.NewSubscriptionEvent(
 			sub.ID,
-			sub.Status,
+			oldStatus,
 			sub.Status,
 			oldRiskState,
 			sub.RiskState,

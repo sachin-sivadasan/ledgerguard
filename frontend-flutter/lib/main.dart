@@ -9,6 +9,7 @@ import 'services/push_notification_service.dart';
 import 'core/config/app_config.dart';
 import 'core/navigation/navigation_refresh_notifier.dart';
 import 'core/network/api_client.dart';
+import 'services/session_service.dart';
 import 'firebase_options.dart';
 import 'providers/analytics_provider.dart';
 import 'providers/auth_provider.dart';
@@ -96,6 +97,11 @@ void main() async {
   await mixpanel.init();
 
   final apiClient = ApiClient(baseUrl: AppConfig.apiBaseUrl);
+
+  // Session policy + server-side revoke. The idle timeout is served by /me
+  // rather than compiled in, so changing it is a backend env var and a restart
+  // instead of an app release (and, for the APK, an app-store release).
+  final sessionService = SessionService(apiClient);
 
   // Push notifications: register this device's FCM token with the backend after
   // login, refresh it on rotation, and unregister on logout. Plugin calls are
@@ -207,10 +213,12 @@ void main() async {
         Provider<MixpanelService>.value(value: mixpanel),
         Provider<ApiClient>.value(value: apiClient),
         Provider<PushNotificationService>.value(value: pushService),
+        Provider<SessionService>.value(value: sessionService),
         ChangeNotifierProvider(create: (_) => NavigationRefreshNotifier()),
         ChangeNotifierProvider(create: (_) {
           final auth = AuthProvider();
           auth.setPushService(pushService);
+          auth.setSessionService(sessionService);
           return auth;
         }),
         ChangeNotifierProvider.value(value: dashboardProvider),

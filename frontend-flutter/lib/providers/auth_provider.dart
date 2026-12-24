@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
+
+import '../services/session_service.dart';
 import 'package:flutter/foundation.dart';
 
 import '../services/mixpanel_service.dart';
@@ -51,6 +53,9 @@ class AuthProvider extends ChangeNotifier {
 
   PushNotificationService? _pushService;
   void setPushService(PushNotificationService push) => _pushService = push;
+
+  SessionService? _sessions;
+  void setSessionService(SessionService s) => _sessions = s;
 
   AuthUser? get user => _user;
   bool get isAuthenticated => _user != null;
@@ -196,6 +201,23 @@ class AuthProvider extends ChangeNotifier {
     // Unregister the device token BEFORE signing out so a shared device stops
     // receiving the previous user's push alerts (Review Focus #4).
     await _pushService?.unregister();
+
+    // Revoke server-side so the refresh token actually dies at Firebase.
+    //
+    // Until 2026-12-25 sign-out was FirebaseAuth.signOut() alone, which clears
+    // local credentials and leaves the refresh token valid — the /auth/logout
+    // endpoint, its tests and its audit row all existed with no caller.
+    //
+    // Deliberately NOT awaited into a failure path: if the backend is down,
+    // this must not prevent signing out. Blocking sign-out on a server
+    // response would leave people permanently signed in during an outage,
+    // inverting the control. SessionService.revoke swallows and reports.
+    final revoked = await _sessions?.revoke() ?? false;
+    if (!revoked) {
+      debugPrint('[AuthProvider] signing out locally; '
+          'the server-side revoke did not succeed');
+    }
+
     _mixpanel?.trackLogout();
     _mixpanel?.reset();
     await FirebaseAuth.instance.signOut();

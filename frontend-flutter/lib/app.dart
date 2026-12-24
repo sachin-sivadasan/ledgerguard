@@ -1,6 +1,8 @@
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
@@ -66,6 +68,8 @@ import 'screens/transactions/transactions_screen.dart';
 import 'screens/webhooks/webhooks_screen.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
+import 'core/session/idle_watcher.dart';
+import 'services/session_service.dart';
 
 const _authRoutes = ['/login', '/sign-up', '/forgot-password'];
 
@@ -78,6 +82,13 @@ class App extends StatefulWidget {
 
 class _AppState extends State<App> {
   late final GoRouter _router;
+
+  /// Signs the user out after a period with no interaction.
+  ///
+  /// Started on sign-in and stopped on sign-out, so it never runs on the login
+  /// screen. The policy comes from /me, so the timeout can be changed with a
+  /// backend env var rather than an app release.
+  IdleWatcher? _idleWatcher;
 
   @override
   void initState() {
@@ -410,7 +421,24 @@ class _AppState extends State<App> {
     if (auth.isAuthenticated) {
       // Idempotent: provider's own _isLoading guard prevents concurrent calls.
       context.read<OrganizationProvider>().loadOrganizations();
+      _startIdleWatcher();
+    } else {
+      _idleWatcher?.stop();
+      _idleWatcher = null;
     }
+  }
+
+  void _startIdleWatcher() {
+    if (_idleWatcher != null) return;
+    _idleWatcher = IdleWatcher(
+      sessions: context.read<SessionService>(),
+      onTimeout: () async {
+        // signOut revokes server-side and then signs out locally even if that
+        // call fails; the router's redirect sends us to /login.
+        await context.read<AuthProvider>().signOut();
+      },
+    );
+    unawaited(_idleWatcher!.start());
   }
 
   void _onOrgChanged() {
@@ -427,6 +455,7 @@ class _AppState extends State<App> {
 
   @override
   void dispose() {
+    _idleWatcher?.stop();
     context.read<AuthProvider>().removeListener(_onAuthChanged);
     context.read<OrganizationProvider>().removeListener(_onOrgChanged);
     _router.dispose();
@@ -435,17 +464,32 @@ class _AppState extends State<App> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp.router(
-      title: 'LedgerGuard',
-      debugShowCheckedModeBanner: false,
-      theme: LgTheme.light,
-      routerConfig: _router,
-      scrollBehavior: const MaterialScrollBehavior().copyWith(
-        dragDevices: {
-          PointerDeviceKind.mouse,
-          PointerDeviceKind.touch,
-          PointerDeviceKind.trackpad,
+    // Every pointer and key event anywhere in the app counts as activity.
+    // behavior: deferToChild would miss taps that a child consumes, which is
+    // most of them — HitTestBehavior.translucent sees them all without
+    // swallowing any.
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _idleWatcher?.recordActivity(),
+      onPointerSignal: (_) => _idleWatcher?.recordActivity(),
+      child: Focus(
+        onKeyEvent: (_, _) {
+          _idleWatcher?.recordActivity();
+          return KeyEventResult.ignored;
         },
+        child: MaterialApp.router(
+          title: 'LedgerGuard',
+          debugShowCheckedModeBanner: false,
+          theme: LgTheme.light,
+          routerConfig: _router,
+          scrollBehavior: const MaterialScrollBehavior().copyWith(
+            dragDevices: {
+              PointerDeviceKind.mouse,
+              PointerDeviceKind.touch,
+              PointerDeviceKind.trackpad,
+            },
+          ),
+        ),
       ),
     );
   }

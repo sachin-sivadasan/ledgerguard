@@ -23,6 +23,7 @@ type Config struct {
 	Queue      QueueConfig      `yaml:"queue"`
 	Mixpanel   MixpanelConfig   `yaml:"mixpanel"`
 	Audit      AuditConfig      `yaml:"audit"`
+	Session    SessionConfig    `yaml:"session"`
 	Log        LogConfig        `yaml:"log"`
 	Webhook    WebhookConfig    `yaml:"webhook"`
 }
@@ -30,6 +31,30 @@ type Config struct {
 type LogConfig struct {
 	// Level: debug|info|warn|error (default info). Set via LOG_LEVEL.
 	Level string `yaml:"level"`
+}
+
+// SessionConfig is the client session policy, served to clients by GET /me.
+//
+// It lives here and not in the Flutter build because a compiled-in value needs
+// an app release to change — and for the APK that is an app-store release with
+// no way to hot-fix. A security control nobody can adjust without shipping a
+// binary is one that never gets adjusted. Backend env var plus a restart
+// instead; clients pick it up on their next /me.
+type SessionConfig struct {
+	// IdleTimeoutMinutes is how long a client may sit with no interaction
+	// before it signs the user out. Set via IDLE_TIMEOUT_MINUTES.
+	//
+	// There is deliberately NO "0 disables it". Unset, zero, negative and
+	// unparseable all fall back to this default — see the loader. The
+	// AUDIT_RETENTION_DAYS default of 0 meant "keep forever" and so an absent
+	// decision read as a cautious one for months; the same shape here would let
+	// a typo in a compose file silently remove the control while looking like
+	// configuration.
+	IdleTimeoutMinutes int `yaml:"idle_timeout_minutes"`
+
+	// WarnBeforeSeconds is how long the client warns before signing out, so an
+	// idle timeout does not silently discard someone's work.
+	WarnBeforeSeconds int `yaml:"warn_before_seconds"`
 }
 
 type AuditConfig struct {
@@ -132,6 +157,11 @@ func Load(configPath string) (*Config, error) {
 	cfg := &Config{
 		Server: ServerConfig{
 			Port: "8080",
+		},
+		Session: SessionConfig{
+			// Not zero. Unset must mean "a timeout", never "unlimited".
+			IdleTimeoutMinutes: 30,
+			WarnBeforeSeconds:  60,
 		},
 		Database: DatabaseConfig{
 			Host:           "localhost",
@@ -319,6 +349,19 @@ func applyEnvOverrides(cfg *Config) {
 	// Mixpanel
 	if v := os.Getenv("MIXPANEL_TOKEN"); v != "" {
 		cfg.Mixpanel.Token = v
+	}
+
+	// Session policy. A value that cannot be honoured keeps the default rather
+	// than disabling the timeout; see SessionConfig.
+	if v := os.Getenv("IDLE_TIMEOUT_MINUTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Session.IdleTimeoutMinutes = n
+		}
+	}
+	if v := os.Getenv("IDLE_WARN_BEFORE_SECONDS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.Session.WarnBeforeSeconds = n
+		}
 	}
 
 	// Audit retention

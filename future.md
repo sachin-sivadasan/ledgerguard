@@ -701,3 +701,22 @@ comparison and refuses when unconfigured). The mock server was the soft spot.*
   constants have no helper at all. A constant with no producer reads as a working feature for the
   same reason a helper with no caller does.
 - **Alerting** on any of the above. Nothing reads the audit log except the `/admin/audit` page.
+
+## Session policy from a second source — considered, not built (2026-12-25)
+
+Asked whether the idle-timeout policy should also come from Firebase (Firestore/Remote Config)
+so it survives the backend being down.
+
+**No.** The value it buys is "change the timeout during a backend outage", and during that
+window the timeout does nothing useful: the refresh token only unlocks our API, so if the API is
+gone there is nothing to reach. The compiled 30-minute fallback already covers the outage.
+
+What it would cost: two sources of truth for a security control (needing a most-restrictive-wins
+rule that nothing would test), and a new attack surface where there is none today — Firestore
+rules got wrong once makes the document writable, someone sets `idle_timeout: 99999`, and the
+control is gone with no deploy and no trace. Today the only way to change it is an env var on a
+box we control.
+
+**Revisit for a different feature:** a global kill switch — "sign everyone out right now",
+reachable when the backend is not. That is worth building the day it is needed, and it is not a
+duplicate of this number.

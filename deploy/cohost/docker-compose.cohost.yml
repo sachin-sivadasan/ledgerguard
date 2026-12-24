@@ -92,6 +92,20 @@ services:
       # Raise it the day a customer or a certification asks. It is an env var,
       # so that costs a redeploy and no code change.
       AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
+
+      # Client idle timeout, served to every client by GET /me.
+      #
+      # Here and not in the Flutter build because a compiled value needs an app
+      # release to change — and for the APK, an app-store release that cannot be
+      # hot-fixed. Change it here, restart, and clients pick it up on their next
+      # /me; no rollout.
+      #
+      # There is no "0 disables it": zero, negative and unparseable all fall back
+      # to 30 minutes, in the config loader AND in the client. AUDIT_RETENTION_DAYS
+      # above defaulted to 0 meaning "keep forever" and read as a cautious choice
+      # for months while being the absence of one.
+      IDLE_TIMEOUT_MINUTES: "${IDLE_TIMEOUT_MINUTES:-30}"
+      IDLE_WARN_BEFORE_SECONDS: "${IDLE_WARN_BEFORE_SECONDS:-60}"
       SHOPIFY_CLIENT_ID: "${SHOPIFY_CLIENT_ID}"
       SHOPIFY_CLIENT_SECRET: "${SHOPIFY_CLIENT_SECRET}"
       SHOPIFY_REDIRECT_URI: "${SHOPIFY_REDIRECT_URI:-https://api.ledgerspear.com/api/v1/integrations/shopify/callback}"

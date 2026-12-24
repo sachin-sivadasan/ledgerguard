@@ -5205,3 +5205,57 @@ The two guards' shared traversal is parameterised (`reachesAny`) rather than dup
 
 The unguarded ones are correct today. Nothing keeps them that way, which is the same sentence
 this log has written three times now.
+
+## 2026-12-25 — Idle sign-out, with the number on the server
+
+An unattended session stayed signed in indefinitely. Now: 30 minutes idle → server-side revoke →
+sign out → login screen, with a 60-second warning first.
+
+### The timeout is served, not compiled
+
+`GET /me` carries `session_policy`; `IDLE_TIMEOUT_MINUTES` sets it. Compiling it into the Flutter
+app would mean an app release and a full rollout to adjust a security control — and the APK
+cannot be hot-fixed at all, so in practice the number would never change.
+
+**No layer lets "unset" mean "no timeout".** The config loader, the handler and the client each
+fall back to 30 minutes on zero, negative or unparseable input. Three layers is deliberate: the
+failure is silent and what it removes is a control. `AUDIT_RETENTION_DAYS` defaulted to `0 = keep
+forever` and read as caution for months while being the absence of a decision.
+
+### Two things found while building it
+
+- **Nothing called `/auth/logout`.** The endpoint, its tests and the `LogLogout` audit row all
+  existed; the client ran `FirebaseAuth.signOut()` alone, which clears local credentials and
+  leaves the refresh token valid at Firebase. So sign-out never actually ended the session.
+  Fixed for both the idle path and ordinary sign-out — the fifth "built, routed, never called"
+  of this run.
+- **Nothing called `/me` either**, so the delivery channel had to be added on the client.
+
+### The rule a dead server forces
+
+**Sign out locally even when the revoke call fails.** Written as "revoke, then sign out", a dead
+backend would leave people *permanently signed in* — the outage would invert the control.
+
+### Two mechanisms, because the timer alone does not work
+
+A timer handles a session idling in front of you. The **resume check** is what catches a laptop
+closed at 18:00 and reopened at 09:00, because timers do not fire reliably in a backgrounded app
+or a throttled browser tab.
+
+### Tests, and two that did not earn their pass
+
+Nine Dart tests plus the backend's. Four mutations; two initially passed:
+
+- *"starts on the fallback before the policy arrives"* asserted `policy == fallback` **before**
+  `start()` — true from the constructor, so it stayed green when the arming was moved after the
+  await. Rewritten with a fetch that never completes, which is the case that matters: a refusal
+  returns the fallback immediately, a hang returns nothing.
+- Removing the resume check also stayed green — but that is **redundancy, not a weak test**:
+  `_arm()` fires independently when the remaining time is already negative. Confirmed by removing
+  both paths, which turns it red. Recorded in the test so nobody "simplifies" one away.
+
+### Scope
+
+Protects the unattended device. **Not** token theft — a stolen token never goes idle; that is
+covered by the one-hour token lifetime and the revoke. Firebase as a second policy source was
+considered and rejected (`future.md`).

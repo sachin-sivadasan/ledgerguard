@@ -1,4 +1,4 @@
-package service
+package currency
 
 import (
 	"context"
@@ -39,7 +39,7 @@ func TestConvertFlow_UsesTheLastTradingDayAndReportsIt(t *testing.T) {
 		Base: "USD", Quote: "INR", RateDate: friday, Rate: 83.2, Source: "frankfurter/ecb",
 	}}
 
-	got, err := NewCurrencyConverter(rates).ConvertFlow(
+	got, err := NewConverter(rates).ConvertFlow(
 		context.Background(), 10000, "USD", "INR", sunday)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
@@ -68,7 +68,7 @@ func TestConvert_RefusesWhenTheRateIsTooStale(t *testing.T) {
 		Base: "USD", Quote: "INR", RateDate: day(2026, 3, 1), Rate: 83.2, Source: "frankfurter/ecb",
 	}}
 
-	_, err := NewCurrencyConverter(rates).ConvertFlow(
+	_, err := NewConverter(rates).ConvertFlow(
 		context.Background(), 10000, "USD", "INR", day(2026, 12, 25))
 
 	if !errors.Is(err, ErrRateTooStale) {
@@ -85,7 +85,7 @@ func TestConvert_AcceptsAHolidayGap(t *testing.T) {
 		Base: "USD", Quote: "INR", RateDate: day(2026, 4, 2), Rate: 83.2, Source: "frankfurter/ecb",
 	}}
 
-	if _, err := NewCurrencyConverter(rates).ConvertFlow(
+	if _, err := NewConverter(rates).ConvertFlow(
 		context.Background(), 10000, "USD", "INR", day(2026, 4, 6)); err != nil {
 		t.Errorf("a 4-day gap (Good Friday to Easter Monday) must convert: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestConvert_AcceptsAHolidayGap(t *testing.T) {
 // here would reintroduce the sentinel defect at the last possible moment.
 func TestConvert_RefusesAnUnknownCurrency(t *testing.T) {
 	rates := &fakeRates{rate: &Rate{RateDate: day(2026, 12, 25), Rate: 1}}
-	c := NewCurrencyConverter(rates)
+	c := NewConverter(rates)
 
 	if _, err := c.ConvertFlow(context.Background(), 100, "", "INR", day(2026, 12, 25)); err == nil {
 		t.Error("an unknown SOURCE currency converted without error")
@@ -113,7 +113,7 @@ func TestConvert_RefusesAnUnknownCurrency(t *testing.T) {
 func TestConvert_SameCurrencyDoesNotTouchTheRateTable(t *testing.T) {
 	rates := &fakeRates{err: ErrRateUnavailable}
 
-	got, err := NewCurrencyConverter(rates).ConvertFlow(
+	got, err := NewConverter(rates).ConvertFlow(
 		context.Background(), 12345, "USD", "USD", day(2026, 12, 25))
 	if err != nil {
 		t.Fatalf("same-currency conversion failed: %v", err)
@@ -138,7 +138,7 @@ func TestConvertAtPeriodEnd_LooksUpThePeriodEndNotTheRowDate(t *testing.T) {
 		Base: "USD", Quote: "INR", RateDate: day(2026, 12, 31), Rate: 83.2, Source: "frankfurter/ecb",
 	}}
 
-	if _, err := NewCurrencyConverter(rates).ConvertAtPeriodEnd(
+	if _, err := NewConverter(rates).ConvertAtPeriodEnd(
 		context.Background(), 10000, "USD", "INR", periodEnd); err != nil {
 		t.Fatalf("convert: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestConvert_RoundsRatherThanTruncating(t *testing.T) {
 	rates := &fakeRates{rate: &Rate{
 		Base: "USD", Quote: "INR", RateDate: day(2026, 12, 25), Rate: 1.006, Source: "x",
 	}}
-	c := NewCurrencyConverter(rates)
+	c := NewConverter(rates)
 
 	got, _ := c.ConvertFlow(context.Background(), 100, "USD", "INR", day(2026, 12, 25))
 	if got.AmountCents != 101 { // 100 * 1.006 = 100.6 -> 101

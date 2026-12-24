@@ -1,4 +1,4 @@
-package service
+package currency
 
 import (
 	"context"
@@ -61,18 +61,18 @@ type Converted struct {
 	Source      string
 }
 
-// CurrencyConverter converts stored cent amounts for display.
+// Converter converts stored cent amounts for display.
 //
 // Display only. Converted figures are indicative: ECB publishes its reference
 // rates "for information purposes only" and discourages transactional use, and
 // a USD->INR rate here is a cross-rate derived through EUR. Nothing reconciled
 // against a bank statement may use these (ADR-067).
-type CurrencyConverter struct {
+type Converter struct {
 	rates FXRateReader
 }
 
-func NewCurrencyConverter(rates FXRateReader) *CurrencyConverter {
-	return &CurrencyConverter{rates: rates}
+func NewConverter(rates FXRateReader) *Converter {
+	return &Converter{rates: rates}
 }
 
 // ConvertFlow converts a realised amount — an earning, fee, charge or refund —
@@ -80,7 +80,7 @@ func NewCurrencyConverter(rates FXRateReader) *CurrencyConverter {
 //
 // This is the correct rule for flows: the amount was realised at a moment, and
 // the rate at that moment is what it was worth (IAS 21 / Ind AS 21 §21).
-func (c *CurrencyConverter) ConvertFlow(
+func (c *Converter) ConvertFlow(
 	ctx context.Context,
 	cents int64,
 	from, to string,
@@ -98,7 +98,7 @@ func (c *CurrencyConverter) ConvertFlow(
 // are stores, and move it when a store's billing day rolls over rather than when
 // anything happened. Closing rate at the reporting date is the standard
 // treatment for a balance (IAS 21 §23).
-func (c *CurrencyConverter) ConvertAtPeriodEnd(
+func (c *Converter) ConvertAtPeriodEnd(
 	ctx context.Context,
 	cents int64,
 	from, to string,
@@ -107,7 +107,7 @@ func (c *CurrencyConverter) ConvertAtPeriodEnd(
 	return c.convert(ctx, cents, from, to, periodEnd)
 }
 
-func (c *CurrencyConverter) convert(
+func (c *Converter) convert(
 	ctx context.Context,
 	cents int64,
 	from, to string,

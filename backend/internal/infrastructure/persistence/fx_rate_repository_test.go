@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 )
 
 // LatestOnOrBefore is the single-row finder for a pair's current display
@@ -35,12 +35,12 @@ func TestLatestOnOrBeforeReturnsErrRateUnavailableNotPgxErrNoRows(t *testing.T) 
 	src := readRepoSource(t, "fx_rate_repository.go")
 	body := funcBody(t, src, "LatestOnOrBefore")
 
-	if !strings.Contains(body, "service.ErrRateUnavailable") {
-		t.Error("LatestOnOrBefore never returns service.ErrRateUnavailable")
+	if !strings.Contains(body, "currency.ErrRateUnavailable") {
+		t.Error("LatestOnOrBefore never returns currency.ErrRateUnavailable")
 	}
 	if strings.Contains(body, "return nil, pgx.ErrNoRows") {
 		t.Error("LatestOnOrBefore leaks pgx.ErrNoRows to its caller instead of translating it " +
-			"to service.ErrRateUnavailable")
+			"to currency.ErrRateUnavailable")
 	}
 }
 
@@ -79,7 +79,7 @@ func TestUpsertBatchChunksAtFiveHundredRows(t *testing.T) {
 func TestUpsertBatchEmptySliceIsANoOp(t *testing.T) {
 	repo := NewPostgresFXRateRepository(nil)
 
-	err := repo.UpsertBatch(context.Background(), []service.Rate{})
+	err := repo.UpsertBatch(context.Background(), []currency.Rate{})
 	if err != nil {
 		t.Fatalf("UpsertBatch with empty slice returned %v, want nil", err)
 	}

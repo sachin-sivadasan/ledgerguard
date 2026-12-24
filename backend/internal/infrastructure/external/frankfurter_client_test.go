@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 )
 
 func mustParseDate(t *testing.T, s string) time.Time {
@@ -39,7 +39,7 @@ func TestFetchRange_ParsesAllRows(t *testing.T) {
 		t.Fatalf("got %d rows, want 2", len(rows))
 	}
 
-	want := []service.Rate{
+	want := []currency.Rate{
 		{Base: "USD", Quote: "INR", RateDate: mustParseDate(t, "2026-12-01"), Rate: 92.1},
 		{Base: "USD", Quote: "INR", RateDate: mustParseDate(t, "2026-12-02"), Rate: 92.3},
 	}

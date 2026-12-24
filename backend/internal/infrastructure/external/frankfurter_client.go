@@ -11,7 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 )
 
 // frankfurterSource identifies every rate this client produces, so a row can
@@ -54,7 +54,7 @@ func NewFrankfurterClient(baseURL string, httpClient *http.Client) *FrankfurterC
 // [from, to]. Weekends and holidays are absent from Frankfurter's response,
 // not carried forward, so the result may have fewer rows than days in the
 // range — that is a correct, successful result, not a partial failure.
-func (c *FrankfurterClient) FetchRange(ctx context.Context, base, quote string, from, to time.Time) ([]service.Rate, error) {
+func (c *FrankfurterClient) FetchRange(ctx context.Context, base, quote string, from, to time.Time) ([]currency.Rate, error) {
 	url := fmt.Sprintf("%s/v1/%s..%s?base=%s&symbols=%s",
 		c.baseURL,
 		from.Format(frankfurterDateLayout),
@@ -92,7 +92,7 @@ func (c *FrankfurterClient) FetchRange(ctx context.Context, base, quote string, 
 		return nil, fmt.Errorf("decoding frankfurter response: %w", err)
 	}
 
-	rows := make([]service.Rate, 0, len(parsed.Rates))
+	rows := make([]currency.Rate, 0, len(parsed.Rates))
 	observedAt := time.Now().UTC()
 
 	for dateStr, rateByQuote := range parsed.Rates {
@@ -123,7 +123,7 @@ func (c *FrankfurterClient) FetchRange(ctx context.Context, base, quote string, 
 			continue
 		}
 
-		rows = append(rows, service.Rate{
+		rows = append(rows, currency.Rate{
 			Base:       base,
 			Quote:      quote,
 			RateDate:   rateDate,

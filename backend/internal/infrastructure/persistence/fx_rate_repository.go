@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 )
 
 // fxRateUpsertBatchSize bounds a single INSERT to a safe number of value rows.
@@ -28,7 +28,7 @@ func NewPostgresFXRateRepository(pool *pgxpool.Pool) *PostgresFXRateRepository {
 	return &PostgresFXRateRepository{pool: pool}
 }
 
-// LatestOnOrBefore satisfies service.FXRateReader: the newest-observed rate
+// LatestOnOrBefore satisfies currency.FXRateReader: the newest-observed rate
 // whose rate_date is on or before date.
 //
 // ORDER BY rate_date DESC, observed_at DESC - both keys, not rate_date alone.
@@ -38,7 +38,7 @@ func NewPostgresFXRateRepository(pool *pgxpool.Pool) *PostgresFXRateRepository {
 // This repo has already shipped three bugs of exactly that shape (F73, F83,
 // the subscription-status finder), so an unordered or half-ordered single-row
 // finder is treated as a defect here.
-func (r *PostgresFXRateRepository) LatestOnOrBefore(ctx context.Context, base, quote string, date time.Time) (*service.Rate, error) {
+func (r *PostgresFXRateRepository) LatestOnOrBefore(ctx context.Context, base, quote string, date time.Time) (*currency.Rate, error) {
 	const query = `
 		SELECT base, quote, rate_date, rate, source, observed_at
 		FROM fx_rates
@@ -47,7 +47,7 @@ func (r *PostgresFXRateRepository) LatestOnOrBefore(ctx context.Context, base, q
 		LIMIT 1
 	`
 
-	var rate service.Rate
+	var rate currency.Rate
 	err := r.pool.QueryRow(ctx, query, base, quote, date.UTC()).Scan(
 		&rate.Base,
 		&rate.Quote,
@@ -65,7 +65,7 @@ func (r *PostgresFXRateRepository) LatestOnOrBefore(ctx context.Context, base, q
 			// A valid Rate is never a stand-in for "none found" - that is
 			// exactly the sentinel-value defect this codebase has already
 			// paid for elsewhere. ErrRateUnavailable is the explicit marker.
-			return nil, service.ErrRateUnavailable
+			return nil, currency.ErrRateUnavailable
 		}
 		return nil, fmt.Errorf("latest fx rate for %s/%s on or before %s: %w", base, quote, date.Format("2006-01-02"), err)
 	}
@@ -101,7 +101,7 @@ func (r *PostgresFXRateRepository) LatestRateDate(ctx context.Context, base, quo
 // already hold must be a silent no-op, never a rewrite and never an error:
 // a correction is recorded by inserting a NEW row with a later observed_at,
 // not by touching an existing one.
-func (r *PostgresFXRateRepository) UpsertBatch(ctx context.Context, rates []service.Rate) error {
+func (r *PostgresFXRateRepository) UpsertBatch(ctx context.Context, rates []currency.Rate) error {
 	if len(rates) == 0 {
 		return nil
 	}
@@ -118,7 +118,7 @@ func (r *PostgresFXRateRepository) UpsertBatch(ctx context.Context, rates []serv
 	return nil
 }
 
-func (r *PostgresFXRateRepository) upsertChunk(ctx context.Context, rates []service.Rate) error {
+func (r *PostgresFXRateRepository) upsertChunk(ctx context.Context, rates []currency.Rate) error {
 	var sql strings.Builder
 	sql.WriteString(`INSERT INTO fx_rates (base, quote, rate_date, rate, source, observed_at) VALUES `)
 

@@ -1,9 +1,11 @@
 package service
 
 import (
-	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,87 +26,93 @@ import (
 // "same transactions, different snapshot row" — and the re-derivability test stays
 // green the whole time, because it never varies fx_rates between its two runs.
 //
-// That makes output comparison useless for this hazard. What IS observable is the
-// dependency edge: whether the replay code can reach a converter or a rate reader at
-// all. If it cannot reference any of these identifiers, it cannot become a function
-// of (transactions, fx_rates-as-of-now) no matter what fx_rates contains.
+// That makes output comparison useless for this hazard, and it is why this guard
+// exists at all. Two earlier versions of it were defeated live, in order:
 //
-// It parses the AST rather than matching text: a commented-out reference to
-// CurrencyConverter is the shape that looks exactly like the bug, and both guarded
-// files are in the same package as the converter (currency_converter.go), so a real
-// reference needs no import to check — the import block alone would miss it.
+//  1. It checked this file's own AST for conversion-shaped identifiers
+//     (CurrencyConverter, ConvertFlow, FXRateReader, ...). Beaten by a same-package
+//     helper with an innocuous name (rateHelper) returning the converter type: the
+//     guarded file never had to spell a forbidden identifier to reach and call the
+//     real conversion arithmetic through it. A per-file AST walk has no cross-file
+//     type resolution, so no name list could close that.
+//  2. CurrencyConverter moved to its own package, internal/domain/currency (see
+//     converter.go there), and the guard became an import check — but one that only
+//     read ledger_service.go and metrics_engine.go by name. Beaten again, by the
+//     SAME helper trick one level up: a third file in this package
+//     (zzz_rate_helper.go) imported currency and returned *currency.Converter;
+//     metrics_engine.go called it via `h := rateHelper()` and needed no import of
+//     its own — Go's `:=` type inference and method-selector resolution don't
+//     require the calling file to import the package that defines the receiver's
+//     type, only the file that NAMES the type explicitly does. The helper itself
+//     DOES import currency — it has to, to name *currency.Converter as a return
+//     type — so the fix was never about the mechanism (an import check is right);
+//     it was about scope. Reading two named files can never see a helper that
+//     doesn't exist yet when those two names are chosen.
 //
-// The forbidden set deliberately includes NewCurrencyConverter and Converted, not
-// just the two exported conversion methods: the only way to get hold of a
-// *CurrencyConverter in this package is NewCurrencyConverter(...) or a
-// CurrencyConverter{} composite literal (both already caught by the type name), so
-// catching the constructor closes the path a refactor would actually take — calling
-// the unexported convert() through a constructed instance — without the guard having
-// to know every method name. It does NOT list the bare words "convert" or "Rate":
-// both are common enough in this package's own vocabulary (field names, local
-// variables) that forbidding them would fire on unrelated code and make this the
-// kind of guard that gets deleted. If a future evasion needs catching that this list
-// can't name without collateral damage, prefer asserting on the selector's receiver
-// type (any selector on a *CurrencyConverter value) over widening this list further.
-func TestLedgerReplayNeverReferencesCurrencyConversion(t *testing.T) {
-	forbidden := map[string]bool{
-		"CurrencyConverter":    true,
-		"NewCurrencyConverter": true,
-		"ConvertFlow":          true,
-		"ConvertAtPeriodEnd":   true,
-		"Converted":            true,
-		"FXRateReader":         true,
-		"LatestOnOrBefore":     true,
-	}
-	containsFX := func(name string) bool {
-		return strings.Contains(name, "fxRate") || strings.Contains(name, "FXRate")
+// So this version scans every non-test file THIS PACKAGE CONTAINS, discovered by
+// reading the directory rather than listing filenames, so tomorrow's helper is
+// caught the same way today's would be. A conversion path routed through a file in
+// this package cannot exist without that file importing currency somewhere, however
+// many functions it takes to get from here to there, as long as the indirection
+// stays inside this package.
+//
+// Known residual, accepted deliberately rather than closed: a TWO-package hop —
+// some other package X imports currency, and X is what this package's files import
+// instead — still evades a per-file import scan of THIS directory, because no file
+// here would ever import currency directly. That is laundering a dependency through
+// a third package rather than the natural shape of a same-package refactor, and
+// closing it needs a transitive dependency check (e.g. `go list -deps` on this
+// package, asking whether internal/domain/currency appears anywhere in the closure)
+// rather than parsing files in this directory. Not attempted here.
+func TestLedgerReplayNeverImportsCurrencyPackage(t *testing.T) {
+	const forbiddenImport = "github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
+
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read internal/domain/service: %v", err)
 	}
 
-	guardedFiles := []string{"ledger_service.go", "metrics_engine.go"}
+	var scanned int
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		scanned++
 
-	for _, name := range guardedFiles {
 		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, name, nil, 0)
+		file, err := parser.ParseFile(fset, name, nil, parser.ImportsOnly)
 		if err != nil {
-			t.Fatalf("parse %s: %v (if this file moved or was renamed, update the "+
-				"guard before trusting it again)", name, err)
+			t.Fatalf("parse %s: %v", name, err)
 		}
 
-		// Vacuity check: a moved/emptied file must not make this guard pass silently.
-		if len(file.Decls) == 0 {
-			t.Fatalf("%s parses to zero declarations; this guard would pass "+
-				"vacuously instead of actually checking the replay path", name)
-		}
-
-		var offenders []string
-		ast.Inspect(file, func(n ast.Node) bool {
-			var name2 string
-			switch v := n.(type) {
-			case *ast.Ident:
-				name2 = v.Name
-			case *ast.SelectorExpr:
-				name2 = v.Sel.Name
-			default:
-				return true
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
 			}
-			if forbidden[name2] || containsFX(name2) {
-				pos := fset.Position(n.Pos())
-				offenders = append(offenders, name2+" at "+pos.String())
+			if path == forbiddenImport {
+				pos := fset.Position(imp.Pos())
+				t.Errorf("%s imports %q at %s.\n"+
+					"Conversion must happen only at the HTTP handler boundary. If it runs "+
+					"inside the ledger rebuild or snapshot replay, a snapshot becomes a "+
+					"function of (transactions, fx_rates-as-of-now) instead of transactions "+
+					"alone: a day whose rate was missing converts at a carried-forward rate, "+
+					"and once the gap is filled the next replay converts the SAME historical "+
+					"day differently. TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays "+
+					"cannot catch this — both of its replays read the same fx_rates table "+
+					"milliseconds apart and so agree with each other while both being wrong.",
+					filepath.Base(name), forbiddenImport, pos.String())
 			}
-			return true
-		})
-
-		if len(offenders) > 0 {
-			t.Errorf("%s references currency conversion (%s).\n"+
-				"Conversion must happen only at the HTTP handler boundary. If it runs "+
-				"inside the ledger rebuild or snapshot replay, a snapshot becomes a "+
-				"function of (transactions, fx_rates-as-of-now) instead of transactions "+
-				"alone: a day whose rate was missing converts at a carried-forward rate, "+
-				"and once the gap is filled the next replay converts the SAME historical "+
-				"day differently. TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays "+
-				"cannot catch this — both of its replays read fx_rates milliseconds apart "+
-				"and so agree with each other while both being wrong.",
-				name, strings.Join(offenders, ", "))
 		}
+	}
+
+	// Vacuity check: fewer files than this package is known to hold means the scan
+	// found the wrong directory, or the package was gutted/moved, and this guard
+	// would otherwise pass by having nothing left to check.
+	if scanned < 5 {
+		t.Fatalf("only scanned %d non-test files in internal/domain/service; this "+
+			"package normally holds more, so the guard would pass vacuously instead "+
+			"of actually checking the replay path", scanned)
 	}
 }

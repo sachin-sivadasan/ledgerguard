@@ -31,15 +31,17 @@ Legend: ✅ done · ⚠️ partial · ❌ not done · ➖ not meaningful yet
 | ⚠️ | **Permissions checked server-side for every action** | Mostly — **and this is the category that keeps failing.** F6, F7, F8, F72, F83 were all the same bug, and all were found by reading code, not by a test. |
 | ❌ | **Exports and bulk deletes restricted separately** | `ResetAppData` is admin-gated but sits in the same group as the read endpoints. No separate gate for destructive or bulk-export actions. |
 | ❌ | **Admin behind VPN, SSO or IP allowlist** | Public, protected by auth alone |
+| ❌ | **Least privilege for the application database role** | **Found 2026-12-24.** The app connects as the Postgres **cluster superuser** — `POSTGRES_USER` in the official image is the superuser (`docker-compose.cohost.yml:15`) and the code default is literally `postgres` (`config.go:134`). It can disable any trigger, drop any table, read anything. This is a bigger gap than most rows above it and the checklist did not have it. |
 | ➖ | **Roles reviewed quarterly** | One person |
 
 ## Logging
 
 | | Item | Evidence |
 |---|---|---|
-| ⚠️ | **Who, what, when, from where, old and new values** | Three tables carry actor, action, resource, IP and user-agent (`migrations/000024`, `000036:58`, `000015`). **No old/new values** — only a free-form `details`/`metadata` JSONB. *Planned: Task 4 of the append-only plan.* |
+| ❌ | **Who, what, when, from where, old and new values** | Was ⚠️; **downgraded 2026-12-24 on review**, for two reasons the ⚠️ hid. **(a) The most destructive action in the product writes no audit row at all** — `AdminHandler.ResetAppData` (`admin.go:112`) deletes every subscription, transaction, snapshot and event for any app, cross-tenant, and its entire trail is two `zap.Warn` lines; the comment at `admin.go:120` even says *"This is the only audit trail for the deletion"*. **(b) Audit rows are cascade-deleted with their subject** — `org_audit_log.org_id … ON DELETE CASCADE` (`000036:59`), so deleting an org erases its own history including the `org.deleted` row written a statement earlier. Also no old/new values. |
+| ❌ | **Audit writes are guaranteed** | Every call site is `_ = s.auditService.LogAction(...)` (14 in `org_service.go`); `AuditService.Log` writes in a detached goroutine on `context.Background()`, lost on shutdown; the API-key logger drops rows when its channel fills. A row that may never have been written, with nobody told, is the weak end. |
 | ⚠️ | **Failed logins, permission changes and exports logged** | Partial, no systematic coverage |
-| ✅ | **Never log passwords, tokens or card numbers** | Tightened 2026-12-24 — the webhook URL token is redacted from request paths, guarded by `TestWebhookTokenIsNotLogged`, which checks the whole log record rather than the path field |
+| ⚠️ | **Never log passwords, tokens or card numbers** | Was ✅; **downgraded 2026-12-24 on review.** One path is guarded (the webhook URL token, by `TestWebhookTokenIsNotLogged`). But `LogSyncFailed` writes a **raw error string** into `audit_log.details` (`audit_service.go:137`), and Partner API errors carry request URLs — the standard way a token reaches a log. Nothing checks it. One tested path is not the claim. |
 | ❌ | **Admins can't edit or delete the logs** | Nothing prevents it. The app owns the tables, and a Postgres owner cannot be `REVOKE`d from their own. *Planned: Tasks 1-3 of the append-only plan — a trigger, then taking ownership away from the app.* |
 | ❌ | **Alerts on unusual activity** | None |
 
@@ -54,8 +56,17 @@ Three rows are planned and not built:
 `docs/superpowers/plans/2026-12-24-append-only-audit-logs.md` covers *old/new values* and
 *admins can't edit the logs*.
 
-**The highest-value open item is admin MFA**, and it is blocked on a Firebase console upgrade
-rather than on engineering.
+**The highest-value *blocked* item is admin MFA** — a Firebase console upgrade, not engineering.
+
+**The highest-value *actionable* item is audit completeness for admin actions**, and it is not
+what the append-only plan was written to do. A security review of that plan on 2026-12-24
+found the priority inverted: nothing in this codebase has ever issued an `UPDATE` or an
+unguarded `DELETE` against an audit table, so the plan hardened a bug that does not exist —
+while the most destructive action in the product writes no audit row at all, audit writes are
+fire-and-forget, and the rows that do exist are cascade-deleted with their subject.
+
+Distinguishing blocked from actionable matters: otherwise the blocked item becomes the reason
+nothing moves.
 
 ## Framework mapping
 

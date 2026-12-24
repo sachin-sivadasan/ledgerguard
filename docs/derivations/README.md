@@ -30,6 +30,7 @@ from the code, never from memory, and reviewed before publishing.
 | [durability-and-recovery.md](durability-and-recovery.md) | Which data is re-derivable from Shopify and which is not, what preserves the rest, and how anyone would find out it had stopped — including why "not re-derivable" was the wrong verdict on the one table the runbook wrote off (settled by ADR-062) | `055892d`, 2026-12-20 |
 | [sync-truthfulness.md](sync-truthfulness.md) | What "completed" means, what a partial failure looks like from outside, and who finds out — the ways a sync ends, the causes of a row stuck in `processing`, and the one the recovery sweeps cannot reach | `54b5c85`, 2026-12-21 · **re-verified `de15eef`, 12-24** |
 | [free-to-paid.md](free-to-paid.md) | What a plan tier is, what it gates, and what happens when payment stops — paying moves exactly one gate, and that one answers 501 | `1a50d01`, 2026-12-21 · **re-verified `de15eef`, 12-24** |
+| [shopify-webhook-ingress.md](shopify-webhook-ingress.md) | What a Shopify webhook is allowed to change, given that it names the *shop* and never the *app* — five unauthenticated endpoints of which two mutate state, two are inert by construction, and nothing in the repo ever asked Shopify to deliver to any of them | `5a066fb`, 2026-12-24 |
 
 > **The anchor column was wrong for four consecutive rows until 2026-12-24.** Each carried the
 > *next* file's commit — `identity-and-keys` showed `durability`'s, and so on down to

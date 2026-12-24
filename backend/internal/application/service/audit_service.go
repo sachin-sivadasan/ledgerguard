@@ -129,10 +129,15 @@ func (s *AuditService) LogSyncComplete(ctx context.Context, userID *uuid.UUID, a
 	s.Log(ctx, userID, entity.AuditActionSyncComplete, entity.AuditResourceApp, &appID, details, ipAddress, userAgent)
 }
 
-// LogSyncFailed logs a failed sync operation
+// LogSyncFailed logs a failed sync operation.
+//
+// The message is redacted before it is stored. It used to be written raw, and
+// Shopify Partner API errors carry the request URL - which carries an access
+// token. A key denylist cannot catch that: the secret is in the VALUE, under
+// the key "error".
 func (s *AuditService) LogSyncFailed(ctx context.Context, userID *uuid.UUID, appID uuid.UUID, errorMsg string, ipAddress, userAgent string) {
 	details := map[string]any{
-		"error": errorMsg,
+		"error": RedactErrorForAudit(errorMsg),
 	}
 	s.Log(ctx, userID, entity.AuditActionSyncFailed, entity.AuditResourceApp, &appID, details, ipAddress, userAgent)
 }

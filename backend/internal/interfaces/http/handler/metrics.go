@@ -43,6 +43,11 @@ type MetricsHandler struct {
 	// currency (Task 3 of the currency plan), the subscriptions are where it
 	// can be read.
 	subRepo repository.SubscriptionRepository
+
+	// converter is optional, like subRepo: nil when the database is absent.
+	// With no converter, a ?display_currency= request answers 503, never
+	// native figures mislabelled with the requested currency (Task 4e brief).
+	converter CurrencyConverter
 }
 
 // SetSubscriptionRepo supplies the repository used to resolve the display
@@ -50,6 +55,12 @@ type MetricsHandler struct {
 // client renders an amount with no symbol rather than a wrong one.
 func (h *MetricsHandler) SetSubscriptionRepo(r repository.SubscriptionRepository) {
 	h.subRepo = r
+}
+
+// SetCurrencyConverter supplies the converter used to honour
+// ?display_currency= on GetLatestMetrics.
+func (h *MetricsHandler) SetCurrencyConverter(c CurrencyConverter) {
+	h.converter = c
 }
 
 // SetTracker sets the event tracker for dashboard view events.
@@ -133,8 +144,35 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	// ?display_currency= converts the four point-in-time balances below at
+	// ONE rate for the whole response (ConvertAtPeriodEnd, never
+	// ConvertFlow — these are balances, not realised flows). "" (absent or
+	// empty) means no conversion: the default that keeps every existing
+	// client working unchanged (Task 4e brief).
+	displayCurrency := requestedDisplayCurrency(r)
+	var rateDate, source string
+	if displayCurrency != "" {
+		if h.converter == nil {
+			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
+			return
+		}
+		if currency == "" {
+			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		converted, basis, convErr := convertMetricsSummaryAtPeriodEnd(
+			r.Context(), h.converter, current, currency, displayCurrency, dateRange.End)
+		if convErr != nil {
+			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+			return
+		}
+		current = converted
+		currency = displayCurrency
+		rateDate = basis.rateDate
+		source = basis.source
+	}
+
+	resp := map[string]interface{}{
 		"app_id":                  app.ID.String(),
 		"currency":                currency,
 		"active_mrr_cents":        current.ActiveMRRCents,
@@ -146,7 +184,77 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		"one_cycle_missed_count":  current.OneCycleMissedCount,
 		"two_cycles_missed_count": current.TwoCyclesMissedCount,
 		"churned_count":           current.ChurnedCount,
-	})
+	}
+	// Only present when a conversion actually happened -- the native response
+	// must stay byte-identical to today's, with no new keys (Task 4e brief).
+	if displayCurrency != "" {
+		resp["rate_date"] = rateDate
+		resp["source"] = source
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
+// metricsConversionBasis is the rate_date/source pair a converted response
+// carries, once per response. Unexported to this file: metrics.go reports it
+// through plain map keys rather than a shared JSON-tagged struct, since
+// GetLatestMetrics builds its response as a map, not a struct.
+type metricsConversionBasis struct {
+	rateDate string
+	source   string
+}
+
+// convertMetricsSummaryAtPeriodEnd converts the four money fields on a
+// MetricsSummary at ONE rate — the snapshot's own period end — never per
+// field and never per sub-period. These are point-in-time balances (MRR,
+// revenue-at-risk, usage, total revenue), so ConvertAtPeriodEnd is the only
+// correct policy (Task 4e brief, ADR-067).
+func convertMetricsSummaryAtPeriodEnd(
+	ctx context.Context,
+	conv CurrencyConverter,
+	s entity.MetricsSummary,
+	from, to string,
+	periodEnd time.Time,
+) (entity.MetricsSummary, *metricsConversionBasis, error) {
+	var basis *metricsConversionBasis
+	convertCents := func(cents int64) (int64, error) {
+		converted, err := conv.ConvertAtPeriodEnd(ctx, cents, from, to, periodEnd)
+		if err != nil {
+			return 0, err
+		}
+		if basis == nil {
+			basis = &metricsConversionBasis{
+				rateDate: converted.RateDate.Format(dateLayout),
+				source:   converted.Source,
+			}
+		}
+		return converted.AmountCents, nil
+	}
+
+	mrr, err := convertCents(s.ActiveMRRCents)
+	if err != nil {
+		return entity.MetricsSummary{}, nil, err
+	}
+	risk, err := convertCents(s.RevenueAtRiskCents)
+	if err != nil {
+		return entity.MetricsSummary{}, nil, err
+	}
+	usage, err := convertCents(s.UsageRevenueCents)
+	if err != nil {
+		return entity.MetricsSummary{}, nil, err
+	}
+	total, err := convertCents(s.TotalRevenueCents)
+	if err != nil {
+		return entity.MetricsSummary{}, nil, err
+	}
+
+	out := s
+	out.ActiveMRRCents = mrr
+	out.RevenueAtRiskCents = risk
+	out.UsageRevenueCents = usage
+	out.TotalRevenueCents = total
+	return out, basis, nil
 }
 
 // trendSnapshotResponse represents a single snapshot in the trend response

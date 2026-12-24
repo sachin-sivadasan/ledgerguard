@@ -22,6 +22,7 @@ import (
 	chatrisk "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/risk"
 	chatstorehealth "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/store_health"
 	chatsubs "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/subscriptions"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
@@ -991,6 +992,23 @@ func run() error {
 		fxRateScheduler = scheduler.NewFXRateScheduler(frankfurterClient, fxRateRepo)
 		fxRateScheduler.Start(ctx)
 		zap.L().Info("fx rate scheduler started")
+
+		// Task 4e: wire the converter into the three response-assembly points
+		// that can answer ?display_currency= (ADR-067) -- the dashboard
+		// metrics endpoint, the earnings report and the MRR report. Optional
+		// like every other dependency here: nil when the database is absent,
+		// in which case each handler answers 503 rather than native figures
+		// mislabelled with the requested currency.
+		currencyConverter := currency.NewConverter(fxRateRepo)
+		if metricsHandler != nil {
+			metricsHandler.SetCurrencyConverter(currencyConverter)
+		}
+		if mrrReportHandler != nil {
+			mrrReportHandler.SetCurrencyConverter(currencyConverter)
+		}
+		if earningsReportHandler != nil {
+			earningsReportHandler.SetCurrencyConverter(currencyConverter)
+		}
 	}
 
 	// Wire daily catchup scheduler into admin handler (after queue init)

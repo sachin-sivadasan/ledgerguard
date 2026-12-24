@@ -26,6 +26,11 @@ type MRRReportHandler struct {
 	snapshotRepo repository.DailyMetricsSnapshotRepository
 	appRepo      repository.AppRepository
 	partnerRepo  repository.PartnerAccountRepository
+
+	// converter is optional: nil when the database is absent. With no
+	// converter, a ?display_currency= request answers 503, never native
+	// figures mislabelled with the requested currency (Task 4e brief).
+	converter CurrencyConverter
 }
 
 // NewMRRReportHandler constructs an MRRReportHandler.
@@ -41,6 +46,12 @@ func NewMRRReportHandler(
 		appRepo:      appRepo,
 		partnerRepo:  partnerRepo,
 	}
+}
+
+// SetCurrencyConverter supplies the converter used to honour
+// ?display_currency= on GetMRRReport.
+func (h *MRRReportHandler) SetCurrencyConverter(c CurrencyConverter) {
+	h.converter = c
 }
 
 // mrrPlan is a single per-plan MRR row in the report.
@@ -68,6 +79,11 @@ type mrrReport struct {
 	// Interval is the trend granularity: day / week / month.
 	Interval string    `json:"interval"`
 	Plans    []mrrPlan `json:"plans"`
+	// RateDate and Source are the basis of a ?display_currency= conversion,
+	// present only when one happened. One rate for the whole response (Task
+	// 4e brief) -- every money field above was converted with it.
+	RateDate string `json:"rate_date,omitempty"`
+	Source   string `json:"source,omitempty"`
 }
 
 // GetMRRReport returns the MRR report for an app.
@@ -106,8 +122,31 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 	report.Interval = string(interval)
 	report.Trend = buildMRRTrend(downsampleSnapshots(snapshots, interval))
 
+	// ?display_currency= converts every MRR figure above (headline, new,
+	// churned, trend, per-plan) at ONE rate for the whole response —
+	// ConvertAtPeriodEnd, never ConvertFlow. MRR is each store's LAST
+	// recurring charge; per-row dates would price one figure in as many
+	// historical rates as there are stores (Task 4e brief, ADR-067).
+	displayCurrency := requestedDisplayCurrency(r)
+	if displayCurrency != "" {
+		if h.converter == nil {
+			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
+			return
+		}
+		if report.Currency == "" {
+			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		converted, convErr := convertMRRReportAtPeriodEnd(r.Context(), h.converter, report, report.Currency, displayCurrency, to)
+		if convErr != nil {
+			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+			return
+		}
+		report = converted
+	}
+
 	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
-		writeMRRPlansCSV(r.Context(), w, plans)
+		writeMRRPlansCSV(r.Context(), w, report.Plans)
 		return
 	}
 
@@ -115,6 +154,75 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 	if err := json.NewEncoder(w).Encode(report); err != nil {
 		logging.FromContext(r.Context()).Error("encode report failed", zap.Error(err))
 	}
+}
+
+// convertMRRReportAtPeriodEnd converts every money field on an mrrReport —
+// headline, new/churned movement, trend and per-plan MRR — using the SAME
+// rate: periodEnd, looked up once per call but deterministically the same
+// rate each time (same pair, same date). Deliberately ConvertAtPeriodEnd and
+// never ConvertFlow: these are point-in-time run-rate figures, not realised
+// flows (Task 4e brief).
+func convertMRRReportAtPeriodEnd(
+	ctx context.Context,
+	conv CurrencyConverter,
+	report mrrReport,
+	from, to string,
+	periodEnd time.Time,
+) (mrrReport, error) {
+	var rateDate, source string
+	convertCents := func(cents int64) (int64, error) {
+		converted, err := conv.ConvertAtPeriodEnd(ctx, cents, from, to, periodEnd)
+		if err != nil {
+			return 0, err
+		}
+		if source == "" {
+			rateDate = converted.RateDate.Format(dateLayout)
+			source = converted.Source
+		}
+		return converted.AmountCents, nil
+	}
+
+	mrrCents, err := convertCents(report.MrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+	newMrrCents, err := convertCents(report.NewMrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+	churnedMrrCents, err := convertCents(report.ChurnedMrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+
+	trend := make([]mrrTrendPoint, len(report.Trend))
+	for i, pt := range report.Trend {
+		cents, err := convertCents(pt.MrrCents)
+		if err != nil {
+			return mrrReport{}, err
+		}
+		trend[i] = mrrTrendPoint{Date: pt.Date, MrrCents: cents}
+	}
+
+	plans := make([]mrrPlan, len(report.Plans))
+	for i, p := range report.Plans {
+		cents, err := convertCents(p.MrrCents)
+		if err != nil {
+			return mrrReport{}, err
+		}
+		plans[i] = mrrPlan{PlanName: p.PlanName, ActiveSubs: p.ActiveSubs, MrrCents: cents, PctOfTotal: p.PctOfTotal}
+	}
+
+	out := report
+	out.Currency = to
+	out.MrrCents = mrrCents
+	out.NewMrrCents = newMrrCents
+	out.ChurnedMrrCents = churnedMrrCents
+	out.Trend = trend
+	out.Plans = plans
+	out.RateDate = rateDate
+	out.Source = source
+	return out, nil
 }
 
 // writeMRRRepoError logs a repository failure and responds 503. These repos have

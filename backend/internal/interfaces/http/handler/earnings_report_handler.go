@@ -27,6 +27,11 @@ type EarningsReportHandler struct {
 	txRepo      repository.TransactionRepository
 	appRepo     repository.AppRepository
 	partnerRepo repository.PartnerAccountRepository
+
+	// converter is optional: nil when the database is absent. With no
+	// converter, a ?display_currency= request answers 503, never native
+	// figures mislabelled with the requested currency (Task 4e brief).
+	converter CurrencyConverter
 }
 
 // NewEarningsReportHandler constructs an EarningsReportHandler.
@@ -40,6 +45,12 @@ func NewEarningsReportHandler(
 		appRepo:     appRepo,
 		partnerRepo: partnerRepo,
 	}
+}
+
+// SetCurrencyConverter supplies the converter used to honour
+// ?display_currency= on GetEarningsReport.
+func (h *EarningsReportHandler) SetCurrencyConverter(c CurrencyConverter) {
+	h.converter = c
 }
 
 // earningsCharge is a single per-transaction row in the earnings report.
@@ -64,6 +75,15 @@ type earningsReport struct {
 	// ChargesTotal is the full row count before ?limit/?offset paging, so the
 	// report preview and the dedicated charges page can show "N of M" / page.
 	ChargesTotal int64 `json:"chargesTotal"`
+	// RateDate and Source are the basis of a ?display_currency= conversion,
+	// present only when one happened. Every charge was converted at ITS OWN
+	// transaction date (ConvertFlow), so rows can carry different rates;
+	// RateDate/Source here report the FIRST row's rate as a representative
+	// basis, not a single rate for the whole report (Task 4e brief --
+	// earnings are realised flows, unlike the MRR report's single
+	// period-end rate).
+	RateDate string `json:"rate_date,omitempty"`
+	Source   string `json:"source,omitempty"`
 }
 
 // GetEarningsReport returns the Earnings report for an app.
@@ -99,18 +119,52 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 		logging.FromContext(r.Context()).Warn("excluded transactions with unrecognized EarningsStatus (would not reconcile with KPIs)", zap.Int("count", skipped))
 	}
 
+	reportCurrencyValue := earningsCurrency(txs)
+
+	// ?display_currency= converts every charge's gross/net cents at ITS OWN
+	// transaction date (ConvertFlow, never ConvertAtPeriodEnd) -- these are
+	// realised earnings, not a point-in-time balance. The summary totals are
+	// then re-derived from the converted charges, so NetEarningsCents and the
+	// per-status buckets reconcile with the (converted) table exactly as they
+	// do natively (Task 4e brief).
+	displayCurrency := requestedDisplayCurrency(r)
+	var rateDate, source string
+	if displayCurrency != "" {
+		if h.converter == nil {
+			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
+			return
+		}
+		if reportCurrencyValue == "" {
+			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		converted, basis, convErr := convertTransactionsFlow(r.Context(), h.converter, txs, reportCurrencyValue, displayCurrency)
+		if convErr != nil {
+			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+			return
+		}
+		txs = converted
+		reportCurrencyValue = displayCurrency
+		if basis != nil {
+			rateDate = basis.rateDate
+			source = basis.source
+		}
+	}
+
 	calc := service.NewEarningsCalculator()
 	summary := calc.SummarizeEarnings(txs)
 
 	allCharges := buildEarningsCharges(txs)
 	report := earningsReport{
-		Currency:         earningsCurrency(txs),
+		Currency:         reportCurrencyValue,
 		NetEarningsCents: summary.TotalCents(),
 		PendingCents:     summary.PendingCents,
 		AvailableCents:   summary.AvailableCents,
 		PaidOutCents:     summary.PaidOutCents,
 		Charges:          allCharges,
 		ChargesTotal:     int64(len(allCharges)),
+		RateDate:         rateDate,
+		Source:           source,
 	}
 
 	// CSV exports the full table (all rows), regardless of paging.
@@ -142,6 +196,60 @@ func earningsCurrency(txs []*entity.Transaction) string {
 	// Delegates: this was one of three near-identical copies, each ending
 	// `return "USD"` — a fallback indistinguishable from real dollars.
 	return reportCurrency(txs)
+}
+
+// earningsConversionBasis is the rate_date/source pair reported for a
+// ?display_currency= conversion -- the first charge's rate, used as a
+// representative basis since ConvertFlow prices each row at its OWN
+// transaction date and rows can genuinely differ.
+type earningsConversionBasis struct {
+	rateDate string
+	source   string
+}
+
+// convertTransactionsFlow converts GrossAmountCents and NetAmountCents on
+// every transaction via ConvertFlow, each at ITS OWN CreatedAt (the realised
+// transaction date) -- never a single period-end rate. Returns NEW
+// transaction copies; it never mutates the caller's slice, since the
+// un-converted transactions may still be needed (e.g. a future caller) and a
+// shared backing array would make that unsafe.
+//
+// Stops and returns the first error: a conversion failure must 503 the whole
+// report, not silently skip one row while converting the rest (brief req. 3).
+func convertTransactionsFlow(
+	ctx context.Context,
+	conv CurrencyConverter,
+	txs []*entity.Transaction,
+	from, to string,
+) ([]*entity.Transaction, *earningsConversionBasis, error) {
+	out := make([]*entity.Transaction, len(txs))
+	var basis *earningsConversionBasis
+
+	for i, tx := range txs {
+		grossConverted, err := conv.ConvertFlow(ctx, tx.GrossAmountCents, from, to, tx.CreatedAt)
+		if err != nil {
+			return nil, nil, err
+		}
+		netConverted, err := conv.ConvertFlow(ctx, tx.NetAmountCents, from, to, tx.CreatedAt)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		converted := *tx
+		converted.GrossAmountCents = grossConverted.AmountCents
+		converted.NetAmountCents = netConverted.AmountCents
+		converted.Currency = to
+		out[i] = &converted
+
+		if basis == nil {
+			basis = &earningsConversionBasis{
+				rateDate: netConverted.RateDate.Format(dateLayout),
+				source:   netConverted.Source,
+			}
+		}
+	}
+
+	return out, basis, nil
 }
 
 // isKnownEarningsStatus reports whether a status is one of the three recognized

@@ -7,8 +7,23 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
+
+// observedContext returns a context carrying a logger whose output is
+// captured, so a test can assert on what was actually logged rather than on
+// an incidental side effect of a fake. Needed for the "not reported as
+// success" claim: the only place that claim is actually decided is the log
+// line chosen in syncPair, which a fake cannot observe on its own.
+func observedContext() (context.Context, *observer.ObservedLogs) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	return logging.ContextWithLogger(context.Background(), zap.New(core)), logs
+}
 
 // fetchCall records exactly what one FetchRange invocation was asked for, so a
 // test can assert on base/quote ORDER and not just on the values present — the
@@ -51,14 +66,32 @@ type fakeFXRepo struct {
 	// watermarks keys "base/quote" -> (date, ok). An absent key means ok=false,
 	// i.e. "never synced".
 	watermarks map[string]time.Time
-	upserted   map[string][]currency.Rate
-	upsertErr  error
+	// watermarkErrFor scripts a LatestRateDate failure for one pair, keyed
+	// "base/quote", so a test can prove that pair is skipped while the rest
+	// of the run still proceeds.
+	watermarkErrFor map[string]error
+	upserted        map[string][]currency.Rate
+	// upsertErrFor scripts an UpsertBatch failure for one pair. Keyed off the
+	// Base/Quote carried on the rows themselves, since UpsertBatch is called
+	// once per pair with that pair's own rows.
+	upsertErrFor map[string]error
+	// upsertCallCount counts every UpsertBatch invocation, success or
+	// failure, REGARDLESS of how many rows it carried — including a call with
+	// zero rows. "upserted is empty" cannot by itself distinguish "never
+	// called" from "called with nothing to write", and that distinction is
+	// exactly what the empty-fetch-is-silent test needs to observe.
+	upsertCallCount int
 }
 
 func (f *fakeFXRepo) LatestRateDate(_ context.Context, base, quote string) (time.Time, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := base + "/" + quote
+	if f.watermarkErrFor != nil {
+		if err, ok := f.watermarkErrFor[key]; ok {
+			return time.Time{}, false, err
+		}
+	}
 	d, ok := f.watermarks[key]
 	return d, ok, nil
 }
@@ -66,15 +99,24 @@ func (f *fakeFXRepo) LatestRateDate(_ context.Context, base, quote string) (time
 func (f *fakeFXRepo) UpsertBatch(_ context.Context, rates []currency.Rate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.upsertErr != nil {
-		return f.upsertErr
+	f.upsertCallCount++
+
+	if len(rates) == 0 {
+		return nil
 	}
+
+	key := rates[0].Base + "/" + rates[0].Quote
+	if f.upsertErrFor != nil {
+		if err, ok := f.upsertErrFor[key]; ok {
+			return err
+		}
+	}
+
 	if f.upserted == nil {
 		f.upserted = make(map[string][]currency.Rate)
 	}
 	for _, r := range rates {
-		key := r.Base + "/" + r.Quote
-		f.upserted[key] = append(f.upserted[key], r)
+		f.upserted[r.Base+"/"+r.Quote] = append(f.upserted[r.Base+"/"+r.Quote], r)
 	}
 	return nil
 }
@@ -242,5 +284,140 @@ func TestFXRateScheduler_PassesBaseAndQuoteInRequestedOrder(t *testing.T) {
 	}
 	if call.base != "USD" || call.quote != "INR" {
 		t.Fatalf("got base=%q quote=%q, want base=%q quote=%q (not swapped)", call.base, call.quote, "USD", "INR")
+	}
+}
+
+// A FetchRange that comes back with zero rows (the common weekend/holiday
+// case, or any range Frankfurter simply has nothing for) must stay silent in
+// the one way that is actually observable through these fakes: it must never
+// call UpsertBatch at all. "upserted map has no rows" is not enough — a
+// regression that fell through to UpsertBatch(ctx, nil) would leave that map
+// empty too, while still reporting success. upsertCallCount is the only
+// observable that tells the two apart.
+func TestFXRateScheduler_EmptyFetchNeverCallsUpsert(t *testing.T) {
+	today := day(2026, 12, 25)
+	client := &fakeFXClient{
+		rowsFor: map[string][]currency.Rate{
+			"USD/INR": {},
+			"EUR/INR": {},
+			"USD/EUR": {},
+		},
+	}
+	repo := &fakeFXRepo{watermarks: map[string]time.Time{
+		"USD/INR": day(2026, 12, 20),
+		"EUR/INR": day(2026, 12, 20),
+		"USD/EUR": day(2026, 12, 20),
+	}}
+
+	s := NewFXRateScheduler(client, repo)
+	s.now = func() time.Time { return today }
+	s.RunOnce(context.Background())
+
+	if repo.upsertCallCount != 0 {
+		t.Errorf("UpsertBatch was called %d time(s) for an empty fetch, want 0", repo.upsertCallCount)
+	}
+}
+
+// An UpsertBatch failure for one pair must not be reported as success, and —
+// the same property the fetch-error test already proves for FetchRange — the
+// remaining pairs must still be attempted.
+//
+// "Not reported as success" is a claim about which LOG LINE syncPair emits,
+// not about the fake's bookkeeping: a fake that only records a pair into
+// `upserted` when UpsertBatch returns nil would make that assertion pass
+// even if the production code ignored the error and logged success anyway —
+// the fake's own early-return-on-error would be doing the job, not the
+// scheduler. So this test reads the actual log output via an observed
+// logger, which is the only place "treated as failed" is really decided.
+func TestFXRateScheduler_UpsertFailureIsNotReportedAsSuccessAndOthersStillRun(t *testing.T) {
+	today := day(2026, 12, 25)
+	client := &fakeFXClient{
+		rowsFor: map[string][]currency.Rate{
+			"USD/INR": {{Base: "USD", Quote: "INR", RateDate: day(2026, 12, 21), Rate: 83.2, Source: "x"}},
+			"EUR/INR": {{Base: "EUR", Quote: "INR", RateDate: day(2026, 12, 21), Rate: 90.1, Source: "x"}},
+			"USD/EUR": {{Base: "USD", Quote: "EUR", RateDate: day(2026, 12, 21), Rate: 0.92, Source: "x"}},
+		},
+	}
+	repo := &fakeFXRepo{
+		watermarks: map[string]time.Time{
+			"USD/INR": day(2026, 12, 20),
+			"EUR/INR": day(2026, 12, 20),
+			"USD/EUR": day(2026, 12, 20),
+		},
+		upsertErrFor: map[string]error{"USD/INR": errors.New("upsert boom")},
+	}
+
+	ctx, logs := observedContext()
+	s := NewFXRateScheduler(client, repo)
+	s.now = func() time.Time { return today }
+	s.RunOnce(ctx)
+
+	// Not reported as success: no "synced pair" (success) log line names
+	// EXACTLY base=USD, quote=INR — checking base alone would also match the
+	// USD/EUR pair's own, legitimate success line — and at least one
+	// Error-level "upsert failed" entry does name USD/INR.
+	for _, entry := range logs.All() {
+		if entry.Message != "fx rate scheduler: synced pair" {
+			continue
+		}
+		var base, quote string
+		for _, f := range entry.Context {
+			switch f.Key {
+			case "base":
+				base = f.String
+			case "quote":
+				quote = f.String
+			}
+		}
+		if base == "USD" && quote == "INR" {
+			t.Errorf("a success log line was emitted for USD/INR despite its upsert failing: %+v", entry)
+		}
+	}
+	if logs.FilterMessage("fx rate scheduler: upsert failed").
+		FilterField(zap.String("base", "USD")).
+		FilterField(zap.String("quote", "INR")).Len() == 0 {
+		t.Error("no upsert-failed error log was emitted for USD/INR")
+	}
+
+	// The remaining pairs were still attempted (fetched) ...
+	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"USD", "EUR"}} {
+		if _, ok := callFor(client.calls, pair.base, pair.quote); !ok {
+			t.Errorf("no FetchRange call recorded for %s/%s after USD/INR's upsert failed", pair.base, pair.quote)
+		}
+	}
+	// ... and actually succeeded.
+	if len(repo.upserted["EUR/INR"]) == 0 {
+		t.Error("EUR/INR was not upserted after USD/INR's upsert failed")
+	}
+	if len(repo.upserted["USD/EUR"]) == 0 {
+		t.Error("USD/EUR was not upserted after USD/INR's upsert failed")
+	}
+}
+
+// A LatestRateDate (watermark read) failure for one pair must skip that pair
+// — it must not fall through to fetching from a zero-value date — and must
+// not stop the remaining pairs from being synced.
+func TestFXRateScheduler_WatermarkReadErrorSkipsPairButOthersStillRun(t *testing.T) {
+	today := day(2026, 12, 25)
+	client := &fakeFXClient{}
+	repo := &fakeFXRepo{
+		watermarks: map[string]time.Time{
+			"EUR/INR": day(2026, 12, 20),
+			"USD/EUR": day(2026, 12, 20),
+		},
+		watermarkErrFor: map[string]error{"USD/INR": errors.New("watermark boom")},
+	}
+
+	s := NewFXRateScheduler(client, repo)
+	s.now = func() time.Time { return today }
+	s.RunOnce(context.Background())
+
+	if _, ok := callFor(client.calls, "USD", "INR"); ok {
+		t.Error("FetchRange was called for USD/INR despite a watermark read error — the pair should have been skipped")
+	}
+	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"USD", "EUR"}} {
+		if _, ok := callFor(client.calls, pair.base, pair.quote); !ok {
+			t.Errorf("no FetchRange call recorded for %s/%s after USD/INR's watermark read failed", pair.base, pair.quote)
+		}
 	}
 }

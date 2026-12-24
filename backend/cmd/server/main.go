@@ -805,6 +805,10 @@ func run() error {
 		platformAuditRepo := persistence.NewPostgresAuditLogRepository(db.Pool)
 		auditHandler = handler.NewAuditHandler(
 			appservice.NewAuditService(platformAuditRepo))
+		// audit_log had no pruner while the other two audit tables did, so it
+		// grew without bound regardless of AUDIT_RETENTION_DAYS.
+		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+			Name: "audit_log", Prune: platformAuditRepo.DeleteOlderThan})
 		zap.L().Info("platform audit reader initialized")
 	}
 
@@ -922,9 +926,13 @@ func run() error {
 		zap.L().Info("Queue-based sync system initialized")
 	}
 
-	// Audit-log retention: daily prune of org_audit_log + api_audit_log older than the
-	// configured window. Opt-in (default 0 = keep forever); audit logs are compliance
-	// records, so nothing is auto-deleted unless AUDIT_RETENTION_DAYS is set.
+	// Audit-log retention: a daily prune of every table registered in auditPruners
+	// above, opt-in (default 0 = keep forever, nothing auto-deleted).
+	//
+	// This comment used to list "org_audit_log + api_audit_log" — which was the bug:
+	// audit_log was missing from both the list and the wiring, and the list made the
+	// omission read as intentional. The registrations are the enumeration; a prose
+	// copy of them only goes stale.
 	if cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
 		scheduler.NewAuditRetentionScheduler(auditRetentionSvc).Start(ctx)

@@ -33,9 +33,14 @@ type LogConfig struct {
 }
 
 type AuditConfig struct {
-	// RetentionDays prunes audit-log rows (org_audit_log, api_audit_log) older than
-	// this many days on a daily schedule. Default 0 = keep forever (audit logs are
-	// compliance records; pruning is opt-in). Set via AUDIT_RETENTION_DAYS.
+	// RetentionDays prunes rows older than this many days, on a daily schedule,
+	// from every audit table that registers a pruner. Set via AUDIT_RETENTION_DAYS.
+	//
+	// Default 0 = keep forever. That is the ABSENCE of a decision, not a cautious
+	// one: indefinite retention of personal data cuts against DPDPA minimisation,
+	// and an operator who never sets the variable has not chosen anything. The
+	// comment here used to call it an opt-in compliance stance, which read as
+	// deliberate. The deployed value is set in deploy/cohost (180 days).
 	RetentionDays int `yaml:"retention_days"`
 }
 

@@ -8,8 +8,14 @@ import (
 	"go.uber.org/zap"
 )
 
-// NamedAuditPruner pairs an audit store's name with its prune function
-// (satisfied by the org- and api-audit repositories' DeleteOlderThan).
+// NamedAuditPruner pairs an audit store's name with its prune function,
+// satisfied by any audit repository's DeleteOlderThan.
+//
+// This comment used to name the two repositories that implemented it. The
+// platform audit_log repository did not, and this — the one place the
+// interface is documented — was where a reader would have gone to find that
+// out. A list of today's implementers is a list that rots; the count is now
+// deliberately absent.
 type NamedAuditPruner struct {
 	Name  string
 	Prune func(ctx context.Context, cutoff time.Time) (int64, error)

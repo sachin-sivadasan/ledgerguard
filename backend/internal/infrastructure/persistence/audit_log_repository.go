@@ -47,6 +47,22 @@ func auditLogArgs(log *entity.AuditLog) []any {
 	}
 }
 
+// DeleteOlderThan prunes rows past the retention window, and is the only thing
+// that deletes from this table.
+//
+// It had no pruner at all until 2026-12-24, while org_audit_log and
+// api_audit_log both had one — so the platform log grew without bound whatever
+// AUDIT_RETENTION_DAYS was set to. That is the table holding the record of
+// cross-tenant data deletions (ADR-064), so "grows forever" was not the
+// conservative reading it looked like; it was an absent decision.
+func (r *PostgresAuditLogRepository) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM audit_log WHERE created_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (r *PostgresAuditLogRepository) Create(ctx context.Context, log *entity.AuditLog) error {
 	_, err := r.pool.Exec(ctx, auditLogInsertSQL, auditLogArgs(log)...)
 	return err

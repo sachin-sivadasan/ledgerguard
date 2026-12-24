@@ -1,7 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"net/http"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
@@ -10,10 +16,25 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
 
+// IntegrationAuditor records attaching or removing the Partner API credential.
+//
+// This is the credential the entire product reads revenue through, so its
+// lifecycle is the highest-value non-admin thing in the audit log: adding one
+// starts data flowing, removing one stops it, and replacing one changes whose
+// data arrives.
+type IntegrationAuditor interface {
+	LogIntegrationConnect(ctx context.Context, userID uuid.UUID, partnerID, integrationType, ipAddress, userAgent string)
+	LogIntegrationDisconnect(ctx context.Context, userID, partnerAccountID uuid.UUID, ipAddress, userAgent string)
+}
+
 type ManualTokenHandler struct {
 	encryptor   Encryptor
 	partnerRepo repository.PartnerAccountRepository
+	auditor     IntegrationAuditor
 }
+
+// SetAuditor supplies the activity audit sink.
+func (h *ManualTokenHandler) SetAuditor(a IntegrationAuditor) { h.auditor = a }
 
 func NewManualTokenHandler(encryptor Encryptor, partnerRepo repository.PartnerAccountRepository) *ManualTokenHandler {
 	return &ManualTokenHandler{
@@ -75,6 +96,13 @@ func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		// A REPLACED credential, which is the case most worth recording: the
+		// account keeps its id while the token behind it changes.
+		if h.auditor != nil {
+			h.auditor.LogIntegrationConnect(r.Context(), user.ID, req.PartnerID,
+				"manual_token_replaced", r.RemoteAddr, r.UserAgent())
+		}
+
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"message":      "Manual token updated successfully",
@@ -155,9 +183,32 @@ func (h *ManualTokenHandler) RevokeToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Read the account id BEFORE deleting it. The audit helper takes the
+	// partner account id, and after the delete there is nothing to read it
+	// from — the first version of this passed user.ID in that position, which
+	// would have recorded a real-looking id that identifies the wrong object
+	// entirely. A failed lookup leaves it nil rather than inventing one.
+	var partnerAccountID *uuid.UUID
+	if existing, err := h.partnerRepo.FindByUserID(r.Context(), user.ID); err == nil && existing != nil {
+		id := existing.ID
+		partnerAccountID = &id
+	}
+
 	if err := h.partnerRepo.Delete(r.Context(), user.ID); err != nil {
 		writeJSONError(w, http.StatusNotFound, "no partner account found")
 		return
+	}
+
+	// Recorded after the delete succeeds. Removing this credential stops every
+	// sync for the account, so "revenue data stopped arriving on the 14th" needs
+	// an answer that is not a guess.
+	if h.auditor != nil && partnerAccountID != nil {
+		h.auditor.LogIntegrationDisconnect(r.Context(), user.ID, *partnerAccountID,
+			r.RemoteAddr, r.UserAgent())
+	} else if h.auditor != nil {
+		logging.FromContext(r.Context()).Warn(
+			"partner account disconnect not audited: account id could not be read before the delete",
+			zap.String("user_id", user.ID.String()))
 	}
 
 	w.Header().Set("Content-Type", "application/json")

@@ -812,6 +812,26 @@ func run() error {
 		// grew without bound regardless of AUDIT_RETENTION_DAYS.
 		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
 			Name: "audit_log", Prune: platformAuditRepo.DeleteOlderThan})
+
+		// The activity handlers are constructed earlier (lines ~212-238), before
+		// this service exists, so the auditor is bound here rather than passed
+		// to their constructors. Each setter is nil-safe and each handler skips
+		// the call when unset — these are best-effort activity records, not the
+		// admin surface's gating ones (ADR-065).
+		//
+		// Wiring is the whole point of this change: 12 of 15 AuditService
+		// helpers had no caller, and a helper with no caller reads exactly like
+		// a working feature.
+		if appHandler != nil {
+			appHandler.SetAuditor(platformAuditService)
+		}
+		if logoutHandler != nil {
+			logoutHandler.SetAuditor(platformAuditService)
+		}
+		if manualTokenHandler != nil {
+			manualTokenHandler.SetAuditor(platformAuditService)
+		}
+
 		zap.L().Info("platform audit reader initialized")
 	}
 

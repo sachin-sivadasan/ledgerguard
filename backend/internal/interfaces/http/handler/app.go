@@ -32,6 +32,17 @@ type SyncTrigger interface {
 	TriggerSync(ctx context.Context, appID, userID, partnerAccountID uuid.UUID) error
 }
 
+// AppActivityAuditor records a user acting on their own app.
+//
+// Best-effort by design: these go through AuditService.Log, which writes in a
+// goroutine and cannot report failure. That is the right trade for a user's own
+// action on their own data — unlike the /admin surface, where a record that
+// cannot be written stops the action (ADR-065).
+type AppActivityAuditor interface {
+	LogAppSelect(ctx context.Context, userID, appID uuid.UUID, appName, ipAddress, userAgent string)
+	LogTierChange(ctx context.Context, userID, appID uuid.UUID, oldTier, newTier, ipAddress, userAgent string)
+}
+
 type AppHandler struct {
 	partnerClient PartnerClient
 	partnerRepo   repository.PartnerAccountRepository
@@ -39,7 +50,11 @@ type AppHandler struct {
 	decryptor     Encryptor
 	syncTrigger   SyncTrigger
 	tracker       domainservice.EventTracker
+	auditor       AppActivityAuditor
 }
+
+// SetAuditor supplies the activity audit sink.
+func (h *AppHandler) SetAuditor(a AppActivityAuditor) { h.auditor = a }
 
 // SetSyncTrigger sets the sync trigger for auto-syncing on app selection
 func (h *AppHandler) SetSyncTrigger(st SyncTrigger) {
@@ -203,6 +218,15 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// Analytics and audit are not the same record: the tracker above is a
+	// product-metrics event that can be sampled, disabled, or sent to a third
+	// party. This is the first-party record of which app this user attached
+	// themselves to, which is what every later action on that app is scoped by.
+	if h.auditor != nil {
+		h.auditor.LogAppSelect(r.Context(), user.ID, app.ID, app.Name,
+			r.RemoteAddr, r.UserAgent())
+	}
+
 	// Trigger initial sync (fire-and-forget — don't block the response)
 	syncTriggered := false
 	if h.syncTrigger != nil {
@@ -326,11 +350,22 @@ func (h *AppHandler) UpdateAppTier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Captured before the setter overwrites it: a tier change record that does
+	// not say what it changed FROM answers the wrong half of the question.
+	oldTier := app.RevenueShareTier.String()
+
 	app.SetRevenueShareTier(tier)
 
 	if err := h.appRepo.Update(r.Context(), app); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update app")
 		return
+	}
+
+	// The tier sets the revenue-share percentage every earnings figure is
+	// derived from, so a silent change makes historical numbers unexplainable.
+	if h.auditor != nil {
+		h.auditor.LogTierChange(r.Context(), user.ID, app.ID, oldTier,
+			app.RevenueShareTier.String(), r.RemoteAddr, r.UserAgent())
 	}
 
 	w.Header().Set("Content-Type", "application/json")

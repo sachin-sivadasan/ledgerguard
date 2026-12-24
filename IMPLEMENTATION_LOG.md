@@ -5059,3 +5059,56 @@ A planned login-auditing feature was withdrawn on review before any code was wri
 helpers on `AuditService`, 12 still have no caller. The backend **cannot** see a failed password:
 Firebase authenticates the client directly, so nothing named a "failed login" can honestly exist
 here.
+
+## 2026-12-24 — The twelve uncalled audit helpers, and the leak one of them was hiding
+
+`AuditService` had 15 typed `Log*` helpers and **12 had no caller**. Nothing recorded whether
+that was intent or omission, and a helper with no caller compiles, passes unit tests, and reads
+exactly like a working feature.
+
+### The leak
+
+`LogSyncFailed` had a dedicated test proving its **call site** redacts credentials before
+storing them. The helper has no callers. Meanwhile ten live call sites wrote `err.Error()`
+straight into `sync_jobs.error_message` — a column served back over HTTP to the owning user
+(`queue_sync.go:331`) and to every platform admin (`ListSyncJobs`). Partner API failures carry
+`shpat_` tokens, `Authorization: Bearer` headers, JSON response bodies and database DSNs; all of
+it was stored verbatim and readable.
+
+**The redaction was guarding the path nobody used.** Patterns moved to `pkg/redact` so
+infrastructure can use them without importing an application service, and `MarkFailed` now
+redacts at the single choke point — not at ten call sites, because a policy applied at ten call
+sites has nine chances to be forgotten and the eleventh will not know about it.
+
+### Wired (5)
+
+| Helper | Call site | Why it is worth a row |
+|---|---|---|
+| `LogTierChange` | `UpdateAppTier` | The tier sets the revenue-share percentage every earnings figure derives from |
+| `LogAppSelect` | `SelectApp` | Scopes every later action; the existing tracker is third-party analytics, not a first-party record |
+| `LogLogout` | `Logout` | A **server-side** revocation, not a client assertion — this endpoint revokes at Firebase |
+| `LogIntegrationConnect` | `AddToken` (replace path) | The account keeps its id while the credential behind it changes |
+| `LogIntegrationDisconnect` | `RevokeToken` | Removing it stops every sync; "data stopped arriving on the 14th" needs a real answer |
+
+Bound by setter in `main.go` after the audit service exists, since the handlers are constructed
+~600 lines earlier.
+
+### Not wired, with reasons recorded in code (7)
+
+`LogLogin` (the backend never sees an authentication), `LogSyncStart/Complete/Failed`
+(`sync_jobs` already records it better and is not pruned at 180 days), `LogAPIKeyCreate/Revoke`
+(keys live in `revenue_api/` with their own `api_audit_log`; needs its own ADR),
+`LogWebhookReceived` (one row per delivery, no actor, would bury every human-written row).
+
+### The guard
+
+`TestEveryAuditHelperIsCalledOrExplained` discovers helpers from the AST and requires each to
+have a caller **or** an entry in `uncalledAuditHelpers` with a reason. Mutation-verified four
+ways: a call site commented out, a new unexplained helper, a stale exemption for a helper that
+is now wired, and an exemption with an empty reason.
+
+### One I nearly shipped
+
+The disconnect record first passed `user.ID` in the `partnerAccountID` position — a real-looking
+id identifying the wrong object. It now reads the account before the delete, and records nothing
+rather than inventing a value when that read fails.

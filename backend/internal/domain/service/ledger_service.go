@@ -505,14 +505,8 @@ func (s *LedgerService) filterTransactionsInRange(transactions []*entity.Transac
 }
 
 // CurrencyBreakdown returns the sorted distinct currencies in a transaction set
-// and, separately, how many transactions carry none.
-//
-// The count is not decoration. The first version of this returned only the
-// distinct list and silently dropped empties — which would have reported "one
-// currency, no problem" for a set that was one third unknown. "Three
-// currencies" and "one currency plus 400 unknowns" are different findings with
-// different fixes, and a detector that cannot tell them apart is worse than
-// none, because its answer gets quoted.
+// and, separately, how many transactions carry none. See currencyBreakdown
+// below for why the count is not decoration.
 //
 // Before 2026-12-25 an unknown currency was stored as "USD" (parseAmounts, and
 // the column default removed in migration 000056), so for history the unknown
@@ -523,13 +517,49 @@ func (s *LedgerService) filterTransactionsInRange(transactions []*entity.Transac
 // fixed — "how many currencies am I about to add together?" — asked in the one
 // place that can still answer it.
 func CurrencyBreakdown(transactions []*entity.Transaction) (known []string, unknown int) {
+	currencies := make([]string, len(transactions))
+	for i, tx := range transactions {
+		currencies[i] = tx.Currency
+	}
+	return currencyBreakdown(currencies)
+}
+
+// SubscriptionCurrencyBreakdown is CurrencyBreakdown over subscriptions
+// instead of transactions.
+//
+// Exported for the same reason CurrencyBreakdown is: a caller about to treat
+// a subscription set as ONE currency (to pick a single `from` for display
+// conversion) needs to know whether that is actually true first. Added
+// beside CurrencyBreakdown, sharing its implementation, rather than inlined
+// at each of the MRR report and dashboard metrics call sites — a second
+// hand-written copy of this check is how the first one (earnings) would have
+// drifted from this one (fix round 2).
+func SubscriptionCurrencyBreakdown(subs []*entity.Subscription) (known []string, unknown int) {
+	currencies := make([]string, len(subs))
+	for i, s := range subs {
+		currencies[i] = s.Currency
+	}
+	return currencyBreakdown(currencies)
+}
+
+// currencyBreakdown is the shared implementation behind CurrencyBreakdown and
+// SubscriptionCurrencyBreakdown: the sorted distinct non-empty values in
+// currencies, and, separately, how many entries were empty.
+//
+// The count is not decoration. The first version of this returned only the
+// distinct list and silently dropped empties — which would have reported "one
+// currency, no problem" for a set that was one third unknown. "Three
+// currencies" and "one currency plus 400 unknowns" are different findings with
+// different fixes, and a detector that cannot tell them apart is worse than
+// none, because its answer gets quoted.
+func currencyBreakdown(currencies []string) (known []string, unknown int) {
 	seen := map[string]bool{}
-	for _, tx := range transactions {
-		if tx.Currency == "" {
+	for _, c := range currencies {
+		if c == "" {
 			unknown++
 			continue
 		}
-		seen[tx.Currency] = true
+		seen[c] = true
 	}
 	known = make([]string, 0, len(seen))
 	for c := range seen {

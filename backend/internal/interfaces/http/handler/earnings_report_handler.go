@@ -243,7 +243,7 @@ func convertTransactionsFlow(
 	conv CurrencyConverter,
 	txs []*entity.Transaction,
 	to string,
-) (converted []*entity.Transaction, rateDates []string, source string, err error) {
+) (converted []*entity.Transaction, rateDates []string, source string, _ error) {
 	converted = make([]*entity.Transaction, len(txs))
 	rateDates = make([]string, len(txs))
 
@@ -330,7 +330,12 @@ func buildEarningsCharges(txs []*entity.Transaction, rateDates []string) []earni
 			Status:        earningsStatusLabel(tx.EarningsStatus),
 			AvailableDate: formatReportDate(tx.AvailableDate),
 		}
-		if rateDates != nil {
+		// Guarded by length, not just nil: safe at today's single call site
+		// (convertTransactionsFlow always returns len(rateDates) ==
+		// len(txs)), but a future second caller passing a mismatched slice
+		// should degrade to no rate_date on the extra rows rather than
+		// panic (fix round 2).
+		if i < len(rateDates) {
 			c.RateDate = rateDates[i]
 		}
 		charges = append(charges, c)

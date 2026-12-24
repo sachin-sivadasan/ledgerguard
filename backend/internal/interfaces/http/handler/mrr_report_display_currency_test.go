@@ -209,3 +209,63 @@ func TestMRR_CSVColumnsReflectConversion(t *testing.T) {
 		t.Errorf("rateDate column = %q, want %s", row[5], d.Format("2006-01-02"))
 	}
 }
+
+// mrrMixedCurrencySubsFixture wires an MRRReportHandler with two SAFE
+// subscriptions that disagree on currency (USD, EUR) -- a partner billing
+// stores in more than one currency on the same report (fix round 2, C1
+// applied to MRR).
+func mrrMixedCurrencySubsFixture(t *testing.T) (uuid.UUID, *entity.PartnerAccount, *MRRReportHandler) {
+	t.Helper()
+	appID := uuid.New()
+	pa := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: pa.ID, Name: "Test App"}
+
+	usdSub := safeSub(appID, "usd.myshopify.com", "Pro", 120000)
+	eurSub := safeSub(appID, "eur.myshopify.com", "Pro", 90000)
+	eurSub.Currency = "EUR"
+	d := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+	snaps := []*entity.DailyMetricsSnapshot{mrrSnap(appID, d, 1000000)}
+
+	h := NewMRRReportHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{usdSub, eurSub}},
+		&mockSnapshotRepoForForecast{snapshots: snaps},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: pa},
+	)
+	return appID, pa, h
+}
+
+// C1 applied to MRR: subscriptions that disagree on currency must 503 the
+// WHOLE report when display_currency is requested, rather than convert every
+// plan/trend point at the first subscription's rate. Proven by probe: the
+// converter must never be called at all -- the guard runs BEFORE any
+// conversion.
+func TestMRR_MixedCurrencySubscriptionsIs503WhenConverting(t *testing.T) {
+	appID, pa, h := mrrMixedCurrencySubsFixture(t)
+	fake := &fakeCurrencyConverter{rate: 83.0}
+	h.SetCurrencyConverter(fake)
+
+	rec := doMRR(t, h, appID, pa, "from=2026-07-01&to=2026-07-01&display_currency=INR")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for mixed-currency subscriptions, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.flowCalls)+len(fake.periodEndCalls) != 0 {
+		t.Errorf("converter was called despite a mixed-currency subscription set; it must refuse before converting anything: flow=%d periodEnd=%d",
+			len(fake.flowCalls), len(fake.periodEndCalls))
+	}
+}
+
+// The refusal applies ONLY to the converted path: the same mixed-currency
+// data, requested natively, still renders 200. This is the pre-existing F27
+// behaviour (reportCurrencyFromSubs picks the first non-empty currency) and
+// is deliberately unchanged here -- this fix is scoped to conversion, not to
+// making native rendering currency-aware.
+func TestMRR_MixedCurrencySubscriptionsNativeStill200(t *testing.T) {
+	appID, pa, h := mrrMixedCurrencySubsFixture(t)
+	h.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0})
+
+	rec := doMRR(t, h, appID, pa, "from=2026-07-01&to=2026-07-01")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for the native (unconverted) path, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

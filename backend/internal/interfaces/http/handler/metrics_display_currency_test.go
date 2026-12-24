@@ -198,6 +198,66 @@ func TestGetLatestMetrics_NoConverterIs503(t *testing.T) {
 	}
 }
 
+// metricsMixedCurrencyFixture wires a MetricsHandler whose subscriptions
+// disagree on currency (USD, EUR) -- a partner billing stores in more than
+// one currency (fix round 2, C1 applied to the dashboard).
+func metricsMixedCurrencyFixture(t *testing.T) (*MetricsHandler, *entity.App, *entity.PartnerAccount) {
+	t.Helper()
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	summary := &entity.MetricsSummary{
+		ActiveMRRCents:     100000,
+		RevenueAtRiskCents: 5000,
+		UsageRevenueCents:  2000,
+		TotalRevenueCents:  107000,
+	}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: summary}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "USD"},
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+	return h, app, account
+}
+
+// C1 applied to the dashboard: subscriptions that disagree on currency must
+// 503 the WHOLE response when display_currency is requested, rather than
+// convert the snapshot's cents at the first subscription's rate. Proven by
+// probe: the converter must never be called at all -- the guard runs BEFORE
+// any conversion.
+func TestGetLatestMetrics_MixedCurrencySubscriptionsIs503WhenConverting(t *testing.T) {
+	h, app, account := metricsMixedCurrencyFixture(t)
+	fake := &fakeCurrencyConverter{rate: 83.0}
+	h.SetCurrencyConverter(fake)
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest?display_currency=INR", app, account))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for mixed-currency subscriptions, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.flowCalls)+len(fake.periodEndCalls) != 0 {
+		t.Errorf("converter was called despite a mixed-currency subscription set; it must refuse before converting anything: flow=%d periodEnd=%d",
+			len(fake.flowCalls), len(fake.periodEndCalls))
+	}
+}
+
+// The refusal applies ONLY to the converted path: the same mixed-currency
+// subscriptions, requested natively, still render 200 -- this fix is scoped
+// to conversion, not to making native rendering currency-aware (pre-existing
+// F27 behaviour, deliberately unchanged).
+func TestGetLatestMetrics_MixedCurrencySubscriptionsNativeStill200(t *testing.T) {
+	h, app, account := metricsMixedCurrencyFixture(t)
+	h.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0})
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for the native (unconverted) path, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // containsField is a crude substring check sufficient to prove a JSON key is
 // absent from an error body (which is a different shape entirely, so a false
 // positive would require the error message itself to contain the field name).

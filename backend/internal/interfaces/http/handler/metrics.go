@@ -138,8 +138,10 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 	// subscriptions. "" when it cannot be determined — the client then renders
 	// the amount unlabelled, which is honest, rather than assuming dollars.
 	currency := ""
+	var subs []*entity.Subscription
 	if h.subRepo != nil {
-		if subs, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
+		if s, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
+			subs = s
 			currency = reportCurrencyFromSubs(subs)
 		}
 	}
@@ -158,6 +160,24 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		}
 		if currency == "" {
 			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		// A mixed or partially-unknown subscription currency set must 503
+		// rather than convert the snapshot's cents at the first
+		// subscription's rate (fix round 2 -- same guard as earnings/MRR).
+		//
+		// What this does NOT prove: `current` comes from
+		// daily_metrics_snapshot, which carries no currency column at all
+		// (migration 000006); `currency` is read from a DIFFERENT
+		// collection (subscriptions) as the best available inference about
+		// what the snapshot's cents are denominated in. This guard confirms
+		// the inference is internally consistent (every subscription agrees
+		// on one currency) -- it cannot confirm the inference itself is
+		// correct, i.e. that the snapshot's amounts really are in that
+		// currency. That gap closes only when the snapshot carries its own
+		// currency column (Task 3 of the currency plan).
+		if known, unknown := domainservice.SubscriptionCurrencyBreakdown(subs); unknown > 0 || len(known) > 1 {
+			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
 			return
 		}
 		converted, basis, convErr := convertMetricsSummaryAtPeriodEnd(

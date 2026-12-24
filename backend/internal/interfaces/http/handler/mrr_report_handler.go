@@ -12,6 +12,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
@@ -137,6 +138,14 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 		}
 		if report.Currency == "" {
 			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		// A mixed or partially-unknown subscription currency set must 503
+		// the WHOLE report rather than convert every plan/trend point at
+		// the first subscription's rate (fix round 2 -- round 1's earnings
+		// guard, applied to the sibling collection MRR converts from).
+		if known, unknown := service.SubscriptionCurrencyBreakdown(subs); unknown > 0 || len(known) > 1 {
+			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
 			return
 		}
 		converted, convErr := convertMRRReportAtPeriodEnd(r.Context(), h.converter, report, report.Currency, displayCurrency, to)

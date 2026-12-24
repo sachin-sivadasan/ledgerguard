@@ -805,6 +805,10 @@ func run() error {
 		platformAuditRepo := persistence.NewPostgresAuditLogRepository(db.Pool)
 		auditHandler = handler.NewAuditHandler(
 			appservice.NewAuditService(platformAuditRepo))
+		// audit_log had no pruner while the other two audit tables did, so it
+		// grew without bound regardless of AUDIT_RETENTION_DAYS.
+		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+			Name: "audit_log", Prune: platformAuditRepo.DeleteOlderThan})
 		zap.L().Info("platform audit reader initialized")
 	}
 

@@ -100,9 +100,17 @@ class _AppState extends State<App> {
     context.read<OrganizationProvider>().addListener(_onOrgChanged);
 
     // If already authenticated (e.g., persisted session), load orgs immediately
+    //
+    // The idle watcher starts here too, and that is not incidental: reopening
+    // the app with a persisted session is the COMMON case and fires no auth
+    // state change, so a watcher started only from _onAuthChanged would never
+    // run for it. The feature would have been inert for most sessions while
+    // every one of its own tests passed.
     if (authProvider.isAuthenticated) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         context.read<OrganizationProvider>().loadOrganizations();
+        _startIdleWatcher();
       });
     }
 
@@ -433,12 +441,61 @@ class _AppState extends State<App> {
     _idleWatcher = IdleWatcher(
       sessions: context.read<SessionService>(),
       onTimeout: () async {
+        _dismissIdleWarning();
         // signOut revokes server-side and then signs out locally even if that
         // call fails; the router's redirect sends us to /login.
+        if (!mounted) return;
         await context.read<AuthProvider>().signOut();
       },
+      onWarn: _showIdleWarning,
+      onWarnCleared: _dismissIdleWarning,
     );
     unawaited(_idleWatcher!.start());
+  }
+
+  OverlayEntry? _idleWarning;
+
+  /// Warns before signing out, so an idle timeout does not silently discard
+  /// what someone was in the middle of.
+  ///
+  /// An OverlayEntry rather than a dialog: a dialog would need a navigator
+  /// context that may be mid-route, and would block the very interaction that
+  /// is supposed to dismiss it.
+  void _showIdleWarning(Duration remaining) {
+    if (!mounted || _idleWarning != null) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+
+    _idleWarning = OverlayEntry(
+      builder: (context) => Positioned(
+        top: 16,
+        left: 0,
+        right: 0,
+        child: Center(
+          child: Material(
+            elevation: 6,
+            borderRadius: BorderRadius.circular(8),
+            color: Theme.of(context).colorScheme.inverseSurface,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Text(
+                'Signing you out in ${remaining.inSeconds}s — '
+                'move the mouse or press a key to stay signed in.',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onInverseSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(_idleWarning!);
+  }
+
+  void _dismissIdleWarning() {
+    _idleWarning?.remove();
+    _idleWarning = null;
   }
 
   void _onOrgChanged() {
@@ -456,6 +513,7 @@ class _AppState extends State<App> {
   @override
   void dispose() {
     _idleWatcher?.stop();
+    _dismissIdleWarning();
     context.read<AuthProvider>().removeListener(_onAuthChanged);
     context.read<OrganizationProvider>().removeListener(_onOrgChanged);
     _router.dispose();

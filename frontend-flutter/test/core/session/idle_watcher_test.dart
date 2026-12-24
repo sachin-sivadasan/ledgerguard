@@ -128,6 +128,79 @@ void main() {
       });
     });
 
+    // The warning had no test, which is how it came to be an optional
+    // callback that nothing passed: the watcher worked, every test passed, and
+    // the feature silently signed people out mid-sentence.
+    test('warns before signing out, then signs out', () {
+      FakeAsync().run((async) {
+        var now = DateTime(2026, 12, 25, 12, 0);
+        final warnings = <Duration>[];
+        var signedOut = 0;
+        final w = IdleWatcher(
+          sessions: _FakeSessions(
+              policy: const SessionPolicy(
+                  idleTimeout: Duration(minutes: 10),
+                  warnBefore: Duration(minutes: 2))),
+          onTimeout: () async => signedOut++,
+          onWarn: warnings.add,
+          now: () => now,
+        );
+        w.start();
+        async.flushMicrotasks();
+
+        void tick(int minutes) {
+          for (var i = 0; i < minutes; i++) {
+            now = now.add(const Duration(minutes: 1));
+            async.elapse(const Duration(minutes: 1));
+          }
+        }
+
+        tick(7);
+        expect(warnings, isEmpty, reason: 'too early to warn');
+        tick(1); // 8 of 10 — two minutes left
+        expect(warnings, hasLength(1), reason: 'the warning should have fired');
+        expect(signedOut, 0, reason: 'warning is not sign-out');
+        tick(3);
+        expect(signedOut, 1);
+        w.stop();
+      });
+    });
+
+    test('activity after the warning clears it and cancels the sign-out', () {
+      FakeAsync().run((async) {
+        var now = DateTime(2026, 12, 25, 12, 0);
+        var cleared = 0;
+        var signedOut = 0;
+        final w = IdleWatcher(
+          sessions: _FakeSessions(
+              policy: const SessionPolicy(
+                  idleTimeout: Duration(minutes: 10),
+                  warnBefore: Duration(minutes: 2))),
+          onTimeout: () async => signedOut++,
+          onWarn: (_) {},
+          onWarnCleared: () => cleared++,
+          now: () => now,
+        );
+        w.start();
+        async.flushMicrotasks();
+
+        for (var i = 0; i < 9; i++) {
+          now = now.add(const Duration(minutes: 1));
+          async.elapse(const Duration(minutes: 1));
+        }
+        w.recordActivity();
+        expect(cleared, greaterThan(0),
+            reason: 'the warning must come down when the user returns, or it '
+                'sits there contradicting what is happening');
+        for (var i = 0; i < 5; i++) {
+          now = now.add(const Duration(minutes: 1));
+          async.elapse(const Duration(minutes: 1));
+        }
+        expect(signedOut, 0, reason: 'activity cancels the pending sign-out');
+        w.stop();
+      });
+    });
+
     // The one that matters. A laptop closed at 18:00 and reopened at 09:00 runs
     // no timers in between; a watcher built on the timer alone walks straight
     // back into the dashboard.

@@ -5254,6 +5254,20 @@ Nine Dart tests plus the backend's. Four mutations; two initially passed:
   `_arm()` fires independently when the remaining time is already negative. Confirmed by removing
   both paths, which turns it red. Recorded in the test so nobody "simplifies" one away.
 
+### Two wiring gaps caught by asking "is it actually wired?"
+
+Both found after the first push, by checking rather than assuming:
+
+- **A persisted session never started the watcher.** It was started from the auth-state-change
+  listener only, and reopening the app with an existing session fires no such change. That is
+  the COMMON case — the feature would have been inert for most sessions while all eleven of its
+  own tests passed. Now started from `initState` too, with the reason written where someone
+  would otherwise remove it as duplication.
+- **The warning was never shown.** `onWarn` is an optional callback and nothing passed it, so
+  the first PR description's "with a 60-second warning first" was false. There was no test for
+  it, which is precisely why. Now an OverlayEntry — not a dialog, which would block the very
+  interaction meant to dismiss it — with two tests, both mutation-verified.
+
 ### Scope
 
 Protects the unattended device. **Not** token theft — a stolen token never goes idle; that is

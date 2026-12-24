@@ -25,8 +25,8 @@ func (r *PostgresDailyMetricsSnapshotRepository) Upsert(ctx context.Context, sna
 			id, app_id, date, active_mrr_cents, revenue_at_risk_cents,
 			usage_revenue_cents, total_revenue_cents, renewal_success_rate,
 			safe_count, one_cycle_missed_count, two_cycles_missed_count,
-			churned_count, total_subscriptions, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			churned_count, total_subscriptions, currency, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (app_id, date) DO UPDATE SET
 			active_mrr_cents = EXCLUDED.active_mrr_cents,
 			revenue_at_risk_cents = EXCLUDED.revenue_at_risk_cents,
@@ -38,6 +38,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) Upsert(ctx context.Context, sna
 			two_cycles_missed_count = EXCLUDED.two_cycles_missed_count,
 			churned_count = EXCLUDED.churned_count,
 			total_subscriptions = EXCLUDED.total_subscriptions,
+			currency = EXCLUDED.currency,
 			updated_at = EXCLUDED.updated_at
 	`
 
@@ -55,6 +56,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) Upsert(ctx context.Context, sna
 		snapshot.TwoCyclesMissedCount,
 		snapshot.ChurnedCount,
 		snapshot.TotalSubscriptions,
+		snapshot.Currency,
 		snapshot.CreatedAt,
 		snapshot.UpdatedAt,
 	)
@@ -87,22 +89,22 @@ func (r *PostgresDailyMetricsSnapshotRepository) upsertChunk(ctx context.Context
 		id, app_id, date, active_mrr_cents, revenue_at_risk_cents,
 		usage_revenue_cents, total_revenue_cents, renewal_success_rate,
 		safe_count, one_cycle_missed_count, two_cycles_missed_count,
-		churned_count, total_subscriptions, created_at, updated_at
+		churned_count, total_subscriptions, currency, created_at, updated_at
 	) VALUES `)
 
-	args := make([]any, 0, len(snapshots)*15)
+	args := make([]any, 0, len(snapshots)*16)
 	for i, s := range snapshots {
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		base := i * 15
-		sb.WriteString(fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+		base := i * 16
+		sb.WriteString(fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
 			base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8,
-			base+9, base+10, base+11, base+12, base+13, base+14, base+15))
+			base+9, base+10, base+11, base+12, base+13, base+14, base+15, base+16))
 		args = append(args, s.ID, s.AppID, s.Date, s.ActiveMRRCents, s.RevenueAtRiskCents,
 			s.UsageRevenueCents, s.TotalRevenueCents, s.RenewalSuccessRate,
 			s.SafeCount, s.OneCycleMissedCount, s.TwoCyclesMissedCount,
-			s.ChurnedCount, s.TotalSubscriptions, s.CreatedAt, s.UpdatedAt)
+			s.ChurnedCount, s.TotalSubscriptions, s.Currency, s.CreatedAt, s.UpdatedAt)
 	}
 
 	sb.WriteString(` ON CONFLICT (app_id, date) DO UPDATE SET
@@ -116,6 +118,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) upsertChunk(ctx context.Context
 		two_cycles_missed_count = EXCLUDED.two_cycles_missed_count,
 		churned_count = EXCLUDED.churned_count,
 		total_subscriptions = EXCLUDED.total_subscriptions,
+		currency = EXCLUDED.currency,
 		updated_at = EXCLUDED.updated_at`)
 
 	_, err := r.pool.Exec(ctx, sb.String(), args...)
@@ -130,7 +133,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindByAppIDAndDate(ctx context.
 		SELECT id, app_id, date, active_mrr_cents, revenue_at_risk_cents,
 			usage_revenue_cents, total_revenue_cents, renewal_success_rate,
 			safe_count, one_cycle_missed_count, two_cycles_missed_count,
-			churned_count, total_subscriptions, created_at, updated_at
+			churned_count, total_subscriptions, COALESCE(currency, ''), created_at, updated_at
 		FROM daily_metrics_snapshot
 		WHERE app_id = $1 AND date = $2
 	`
@@ -150,6 +153,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindByAppIDAndDate(ctx context.
 		&snapshot.TwoCyclesMissedCount,
 		&snapshot.ChurnedCount,
 		&snapshot.TotalSubscriptions,
+		&snapshot.Currency,
 		&snapshot.CreatedAt,
 		&snapshot.UpdatedAt,
 	)
@@ -166,7 +170,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindByAppIDRange(ctx context.Co
 		SELECT id, app_id, date, active_mrr_cents, revenue_at_risk_cents,
 			usage_revenue_cents, total_revenue_cents, renewal_success_rate,
 			safe_count, one_cycle_missed_count, two_cycles_missed_count,
-			churned_count, total_subscriptions, created_at, updated_at
+			churned_count, total_subscriptions, COALESCE(currency, ''), created_at, updated_at
 		FROM daily_metrics_snapshot
 		WHERE app_id = $1 AND date >= $2 AND date <= $3
 		ORDER BY date ASC
@@ -195,6 +199,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindByAppIDRange(ctx context.Co
 			&snapshot.TwoCyclesMissedCount,
 			&snapshot.ChurnedCount,
 			&snapshot.TotalSubscriptions,
+			&snapshot.Currency,
 			&snapshot.CreatedAt,
 			&snapshot.UpdatedAt,
 		)
@@ -212,7 +217,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindLatestByAppID(ctx context.C
 		SELECT id, app_id, date, active_mrr_cents, revenue_at_risk_cents,
 			usage_revenue_cents, total_revenue_cents, renewal_success_rate,
 			safe_count, one_cycle_missed_count, two_cycles_missed_count,
-			churned_count, total_subscriptions, created_at, updated_at
+			churned_count, total_subscriptions, COALESCE(currency, ''), created_at, updated_at
 		FROM daily_metrics_snapshot
 		WHERE app_id = $1
 		ORDER BY date DESC
@@ -234,6 +239,7 @@ func (r *PostgresDailyMetricsSnapshotRepository) FindLatestByAppID(ctx context.C
 		&snapshot.TwoCyclesMissedCount,
 		&snapshot.ChurnedCount,
 		&snapshot.TotalSubscriptions,
+		&snapshot.Currency,
 		&snapshot.CreatedAt,
 		&snapshot.UpdatedAt,
 	)

@@ -115,7 +115,7 @@ func (m *mockTxRepo) FindByAppIDPaginated(ctx context.Context, appID uuid.UUID, 
 // Helper to create a snapshot with all fields
 func createSnapshot(appID uuid.UUID, date time.Time, activeMRR, revenueAtRisk, usageRevenue, totalRevenue int64, renewalRate float64, safe, oneCycle, twoCycle, churned int) *entity.DailyMetricsSnapshot {
 	s := entity.NewDailyMetricsSnapshot(appID, date)
-	s.SetMetrics(activeMRR, revenueAtRisk, usageRevenue, totalRevenue, renewalRate, safe, oneCycle, twoCycle, churned)
+	s.SetMetrics(activeMRR, revenueAtRisk, usageRevenue, totalRevenue, renewalRate, safe, oneCycle, twoCycle, churned, "USD")
 	return s
 }
 
@@ -329,7 +329,7 @@ func TestDownsample_Weekly(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		date := time.Date(2026, 3, 1+i, 0, 0, 0, 0, time.UTC)
 		s := entity.NewDailyMetricsSnapshot(appID, date)
-		s.SetMetrics(int64(100000+i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0)
+		s.SetMetrics(int64(100000+i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0, "USD")
 		snapshots[i] = s
 	}
 
@@ -356,7 +356,7 @@ func TestDownsample_Monthly(t *testing.T) {
 	for i := 0; i < 90; i++ {
 		date := time.Date(2026, 1, 1+i, 0, 0, 0, 0, time.UTC)
 		s := entity.NewDailyMetricsSnapshot(appID, date)
-		s.SetMetrics(int64(100000+i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0)
+		s.SetMetrics(int64(100000+i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0, "USD")
 		snapshots = append(snapshots, s)
 	}
 
@@ -373,12 +373,12 @@ func TestDownsample_Daily(t *testing.T) {
 	snapshots := []*entity.DailyMetricsSnapshot{
 		func() *entity.DailyMetricsSnapshot {
 			s := entity.NewDailyMetricsSnapshot(appID, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-			s.SetMetrics(100000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+			s.SetMetrics(100000, 0, 0, 0, 0.9, 10, 0, 0, 0, "USD")
 			return s
 		}(),
 		func() *entity.DailyMetricsSnapshot {
 			s := entity.NewDailyMetricsSnapshot(appID, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
-			s.SetMetrics(100000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+			s.SetMetrics(100000, 0, 0, 0, 0.9, 10, 0, 0, 0, "USD")
 			return s
 		}(),
 	}
@@ -410,7 +410,7 @@ func TestDownsample_PicksLastInPeriod(t *testing.T) {
 	for i := 1; i <= 31; i++ {
 		date := time.Date(2026, 1, i, 0, 0, 0, 0, time.UTC)
 		s := entity.NewDailyMetricsSnapshot(appID, date)
-		s.SetMetrics(int64(i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0)
+		s.SetMetrics(int64(i*1000), 0, 0, 0, 0.9, 10, 0, 0, 0, "USD")
 		snapshots = append(snapshots, s)
 	}
 

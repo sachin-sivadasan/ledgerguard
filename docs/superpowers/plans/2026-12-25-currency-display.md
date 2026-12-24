@@ -152,13 +152,22 @@ API's own field; the dashboard and four report screens hardcode `'\$'`.
 
 ---
 
-### Task 3: Per-currency aggregation — **conditional**
+### Task 3: Per-currency aggregation
 
-**Gate:** only if, after Task 1, the detector reports ≥2 currencies for a real app, or any app with
-a material count of unknown-currency transactions. **If every app reports one currency, skip this
-task and record that in `DECISIONS.md` with the measurement.** Shopify is understood to settle
-partner earnings in the partner's single payout currency, which would make this unreachable — but
-that is inference, and Task 1 is what turns it into a measurement.
+**Gate removed 2026-12-25.** It was "only if the detector finds ≥2 currencies", and that was
+wrong twice over:
+
+1. **A measurement of one account says nothing about clients.** This is a multi-tenant product.
+   If Shopify can hand *a* partner two currencies then *any* client can hit it, and the owner's
+   own test data is not evidence either way. The question is a fact about the Partner API, not
+   about one account's rows — and a measurement was a weak proxy for something answerable
+   directly.
+2. **Task 4 needs this regardless.** The deliverable here is a `currency` column on
+   `daily_metrics_snapshot`, and you cannot convert a figure that carries no unit. So this is a
+   prerequisite for the feature, not speculative work.
+
+The detector still earns its place: it reports unknown-currency rows, which affects what the
+owner sees today. It is not a gate.
 
 **Files:** `daily_metrics_snapshot` migration (+ `currency`), `entity/daily_metrics_snapshot.go`,
 `metrics_engine.go`, and the ~15 report handlers that take the first non-empty currency.
@@ -178,9 +187,8 @@ whichever currency sorted first."*
 
 ### Task 4: The native / USD / INR preference
 
-**Gate:** Task 1 and Task 2 complete; Task 3 complete **or** formally skipped with its measurement
-recorded. Converting a cross-currency sum produces a wrong number in rupees rather than an obviously
-odd one in dollars, so this must not land before that question is settled.
+**Gate:** Tasks 1-3 complete. Converting a cross-currency sum produces a wrong number in rupees
+rather than an obviously odd one in dollars, so the buckets must exist first.
 
 **Files:**
 - Create: `backend/migrations/000057_create_fx_rates.up.sql` / `.down.sql`

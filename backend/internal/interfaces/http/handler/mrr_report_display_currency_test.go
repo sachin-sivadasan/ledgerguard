@@ -1,9 +1,11 @@
 package handler
 
 import (
-	"encoding/json"
+	"encoding/csv"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,16 +46,13 @@ func TestMRR_NoDisplayCurrencyIsUnchanged(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	var raw map[string]interface{}
-	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if _, ok := raw["rate_date"]; ok {
-		t.Error("rate_date must not appear when display_currency was not requested")
-	}
-	if _, ok := raw["source"]; ok {
-		t.Error("source must not appear when display_currency was not requested")
-	}
+	// Exact key set, not just the absence of rateDate/source: a mutation
+	// adding an unconditional, unrelated new key would pass a
+	// presence-only check (fix round 1, I3).
+	assertExactKeySet(t, rec.Body.String(), []string{
+		"currency", "mrrCents", "momChangePct", "newMrrCents", "churnedMrrCents",
+		"trend", "interval", "plans",
+	})
 	resp := decodeMRR(t, rec)
 	if resp.Currency != "USD" {
 		t.Errorf("currency = %q, want native USD", resp.Currency)
@@ -91,7 +90,7 @@ func TestMRR_DisplayCurrencyConverts(t *testing.T) {
 		t.Errorf("plan MRR not converted: %+v", resp.Plans)
 	}
 	if resp.RateDate != d.Format("2006-01-02") {
-		t.Errorf("rate_date = %q, want %s", resp.RateDate, d.Format("2006-01-02"))
+		t.Errorf("rateDate = %q, want %s", resp.RateDate, d.Format("2006-01-02"))
 	}
 	if resp.Source != "frankfurter/ecb" {
 		t.Errorf("source = %q, want frankfurter/ecb", resp.Source)
@@ -124,7 +123,7 @@ func TestMRR_StaleRateIs503WithNoMoneyFigures(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
 	}
-	for _, field := range []string{"mrrCents", "newMrrCents", "churnedMrrCents", "trend", "plans", "rate_date", "source"} {
+	for _, field := range []string{"mrrCents", "newMrrCents", "churnedMrrCents", "trend", "plans", "rateDate", "source"} {
 		if jsonHasKey(rec.Body.String(), field) {
 			t.Errorf("response body contains %q after a stale-rate failure: %s", field, rec.Body.String())
 		}
@@ -169,5 +168,44 @@ func TestMRR_NoConverterIs503(t *testing.T) {
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 with no converter, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// CSV export: native stays byte-identical (no currency/rateDate columns);
+// display_currency=INR adds both, with the SAME value on every row (fix
+// round 1, I2) -- otherwise two downloads minutes apart differ by the day's
+// FX rate with nothing in the file saying so.
+func TestMRR_CSVColumnsReflectConversion(t *testing.T) {
+	appID, pa, h, d := mrrDisplayFixture(t)
+
+	nativeRec := doMRR(t, h, appID, pa, "from=2026-07-01&to=2026-07-01&format=csv")
+	nativeRecords, err := csv.NewReader(strings.NewReader(nativeRec.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse native CSV: %v", err)
+	}
+	wantNativeHeader := []string{"plan", "activeSubs", "mrrCents", "pctOfTotal"}
+	if !reflect.DeepEqual(nativeRecords[0], wantNativeHeader) {
+		t.Errorf("native CSV header = %v, want %v (unchanged)", nativeRecords[0], wantNativeHeader)
+	}
+
+	h.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0, rateDate: d, source: "frankfurter/ecb"})
+	convertedRec := doMRR(t, h, appID, pa, "from=2026-07-01&to=2026-07-01&format=csv&display_currency=INR")
+	convertedRecords, err := csv.NewReader(strings.NewReader(convertedRec.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse converted CSV: %v", err)
+	}
+	wantConvertedHeader := []string{"plan", "activeSubs", "mrrCents", "pctOfTotal", "currency", "rateDate"}
+	if !reflect.DeepEqual(convertedRecords[0], wantConvertedHeader) {
+		t.Fatalf("converted CSV header = %v, want %v", convertedRecords[0], wantConvertedHeader)
+	}
+	if len(convertedRecords) < 2 {
+		t.Fatalf("expected at least one data row, got %d records", len(convertedRecords))
+	}
+	row := convertedRecords[1]
+	if row[4] != "INR" {
+		t.Errorf("currency column = %q, want INR", row[4])
+	}
+	if row[5] != d.Format("2006-01-02") {
+		t.Errorf("rateDate column = %q, want %s", row[5], d.Format("2006-01-02"))
 	}
 }

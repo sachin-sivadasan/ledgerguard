@@ -81,8 +81,10 @@ type mrrReport struct {
 	Plans    []mrrPlan `json:"plans"`
 	// RateDate and Source are the basis of a ?display_currency= conversion,
 	// present only when one happened. One rate for the whole response (Task
-	// 4e brief) -- every money field above was converted with it.
-	RateDate string `json:"rate_date,omitempty"`
+	// 4e brief) -- every money field above was converted with it. camelCase
+	// (not metrics.go's snake_case) to match this struct's own neighbours
+	// (mrrCents, momChangePct, ...) -- fix round 1 ruling.
+	RateDate string `json:"rateDate,omitempty"`
 	Source   string `json:"source,omitempty"`
 }
 
@@ -145,8 +147,11 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 		report = converted
 	}
 
+	// The currency/rateDate columns appear only when display_currency was
+	// requested -- the native CSV stays byte-identical to before (fix
+	// round 1, I2).
 	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
-		writeMRRPlansCSV(r.Context(), w, report.Plans)
+		writeMRRPlansCSV(r.Context(), w, report.Plans, displayCurrency, report.RateDate)
 		return
 	}
 
@@ -355,19 +360,35 @@ func buildMRRTrend(snapshots []*entity.DailyMetricsSnapshot) []mrrTrendPoint {
 
 // writeMRRPlansCSV writes the per-plan MRR table as a CSV attachment. Uses
 // encoding/csv so free-text plan names with commas/quotes stay one column.
-func writeMRRPlansCSV(ctx context.Context, w http.ResponseWriter, plans []mrrPlan) {
+//
+// displayCurrency is "" for a native (unconverted) report -- the header and
+// every row stay EXACTLY as before this feature. When non-empty, a
+// "currency" and "rateDate" column are appended (the same value on every
+// row -- MRR converts the whole response at ONE rate), so two downloads of
+// the same report minutes apart are distinguishable instead of silently
+// differing by the day's FX rate with nothing in the file saying so (fix
+// round 1, I2).
+func writeMRRPlansCSV(ctx context.Context, w http.ResponseWriter, plans []mrrPlan, displayCurrency, rateDate string) {
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", `attachment; filename="mrr.csv"`)
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"plan", "activeSubs", "mrrCents", "pctOfTotal"})
+	header := []string{"plan", "activeSubs", "mrrCents", "pctOfTotal"}
+	if displayCurrency != "" {
+		header = append(header, "currency", "rateDate")
+	}
+	_ = cw.Write(header)
 	for _, p := range plans {
-		_ = cw.Write([]string{
+		row := []string{
 			p.PlanName,
 			strconv.Itoa(p.ActiveSubs),
 			strconv.FormatInt(p.MrrCents, 10),
 			strconv.FormatFloat(p.PctOfTotal, 'f', 4, 64),
-		})
+		}
+		if displayCurrency != "" {
+			row = append(row, displayCurrency, rateDate)
+		}
+		_ = cw.Write(row)
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil {

@@ -2,6 +2,10 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"sort"
+	"testing"
 	"time"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
@@ -63,4 +67,29 @@ func (f *fakeCurrencyConverter) convert(cents int64, from, to string) (*currency
 		Rate:        f.rate,
 		Source:      f.source,
 	}, nil
+}
+
+// assertExactKeySet decodes body as a top-level JSON object and fails unless
+// its key set is EXACTLY want (order-independent). A substring/jsonHasKey
+// check alone proves a named key's absence but says nothing about an
+// unexpected one sneaking in next to it -- verified by mutation (fix round
+// 1, I3): adding an unconditional new key to an unconverted response passed
+// every one of this package's prior "no new keys" checks. Comparing the
+// full sorted key set is what catches that.
+func assertExactKeySet(t *testing.T, body string, want []string) {
+	t.Helper()
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	got := make([]string, 0, len(m))
+	for k := range m {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	wantSorted := append([]string(nil), want...)
+	sort.Strings(wantSorted)
+	if !reflect.DeepEqual(got, wantSorted) {
+		t.Errorf("response key set = %v, want exactly %v", got, wantSorted)
+	}
 }

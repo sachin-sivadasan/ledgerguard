@@ -62,6 +62,13 @@ type earningsCharge struct {
 	NetCents      int64  `json:"netCents"`
 	Status        string `json:"status"`
 	AvailableDate string `json:"availableDate"`
+	// RateDate is the basis of THIS row's own ?display_currency= conversion,
+	// present only when one happened. Every charge is converted via
+	// ConvertFlow at its OWN transaction date, so rows can genuinely carry
+	// different rate dates (a holiday gap, a weekend) -- a single top-level
+	// rate_date would be "one label over heterogeneous data" (fix round 1,
+	// I1), so the basis travels on the row it actually describes.
+	RateDate string `json:"rateDate,omitempty"`
 }
 
 // earningsReport is the full JSON contract for the Earnings report.
@@ -75,15 +82,11 @@ type earningsReport struct {
 	// ChargesTotal is the full row count before ?limit/?offset paging, so the
 	// report preview and the dedicated charges page can show "N of M" / page.
 	ChargesTotal int64 `json:"chargesTotal"`
-	// RateDate and Source are the basis of a ?display_currency= conversion,
-	// present only when one happened. Every charge was converted at ITS OWN
-	// transaction date (ConvertFlow), so rows can carry different rates;
-	// RateDate/Source here report the FIRST row's rate as a representative
-	// basis, not a single rate for the whole report (Task 4e brief --
-	// earnings are realised flows, unlike the MRR report's single
-	// period-end rate).
-	RateDate string `json:"rate_date,omitempty"`
-	Source   string `json:"source,omitempty"`
+	// Source is the data source behind a ?display_currency= conversion,
+	// present only when one happened. Constant across the response -- one
+	// provider answers every lookup -- unlike the rate_date, which lives on
+	// each charge (see earningsCharge.RateDate, fix round 1, I1).
+	Source string `json:"source,omitempty"`
 }
 
 // GetEarningsReport returns the Earnings report for an app.
@@ -128,7 +131,8 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 	// per-status buckets reconcile with the (converted) table exactly as they
 	// do natively (Task 4e brief).
 	displayCurrency := requestedDisplayCurrency(r)
-	var rateDate, source string
+	var source string
+	var rateDates []string // parallel to txs; nil when native (no conversion)
 	if displayCurrency != "" {
 		if h.converter == nil {
 			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
@@ -138,23 +142,30 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
 			return
 		}
-		converted, basis, convErr := convertTransactionsFlow(r.Context(), h.converter, txs, reportCurrencyValue, displayCurrency)
+		// A mixed or partially-unknown source currency must 503 the WHOLE
+		// report rather than convert every row at the first row's rate
+		// (fix round 1, C1) -- a re-priced or partial report is worse than
+		// no report. service.CurrencyBreakdown is exactly this question,
+		// exported for this reason.
+		if known, unknown := service.CurrencyBreakdown(txs); unknown > 0 || len(known) > 1 {
+			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
+			return
+		}
+		converted, convertedRateDates, convSource, convErr := convertTransactionsFlow(r.Context(), h.converter, txs, displayCurrency)
 		if convErr != nil {
 			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
 			return
 		}
 		txs = converted
+		rateDates = convertedRateDates
+		source = convSource
 		reportCurrencyValue = displayCurrency
-		if basis != nil {
-			rateDate = basis.rateDate
-			source = basis.source
-		}
 	}
 
 	calc := service.NewEarningsCalculator()
 	summary := calc.SummarizeEarnings(txs)
 
-	allCharges := buildEarningsCharges(txs)
+	allCharges := buildEarningsCharges(txs, rateDates)
 	report := earningsReport{
 		Currency:         reportCurrencyValue,
 		NetEarningsCents: summary.TotalCents(),
@@ -163,13 +174,15 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 		PaidOutCents:     summary.PaidOutCents,
 		Charges:          allCharges,
 		ChargesTotal:     int64(len(allCharges)),
-		RateDate:         rateDate,
 		Source:           source,
 	}
 
-	// CSV exports the full table (all rows), regardless of paging.
+	// CSV exports the full table (all rows), regardless of paging. The
+	// currency/rateDate columns appear only when display_currency was
+	// requested -- the native CSV stays byte-identical to before (fix
+	// round 1, I2).
 	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
-		writeEarningsChargesCSV(r.Context(), w, allCharges)
+		writeEarningsChargesCSV(r.Context(), w, allCharges, displayCurrency)
 		return
 	}
 
@@ -198,21 +211,30 @@ func earningsCurrency(txs []*entity.Transaction) string {
 	return reportCurrency(txs)
 }
 
-// earningsConversionBasis is the rate_date/source pair reported for a
-// ?display_currency= conversion -- the first charge's rate, used as a
-// representative basis since ConvertFlow prices each row at its OWN
-// transaction date and rows can genuinely differ.
-type earningsConversionBasis struct {
-	rateDate string
-	source   string
-}
-
 // convertTransactionsFlow converts GrossAmountCents and NetAmountCents on
-// every transaction via ConvertFlow, each at ITS OWN CreatedAt (the realised
-// transaction date) -- never a single period-end rate. Returns NEW
-// transaction copies; it never mutates the caller's slice, since the
-// un-converted transactions may still be needed (e.g. a future caller) and a
-// shared backing array would make that unsafe.
+// every transaction via ConvertFlow, each at ITS OWN TransactionDate -- the
+// business/realised date Shopify reports, NOT CreatedAt (the record-insert
+// timestamp set to time.Now() by both Transaction constructors, and reset to
+// roughly "now" for every row on every ledger rebuild). Using CreatedAt here
+// collapsed ConvertFlow into ConvertAtPeriodEnd in all but name and violated
+// the project's own "CreatedAt is not a business date" rule (fix round 1,
+// C2).
+//
+// Each row converts using ITS OWN tx.Currency, not a single currency shared
+// across the call (fix round 1, C1) -- the caller is responsible for
+// rejecting a mixed/partially-unknown currency set (service.CurrencyBreakdown)
+// BEFORE calling this, so by the time we get here every row is known to
+// share one currency and `tx.Currency == to`'s identity path never actually
+// diverges from passing a single `from`; the per-row read is what makes that
+// an invariant this function enforces rather than one the caller merely
+// hopes holds.
+//
+// Returns NEW transaction copies (never mutates the caller's slice) plus a
+// PARALLEL rateDate slice -- one rate_date per row, since ConvertFlow can
+// legitimately land on a different trading day per transaction date (a
+// weekend, a holiday gap) -- and the single data SOURCE string, which IS
+// safe to treat as one value: one provider (frankfurter/ecb) answers every
+// lookup in a call.
 //
 // Stops and returns the first error: a conversion failure must 503 the whole
 // report, not silently skip one row while converting the rest (brief req. 3).
@@ -220,36 +242,33 @@ func convertTransactionsFlow(
 	ctx context.Context,
 	conv CurrencyConverter,
 	txs []*entity.Transaction,
-	from, to string,
-) ([]*entity.Transaction, *earningsConversionBasis, error) {
-	out := make([]*entity.Transaction, len(txs))
-	var basis *earningsConversionBasis
+	to string,
+) (converted []*entity.Transaction, rateDates []string, source string, err error) {
+	converted = make([]*entity.Transaction, len(txs))
+	rateDates = make([]string, len(txs))
 
 	for i, tx := range txs {
-		grossConverted, err := conv.ConvertFlow(ctx, tx.GrossAmountCents, from, to, tx.CreatedAt)
-		if err != nil {
-			return nil, nil, err
+		grossConverted, convErr := conv.ConvertFlow(ctx, tx.GrossAmountCents, tx.Currency, to, tx.TransactionDate)
+		if convErr != nil {
+			return nil, nil, "", convErr
 		}
-		netConverted, err := conv.ConvertFlow(ctx, tx.NetAmountCents, from, to, tx.CreatedAt)
-		if err != nil {
-			return nil, nil, err
+		netConverted, convErr := conv.ConvertFlow(ctx, tx.NetAmountCents, tx.Currency, to, tx.TransactionDate)
+		if convErr != nil {
+			return nil, nil, "", convErr
 		}
 
-		converted := *tx
-		converted.GrossAmountCents = grossConverted.AmountCents
-		converted.NetAmountCents = netConverted.AmountCents
-		converted.Currency = to
-		out[i] = &converted
-
-		if basis == nil {
-			basis = &earningsConversionBasis{
-				rateDate: netConverted.RateDate.Format(dateLayout),
-				source:   netConverted.Source,
-			}
+		c := *tx
+		c.GrossAmountCents = grossConverted.AmountCents
+		c.NetAmountCents = netConverted.AmountCents
+		c.Currency = to
+		converted[i] = &c
+		rateDates[i] = netConverted.RateDate.Format(dateLayout)
+		if source == "" {
+			source = netConverted.Source
 		}
 	}
 
-	return out, basis, nil
+	return converted, rateDates, source, nil
 }
 
 // isKnownEarningsStatus reports whether a status is one of the three recognized
@@ -288,10 +307,21 @@ func formatReportDate(t time.Time) string {
 // buildEarningsCharges converts each transaction to a report row, sorted by charge
 // date (CreatedAt) descending. Initialized with make so an empty set serializes []
 // rather than null.
-func buildEarningsCharges(txs []*entity.Transaction) []earningsCharge {
+//
+// rateDates, when non-nil, is a PARALLEL slice (same length/order as txs)
+// carrying the ConvertFlow rate_date used for that row's own conversion --
+// nil for a native (unconverted) report. It is read by index BEFORE the
+// sort below, so each date travels with its own row's struct value through
+// the reordering rather than needing to be re-matched afterwards.
+//
+// Date still reads tx.CreatedAt, not tx.TransactionDate -- the same
+// record-date-as-business-date mistake fixed in convertTransactionsFlow
+// (fix round 1, C2), but pre-existing and out of scope for this round per
+// the coordinator's note: it needs its own change and its own test.
+func buildEarningsCharges(txs []*entity.Transaction, rateDates []string) []earningsCharge {
 	charges := make([]earningsCharge, 0, len(txs))
-	for _, tx := range txs {
-		charges = append(charges, earningsCharge{
+	for i, tx := range txs {
+		c := earningsCharge{
 			Date:          formatReportDate(tx.CreatedAt),
 			Domain:        tx.MyshopifyDomain,
 			ShopName:      tx.ShopName,
@@ -299,7 +329,11 @@ func buildEarningsCharges(txs []*entity.Transaction) []earningsCharge {
 			NetCents:      tx.NetAmountCents,
 			Status:        earningsStatusLabel(tx.EarningsStatus),
 			AvailableDate: formatReportDate(tx.AvailableDate),
-		})
+		}
+		if rateDates != nil {
+			c.RateDate = rateDates[i]
+		}
+		charges = append(charges, c)
 	}
 	sort.SliceStable(charges, func(i, j int) bool {
 		return charges[i].Date > charges[j].Date
@@ -329,14 +363,25 @@ func earningsStatusLabel(status entity.EarningsStatus) string {
 
 // writeEarningsChargesCSV writes the per-charge table as a CSV attachment. Uses
 // encoding/csv so free-text shop names/domains with commas/quotes stay one column.
-func writeEarningsChargesCSV(ctx context.Context, w http.ResponseWriter, charges []earningsCharge) {
+//
+// displayCurrency is "" for a native (unconverted) report -- the header and
+// every row stay EXACTLY as before this feature, so an existing CSV consumer
+// is unaffected. When non-empty, a "currency" and "rateDate" column are
+// appended, so two downloads of the same report minutes apart (one native,
+// one converted) are distinguishable instead of silently differing by the
+// day's FX rate with nothing in the file saying so (fix round 1, I2).
+func writeEarningsChargesCSV(ctx context.Context, w http.ResponseWriter, charges []earningsCharge, displayCurrency string) {
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", `attachment; filename="earnings.csv"`)
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"date", "store", "domain", "gross", "net", "status", "availableDate"})
+	header := []string{"date", "store", "domain", "gross", "net", "status", "availableDate"}
+	if displayCurrency != "" {
+		header = append(header, "currency", "rateDate")
+	}
+	_ = cw.Write(header)
 	for _, c := range charges {
-		_ = cw.Write([]string{
+		row := []string{
 			c.Date,
 			c.ShopName,
 			c.Domain,
@@ -344,7 +389,11 @@ func writeEarningsChargesCSV(ctx context.Context, w http.ResponseWriter, charges
 			strconv.FormatInt(c.NetCents, 10),
 			c.Status,
 			c.AvailableDate,
-		})
+		}
+		if displayCurrency != "" {
+			row = append(row, displayCurrency, c.RateDate)
+		}
+		_ = cw.Write(row)
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil {

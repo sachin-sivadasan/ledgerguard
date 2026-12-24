@@ -47,15 +47,20 @@ func TestGetLatestMetrics_NoDisplayCurrencyIsUnchanged(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
+	// Exact key set, not just the absence of rate_date/source: a mutation
+	// adding an unconditional, unrelated new key to the response would pass
+	// a presence-only check (fix round 1, I3). This is the only check in
+	// this test that would catch it.
+	assertExactKeySet(t, rec.Body.String(), []string{
+		"app_id", "currency",
+		"active_mrr_cents", "revenue_at_risk_cents", "usage_revenue_cents", "total_revenue_cents",
+		"renewal_success_rate",
+		"safe_count", "one_cycle_missed_count", "two_cycles_missed_count", "churned_count",
+	})
+
 	var resp map[string]interface{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
-	}
-	if _, ok := resp["rate_date"]; ok {
-		t.Error("rate_date must not appear when display_currency was not requested")
-	}
-	if _, ok := resp["source"]; ok {
-		t.Error("source must not appear when display_currency was not requested")
 	}
 	if resp["currency"] != "USD" {
 		t.Errorf("currency = %v, want USD (native, unconverted)", resp["currency"])

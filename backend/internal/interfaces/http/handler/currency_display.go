@@ -40,6 +40,14 @@ const (
 	msgCurrencyConverterUnavailable = "currency conversion is not available right now"
 	msgSourceCurrencyUnknown        = "cannot convert: the source currency for this report is unknown"
 	msgExchangeRateUnavailable      = "exchange rate unavailable for the requested display currency"
+	// msgMixedSourceCurrency is 503'd when the underlying rows do not all
+	// share one currency (some unknown, or genuinely different currencies).
+	// Converting every row at one row's rate would silently re-price the
+	// others under a currency they were never denominated in -- the worst
+	// outcome this feature exists to avoid (fix round 1, C1) -- so a mixed
+	// or partially-unknown set refuses the whole report rather than convert
+	// it partially or incorrectly.
+	msgMixedSourceCurrency = "cannot convert: this report mixes more than one source currency"
 )
 
 // requestedDisplayCurrency reads ?display_currency=, trimmed. "" means the

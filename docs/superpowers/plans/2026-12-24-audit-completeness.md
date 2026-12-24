@@ -165,7 +165,27 @@ and which do not"** — the most destructive one did not, and that is the findin
       reason
 - [ ] Citation check; README row; commit
 
-### Task 6: Verify and PR
+### Task 6: Exam-style questions, so the operator can learn this
+
+The operator is the only admin and did not write most of this hardening. A security control
+nobody understands is a control nobody maintains, so the questions are part of the work, not
+an extra.
+
+- [ ] **Write certification-exam-style multiple-choice questions** covering this plan's
+      changes, at four levels — basic (what a thing is), general (why it is built that way),
+      advanced (a non-obvious consequence), superadvanced (where the textbook answer is wrong
+      *for this codebase* and why).
+- [ ] **Every question grounded in this repo** — a real defect and why the obvious fix was
+      wrong, a real ADR with its rejected alternative, a real constraint the code works
+      around. A question answerable from general security knowledge teaches nothing about
+      this product.
+- [ ] **Four plausible options each**, one best answer, at least one distractor being the
+      answer a competent engineer would give *without* knowing this codebase. A wrong option
+      nobody would pick teaches nothing.
+- [ ] **Store them** in `docs/learning/security-hardening-questions.md` with the answers and
+      the `file:line` reasoning, so they survive the session.
+
+### Task 7: Verify and PR
 
 - [ ] `go build`, `go vet`, `gofmt -l`, `go test -count=1 ./internal/...` **gated on exit code**
 - [ ] `errcheck` over the changed packages — it is the linter that would have flagged the 11

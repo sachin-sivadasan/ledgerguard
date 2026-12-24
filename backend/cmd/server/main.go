@@ -801,10 +801,13 @@ func run() error {
 	// action in the product came to have no record. ResetAppData now writes
 	// (inside its own transaction, in the repository), and this serves the read.
 	var auditHandler *handler.AuditHandler
+	var platformAuditService *appservice.AuditService
 	if db != nil {
 		platformAuditRepo := persistence.NewPostgresAuditLogRepository(db.Pool)
-		auditHandler = handler.NewAuditHandler(
-			appservice.NewAuditService(platformAuditRepo))
+		// Hoisted to a variable rather than constructed inline: the admin
+		// handler needs the same service to record its cross-tenant actions.
+		platformAuditService = appservice.NewAuditService(platformAuditRepo)
+		auditHandler = handler.NewAuditHandler(platformAuditService)
 		// audit_log had no pruner while the other two audit tables did, so it
 		// grew without bound regardless of AUDIT_RETENTION_DAYS.
 		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
@@ -816,6 +819,12 @@ func run() error {
 	var adminHandler *handler.AdminHandler
 	if adminRepo != nil {
 		adminHandler = handler.NewAdminHandler(adminRepo)
+		// Every /admin route is cross-tenant. Without this the mutating ones
+		// refuse outright and the reads log that they went unrecorded — a
+		// deliberate choice over letting them run silently unaudited.
+		if platformAuditService != nil {
+			adminHandler.WithAuditor(platformAuditService)
+		}
 		if notificationScheduler != nil {
 			adminHandler.WithNotificationScheduler(notificationScheduler)
 		}

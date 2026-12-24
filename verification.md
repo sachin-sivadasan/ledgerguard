@@ -822,3 +822,21 @@ subsumed every case written.
 Also corrected: a comment justifying `FindPage`'s tiebreak by claiming `ResetAppData` writes
 several rows per transaction (it writes one), and seven stale `file:line` citations in the
 derivation that Task 5's citation check should have caught.
+
+## 2026-12-24 — Audit the platform-admin surface (ADR-065)
+
+Plan: `docs/superpowers/plans/2026-12-24-audit-the-admin-surface.md`
+
+- [x] Every exported `AdminHandler` HTTP handler audits or is exempt with a reason
+      (`TestEveryAdminHandlerAudits`, AST-based, discovers by signature).
+- [x] A failed audit write fails `RebuildReadModel` and both platform-wide triggers (500).
+- [x] No auditor configured → 503; no resolvable actor → 401. Neither runs the action.
+- [x] A failed audit write does **not** fail `ListUsers`/`ListBilling`/`ListSyncJobs`/
+      `OnboardingFunnel`.
+- [x] No personal data from a result set reaches `details` — mutation-verified by putting the
+      user list into `details`. **The first version of this test passed under that mutation**
+      (`json.Marshal` over unexported struct fields produced `[{}]`); corrected to `%+v`.
+- [x] The coverage guard goes red when an audit call is **commented out**, not only deleted.
+- [x] Nothing names a rejected token a failed login.
+- [x] `LogSync` is pinned: asynchronous or error-swallowing mutations both fail.
+- [x] `go build ./...`, `go vet ./...`, `gofmt -l`, `go test -count=1 ./internal/...` clean.

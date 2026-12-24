@@ -26,6 +26,19 @@ const (
 	// was a log line.
 	AuditActionAppDataReset AuditAction = "APP_DATA_RESET"
 
+	// Platform-admin actions. Every /admin route is cross-tenant: the actor is
+	// not the owner of the data they are reading or changing, so the action is
+	// recorded whether or not it changed anything.
+	//
+	// ADMIN_READ covers the list endpoints. A read is audited because
+	// RequirePlatformAdmin admits on an email allowlist — one misconfigured env
+	// var or one compromised account is bulk access to every tenant's users and
+	// billing, and until 2026-12-24 that left no record anywhere.
+	AuditActionAdminRead             AuditAction = "ADMIN_READ"
+	AuditActionAdminRebuildReadModel AuditAction = "ADMIN_REBUILD_READ_MODEL"
+	AuditActionAdminTriggerCatchup   AuditAction = "ADMIN_TRIGGER_CATCHUP"
+	AuditActionAdminTriggerSummary   AuditAction = "ADMIN_TRIGGER_SUMMARY"
+
 	// App actions
 	AuditActionAppSelect   AuditAction = "APP_SELECT"
 	AuditActionAppDeselect AuditAction = "APP_DESELECT"
@@ -67,6 +80,10 @@ const (
 	AuditResourceAPIKey       AuditResourceType = "API_KEY"
 	AuditResourceSettings     AuditResourceType = "SETTINGS"
 	AuditResourceWebhook      AuditResourceType = "WEBHOOK"
+
+	// AuditResourcePlatform is the resource for actions that are not scoped to
+	// one tenant's row — admin list reads and platform-wide triggers.
+	AuditResourcePlatform AuditResourceType = "PLATFORM"
 )
 
 // AuditLog represents an audit trail entry for compliance and debugging

@@ -5017,3 +5017,45 @@ important table, inert.
 - **The CIS 8.10 citation was softened** wherever it appeared. The "90 days hot / 1 year cold"
   framing is a best-practice overlay, not the safeguard's own text (our own reference copy
   states it two different ways). The 180-day argument stands on the backup gap instead.
+
+## 2026-12-24 — Every cross-tenant admin action now records itself
+
+`AdminHandler` has eight handlers and **every one of them is cross-tenant** — the caller is not
+the owner of the data. Exactly one wrote a record: `ResetAppData`, added days earlier under
+ADR-064. `ListUsers` and `ListBilling` are bulk personal-data access by a non-owner and left no
+trace in any system.
+
+That matters more than it sounds because `RequirePlatformAdmin` admits on an **email allowlist**.
+One misconfigured env var, or one compromised Google account, is full cross-tenant read of every
+user and every tenant's billing — previously unrecorded anywhere.
+
+- `AdminAuditor`, a narrow seam over `AuditService.LogSync` (the synchronous write, which already
+  existed and had **no test**; it is the only path that can tell a caller the record was not
+  written).
+- **Mutations refuse when they cannot be recorded** — 500 on a failed write, 503 with no auditor,
+  401 with no resolvable actor. "It happened" and "we know who did it" have to be the same
+  statement for a cross-tenant change.
+- **Reads proceed and log loudly.** The asymmetry is deliberate and commented as such: refusing a
+  list because a bookkeeping insert failed turns a fault into an outage.
+- `details` carries the query **shape** — endpoint, result count, filters — never the results. The
+  record of an access must not become a second, longer-lived copy of what the access exposed.
+- `TestEveryAdminHandlerAudits` discovers handlers by their `(ResponseWriter, *Request)` signature
+  and parses the **AST**, so it catches a ninth handler and it catches an audit call that has been
+  **commented out** — the shape that slipped past #174's text-matching guard.
+
+### What this is not
+
+Non-admin audit writes are **best-effort**: `AuditService.Log` spawns an unsupervised goroutine
+with `context.Background()` and swallows the error, so a row can be lost on shutdown with nobody
+told. Combined with the 180-day prune, the honest description is *a best-effort activity record
+retained 180 days, with a durable record of platform-admin actions inside it* — not "an audit
+trail". Written down because the two previous plans in this area were both withdrawn for making a
+claim the code did not support.
+
+### Also found, not built
+
+A planned login-auditing feature was withdrawn on review before any code was written — see
+`docs/superpowers/plans/2026-12-24-audit-the-events-that-matter-WITHDRAWN.md`. Of 15 `Log*`
+helpers on `AuditService`, 12 still have no caller. The backend **cannot** see a failed password:
+Firebase authenticates the client directly, so nothing named a "failed login" can honestly exist
+here.

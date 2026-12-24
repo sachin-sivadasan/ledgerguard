@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/scheduler"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
@@ -21,12 +22,98 @@ type ReadModelRebuilder interface {
 	RebuildForApp(ctx context.Context, appID uuid.UUID) error
 }
 
+// AdminAuditor records an admin action durably, and says so when it cannot.
+//
+// Narrow on purpose: the synchronous write is the only thing this package needs
+// from AuditService, and depending on the whole service would invite a handler
+// to reach for the fire-and-forget Log instead. Satisfied by
+// *service.AuditService.
+type AdminAuditor interface {
+	LogSync(ctx context.Context, userID *uuid.UUID, action entity.AuditAction,
+		resourceType entity.AuditResourceType, resourceID *uuid.UUID,
+		details map[string]any, ipAddress, userAgent string) error
+}
+
 // AdminHandler serves admin dashboard endpoints.
 type AdminHandler struct {
 	adminRepo        repository.AdminRepository
 	notifSched       *scheduler.NotificationScheduler
 	catchupSched     *scheduler.DailyCatchupScheduler
 	readModelBuilder ReadModelRebuilder
+	auditor          AdminAuditor
+}
+
+// WithAuditor supplies the audit sink for the admin surface.
+func (h *AdminHandler) WithAuditor(a AdminAuditor) *AdminHandler {
+	h.auditor = a
+	return h
+}
+
+// auditOrRefuse records a MUTATING admin action and reports whether the caller
+// may proceed. It writes the response itself when it refuses.
+//
+// Writing "who did this" is part of doing it. A platform-wide trigger or a
+// read-model rewrite that happened with no record is indistinguishable
+// afterwards from one that never happened, so an unrecordable action does not
+// run. A nil auditor is the same answer: not wired is not a reason to act
+// unrecorded.
+func (h *AdminHandler) auditOrRefuse(w http.ResponseWriter, r *http.Request,
+	action entity.AuditAction, resourceType entity.AuditResourceType,
+	resourceID *uuid.UUID, details map[string]any) bool {
+
+	user := middleware.UserFromContext(r.Context())
+	if user == nil {
+		// In production AuthMW + AdminMW make this unreachable; the handler
+		// must not depend on that. A record naming nobody is not a record.
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		return false
+	}
+	if h.auditor == nil {
+		logging.FromContext(r.Context()).Error("admin action refused: no auditor configured",
+			zap.String("action", string(action)), zap.String("actor", user.Email))
+		writeJSONError(w, http.StatusServiceUnavailable, "audit sink not configured")
+		return false
+	}
+	if err := h.auditor.LogSync(r.Context(), &user.ID, action, resourceType,
+		resourceID, details, r.RemoteAddr, r.UserAgent()); err != nil {
+		logging.FromContext(r.Context()).Error("admin action refused: audit write failed",
+			zap.String("action", string(action)), zap.String("actor", user.Email), zap.Error(err))
+		writeJSONError(w, http.StatusInternalServerError, "failed to record the action")
+		return false
+	}
+	return true
+}
+
+// auditRead records a cross-tenant admin READ. It never blocks the read.
+//
+// The asymmetry with auditOrRefuse is deliberate, and a later reader will
+// otherwise "fix" it: refusing a destructive action we cannot record loses
+// nothing, while refusing a list because the audit insert failed turns a
+// bookkeeping fault into an outage. The read is logged loudly instead.
+//
+// details carries the SHAPE of the query — which endpoint, how many records
+// came back, any filter — and never the records. "Admin read 412 users" is the
+// evidence; the 412 users are the thing being protected.
+func (h *AdminHandler) auditRead(r *http.Request, endpoint string, resultCount int,
+	filters map[string]any) {
+
+	user := middleware.UserFromContext(r.Context())
+	if user == nil || h.auditor == nil {
+		logging.FromContext(r.Context()).Warn("cross-tenant admin read not audited",
+			zap.String("endpoint", endpoint),
+			zap.Bool("actor_resolved", user != nil),
+			zap.Bool("auditor_configured", h.auditor != nil))
+		return
+	}
+	details := map[string]any{"endpoint": endpoint, "result_count": resultCount}
+	for k, v := range filters {
+		details[k] = v
+	}
+	if err := h.auditor.LogSync(r.Context(), &user.ID, entity.AuditActionAdminRead,
+		entity.AuditResourcePlatform, nil, details, r.RemoteAddr, r.UserAgent()); err != nil {
+		logging.FromContext(r.Context()).Error("cross-tenant admin read not audited",
+			zap.String("endpoint", endpoint), zap.String("actor", user.Email), zap.Error(err))
+	}
 }
 
 func NewAdminHandler(adminRepo repository.AdminRepository) *AdminHandler {
@@ -48,6 +135,8 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.auditRead(r, "admin/users", len(users), nil)
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"users": users,
@@ -63,6 +152,10 @@ func (h *AdminHandler) OnboardingFunnel(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusInternalServerError, "failed to fetch onboarding funnel")
 		return
 	}
+
+	// An aggregate, so no row count to report; audited anyway because it is
+	// still a cross-tenant read by a non-owner.
+	h.auditRead(r, "admin/onboarding", 0, nil)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(funnel)
@@ -84,6 +177,8 @@ func (h *AdminHandler) ListSyncJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.auditRead(r, "admin/sync", len(jobs), map[string]any{"limit": limit})
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"jobs":  jobs,
@@ -99,6 +194,8 @@ func (h *AdminHandler) ListBilling(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to fetch billing subscriptions")
 		return
 	}
+
+	h.auditRead(r, "admin/billing", len(subs), nil)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -202,6 +299,11 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerSummary,
+		entity.AuditResourcePlatform, nil, map[string]any{"hour": hour}) {
+		return
+	}
+
 	usersNotified := h.notifSched.RunForHour(r.Context(), hour)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -236,6 +338,11 @@ func (h *AdminHandler) RebuildReadModel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if !h.auditOrRefuse(w, r, entity.AuditActionAdminRebuildReadModel,
+		entity.AuditResourceApp, &appID, nil) {
+		return
+	}
+
 	if err := h.readModelBuilder.RebuildForApp(r.Context(), appID); err != nil {
 		logging.FromContext(r.Context()).Error("rebuild read model failed", zap.String("app_id", appID.String()), zap.Error(err))
 		writeJSONError(w, http.StatusInternalServerError, "failed to rebuild read model")
@@ -265,6 +372,11 @@ func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Reques
 			writeJSONError(w, http.StatusBadRequest, "lookback_days must be 1-30")
 			return
 		}
+	}
+
+	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerCatchup,
+		entity.AuditResourcePlatform, nil, map[string]any{"lookback_days": lookbackDays}) {
+		return
 	}
 
 	jobCount := h.catchupSched.RunOnce(r.Context(), lookbackDays)

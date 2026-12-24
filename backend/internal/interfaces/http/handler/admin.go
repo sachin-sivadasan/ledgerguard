@@ -116,16 +116,28 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Destructive and cross-tenant: an operator can reset any app, so record who
-	// did it. This is the only audit trail for the deletion.
-	actor := "unknown"
-	if user := middleware.UserFromContext(r.Context()); user != nil {
-		actor = user.Email
+	// Destructive, cross-tenant and irreversible, so it must name who did it.
+	//
+	// This used to fall back to actor = "unknown" and log it, with the comment
+	// "This is the only audit trail for the deletion" — which was true, and the
+	// problem: log lines rotate, live in no audit table, and are the first thing
+	// lost when the host is rebuilt. The repository now writes an audit_log row
+	// inside the same transaction as the deletes.
+	//
+	// No identified actor means no deletion. In production the route sits behind
+	// AuthMW + AdminMW so this cannot happen, but the handler must not rely on
+	// that: a deletion record naming nobody is not an audit trail.
+	user := middleware.UserFromContext(r.Context())
+	if user == nil {
+		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		return
 	}
+	actor := user.Email
+
 	logging.FromContext(r.Context()).Warn("admin reset app data requested",
 		zap.String("actor", actor), zap.String("app_id", appID.String()))
 
-	deleted, err := h.adminRepo.ResetAppData(r.Context(), appID)
+	deleted, err := h.adminRepo.ResetAppData(r.Context(), appID, user.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("reset app data failed", zap.String("app_id", appID.String()), zap.Error(err))
 		writeJSONError(w, http.StatusInternalServerError, "failed to reset app data")

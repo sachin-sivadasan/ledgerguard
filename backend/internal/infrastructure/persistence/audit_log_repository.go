@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 )
@@ -18,20 +19,22 @@ func NewPostgresAuditLogRepository(pool *pgxpool.Pool) *PostgresAuditLogReposito
 	return &PostgresAuditLogRepository{pool: pool}
 }
 
-func (r *PostgresAuditLogRepository) Create(ctx context.Context, log *entity.AuditLog) error {
-	query := `
+// auditLogInsertSQL is shared by Create and insertAuditLogTx so the column list
+// cannot drift between the pooled and the transactional path.
+const auditLogInsertSQL = `
 		INSERT INTO audit_log (
 			id, user_id, action, resource_type, resource_id,
 			details, ip_address, user_agent, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	`
 
+// auditLogArgs flattens an entry for either path.
+func auditLogArgs(log *entity.AuditLog) []any {
 	detailsJSON, err := json.Marshal(log.Details)
 	if err != nil {
 		detailsJSON = []byte("{}")
 	}
-
-	_, err = r.pool.Exec(ctx, query,
+	return []any{
 		log.ID,
 		log.UserID,
 		string(log.Action),
@@ -41,8 +44,30 @@ func (r *PostgresAuditLogRepository) Create(ctx context.Context, log *entity.Aud
 		log.IPAddress,
 		log.UserAgent,
 		log.CreatedAt,
-	)
+	}
+}
 
+func (r *PostgresAuditLogRepository) Create(ctx context.Context, log *entity.AuditLog) error {
+	_, err := r.pool.Exec(ctx, auditLogInsertSQL, auditLogArgs(log)...)
+	return err
+}
+
+// insertAuditLogTx writes an audit entry on an EXISTING transaction, so the row
+// shares the fate of whatever it records.
+//
+// A package-level function on pgx.Tx rather than a method on the domain
+// repository interface, deliberately: that interface imports only context,
+// time, uuid and entity, and a pgx.Tx parameter would put a database driver in
+// the domain layer — CLAUDE.md §3 says the domain has ZERO external
+// dependencies. It would also buy nothing, since the interface has one
+// implementation and no mocks.
+//
+// Its only caller is PostgresAdminRepository.ResetAppData. Do not generalise it
+// without deciding how transactions cross repository boundaries, which this
+// codebase currently never does — there is not one pgx.Tx in any repository
+// signature.
+func insertAuditLogTx(ctx context.Context, tx pgx.Tx, log *entity.AuditLog) error {
+	_, err := tx.Exec(ctx, auditLogInsertSQL, auditLogArgs(log)...)
 	return err
 }
 
@@ -94,6 +119,36 @@ func (r *PostgresAuditLogRepository) FindByAction(ctx context.Context, action en
 	`
 
 	rows, err := r.pool.Query(ctx, query, string(action), from, to, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return r.scanLogs(rows)
+}
+
+// FindPage is FindRecent with an offset and a stable tiebreak.
+//
+// ORDER BY created_at DESC, id — not created_at alone.
+//
+// Without a total order, Postgres may return tied rows in a different order
+// between two queries, so an offset-paged reader can see a row twice or miss
+// one. The id is arbitrary but total, which is all that is needed.
+//
+// Corrected 2026-12-24: this comment claimed ties are common because
+// "ResetAppData writes several rows in one transaction". It writes exactly
+// ONE. The tiebreak is still right — ties are possible whenever two actions
+// land in the same clock tick — but the reason given was invented.
+func (r *PostgresAuditLogRepository) FindPage(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error) {
+	query := `
+		SELECT id, user_id, action, resource_type, resource_id,
+		       details, ip_address, user_agent, created_at
+		FROM audit_log
+		ORDER BY created_at DESC, id
+		LIMIT $1 OFFSET $2
+	`
+
+	rows, err := r.pool.Query(ctx, query, limit, offset)
 	if err != nil {
 		return nil, err
 	}

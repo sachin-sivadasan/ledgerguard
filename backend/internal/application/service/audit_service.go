@@ -129,10 +129,15 @@ func (s *AuditService) LogSyncComplete(ctx context.Context, userID *uuid.UUID, a
 	s.Log(ctx, userID, entity.AuditActionSyncComplete, entity.AuditResourceApp, &appID, details, ipAddress, userAgent)
 }
 
-// LogSyncFailed logs a failed sync operation
+// LogSyncFailed logs a failed sync operation.
+//
+// The message is redacted before it is stored. It used to be written raw, and
+// Shopify Partner API errors carry the request URL - which carries an access
+// token. A key denylist cannot catch that: the secret is in the VALUE, under
+// the key "error".
 func (s *AuditService) LogSyncFailed(ctx context.Context, userID *uuid.UUID, appID uuid.UUID, errorMsg string, ipAddress, userAgent string) {
 	details := map[string]any{
-		"error": errorMsg,
+		"error": RedactErrorForAudit(errorMsg),
 	}
 	s.Log(ctx, userID, entity.AuditActionSyncFailed, entity.AuditResourceApp, &appID, details, ipAddress, userAgent)
 }
@@ -175,6 +180,19 @@ func (s *AuditService) GetUserActivity(ctx context.Context, userID uuid.UUID, fr
 // GetResourceHistory retrieves audit logs for a resource
 func (s *AuditService) GetResourceHistory(ctx context.Context, resourceType entity.AuditResourceType, resourceID uuid.UUID) ([]*entity.AuditLog, error) {
 	return s.repo.FindByResourceID(ctx, resourceType, resourceID)
+}
+
+// RecentActivity returns recent entries, newest first, with paging.
+//
+// GetRecentActivity below takes no offset, so it can only ever answer "the
+// newest N" — which is why the operator-facing endpoint uses this instead.
+//
+// Offset paging drifts on an append-only table: rows arrive at the top, so a
+// page boundary shifts under a reader between requests. Acceptable for an
+// operator scanning the first pages during an incident; keyset paging (before a
+// given created_at, id) is the fix if that ever matters.
+func (s *AuditService) RecentActivity(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error) {
+	return s.repo.FindPage(ctx, limit, offset)
 }
 
 // GetRecentActivity retrieves the most recent audit logs

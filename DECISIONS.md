@@ -2014,3 +2014,68 @@ without redaction each delivery would write a live credential to a searchable, s
 retained log store. `redactWebhookToken` keeps the prefix and suffix so the route stays
 identifiable, and `TestWebhookTokenIsNotLogged` checks the **whole log record**, not the path
 field alone.
+
+---
+
+## ADR-064 — audit evidence before audit integrity (2026-12-24)
+
+**Status:** Accepted · **Plan:** `docs/superpowers/plans/2026-12-24-audit-evidence.md`
+**Supersedes two withdrawn drafts:** `2026-12-24-append-only-audit-logs.md`,
+`2026-12-24-audit-completeness.md`
+
+### Context
+
+An admin-security review found the audit trail had three problems. Two plans aimed at the
+wrong one before the third aimed at the right one, and the withdrawn reasoning is the more
+useful half of this record.
+
+| Draft | Aimed at | Withdrawn because |
+|---|---|---|
+| 1 | Rows cannot be **altered** | Nothing in the tree had ever altered one. The trigger was bypassable in one statement — the app connects as **cluster superuser** — and FK cascades fire row triggers, so it would have broken organisation, user and API-key deletion in production |
+| 2 | Rows **survive** their subject | Claimed `ON DELETE SET NULL` leaves the id "in the row as a plain value". It nulls the column; that is the mechanism. Also conflated two different audit services, and specified transaction-joining writes when **no repository in this codebase accepts a transaction** |
+| 3 | Rows **exist**, and can be **read** | Shipped |
+
+### Decision
+
+**Existence and legibility before integrity.** Integrity of a record that may never have been
+written is worth nothing; existence without integrity is worth most of the value.
+
+1. `ResetAppData` — the most destructive action in the product, cross-tenant and
+   irreversible — writes an audit row **inside its own transaction**, or nothing is deleted.
+   Its entire prior record was two log lines, and its own comment said so.
+2. `GET /api/v1/admin/audit` — the platform `audit_log`'s **first reader**. Both the
+   repository method and the service wrapper already existed with nothing calling them.
+3. The 11 discarded audit errors in `org_service.go` report.
+4. Error messages are redacted by **shape** before storage, because the existing key denylist
+   cannot catch a token inside a value.
+
+### Why integrity is not merely deferred but withdrawn
+
+The application connects as the Postgres **cluster superuser** —
+`POSTGRES_USER` in the official image is the superuser
+(`deploy/cohost/docker-compose.cohost.yml:15`) and the code default is literally `postgres`
+(`config.go:134`). `SET session_replication_role = 'replica'` disables every trigger in one
+statement. **No in-database control binds the application.** Least privilege is the
+prerequisite and it needs the host rebuild.
+
+### What this deliberately leaves broken, and why
+
+- **`org_audit_log` rows are still cascade-deleted with their org**, including the
+  `org.deleted` row written one statement earlier. `SET NULL` is not the fix (see draft 2);
+  it needs a non-FK snapshot column *and* a reader keyed on it, and until (2) above there was
+  nowhere for such a row to be seen.
+- **`DeleteOrganization` does not refuse on audit failure**, despite the symmetry with (1) —
+  the row it would protect is destroyed by the action it records. Recorded at the call site.
+- **Retention is unchosen.** `AUDIT_RETENTION_DAYS` is 0 and nothing prunes `audit_log`.
+  Against CIS 8.10 that is an absent decision, not a conservative one.
+
+### Evidence, and its limits
+
+Every behavioural change is mutation-proved. Two gaps were found in this work's own tests by
+mutating: the redaction unit tests stayed green when the call site was reverted to raw, and
+removing the Shopify-token pattern changed nothing because another pattern caught every case
+written. Both fixed.
+
+**What cannot be tested here:** the audit row's contents and its atomicity with the deletes.
+There is no database-backed test harness in this project — every persistence test is a regex
+guard over `.sql` files. That is stated in the code rather than listed as a test.

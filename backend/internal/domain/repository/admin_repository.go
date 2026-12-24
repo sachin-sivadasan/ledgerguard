@@ -62,5 +62,8 @@ type AdminRepository interface {
 	GetOnboardingFunnel(ctx context.Context) (*OnboardingFunnel, error)
 	ListSyncJobs(ctx context.Context, limit int) ([]AdminSyncJobRow, error)
 	ListBillingSubscriptions(ctx context.Context) ([]AdminBillingRow, error)
-	ResetAppData(ctx context.Context, appID uuid.UUID) (map[string]int64, error)
+	// ResetAppData deletes every sync artifact for an app and records who did
+	// it. actorID is required, not optional: this is cross-tenant and
+	// irreversible, and a deletion record with no actor names nobody.
+	ResetAppData(ctx context.Context, appID, actorID uuid.UUID) (map[string]int64, error)
 }

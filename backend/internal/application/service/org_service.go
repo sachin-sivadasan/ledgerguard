@@ -51,6 +51,31 @@ type OrgService struct {
 // SetEmailSender wires an email provider for invitation delivery. Until a real
 // provider is configured this stays nil and the invite token is delivered via the
 // API response (the frontend sends it); once set, InviteMember also emails the invite.
+
+// recordAudit writes an org audit entry and reports a failure instead of
+// discarding it.
+//
+// All eleven call sites in this file used to be `s.recordAudit(...)`.
+// LogAction has always returned an error; it was simply thrown away, so an
+// audit write could fail on every org operation and nothing anywhere would say
+// so. A row that may never have been written, with nobody told, is the weak end
+// of an audit trail — weaker than one that could in principle be edited.
+//
+// It logs rather than returning. These are non-destructive operations, and
+// failing a member invite because its audit row did not persist would trade a
+// missing record for a broken product. The one destructive path here —
+// DeleteOrganization — is discussed at its call site and deliberately also only
+// logs.
+func (s *OrgService) recordAudit(ctx context.Context, orgID, actorID uuid.UUID, action, targetType string, targetID *uuid.UUID, metadata map[string]interface{}) {
+	if err := s.auditService.LogAction(ctx, orgID, actorID, action, targetType, targetID, metadata); err != nil {
+		logging.FromContext(ctx).Error("audit write failed; the action proceeded unrecorded",
+			zap.String("action", action),
+			zap.String("org_id", orgID.String()),
+			zap.String("actor_id", actorID.String()),
+			zap.Error(err))
+	}
+}
+
 func (s *OrgService) SetEmailSender(sender domainservice.EmailSender) {
 	s.emailSender = sender
 }
@@ -91,7 +116,7 @@ func (s *OrgService) CreateOrganization(ctx context.Context, name string, creato
 		return nil, err
 	}
 
-	_ = s.auditService.LogAction(ctx, org.ID, creatorID, "org.created", "org", &org.ID, nil)
+	s.recordAudit(ctx, org.ID, creatorID, "org.created", "org", &org.ID, nil)
 
 	return org, nil
 }
@@ -112,13 +137,13 @@ func (s *OrgService) UpdateOrganization(ctx context.Context, org *entity.Organiz
 	if err := s.orgRepo.Update(ctx, org); err != nil {
 		return err
 	}
-	_ = s.auditService.LogAction(ctx, org.ID, actorID, "org.updated", "org", &org.ID, nil)
+	s.recordAudit(ctx, org.ID, actorID, "org.updated", "org", &org.ID, nil)
 	return nil
 }
 
 // DeleteOrganization deletes an org. Only OWNER can do this. CASCADE handles cleanup.
 func (s *OrgService) DeleteOrganization(ctx context.Context, orgID, actorID uuid.UUID) error {
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "org.deleted", "org", &orgID, nil)
+	s.recordAudit(ctx, orgID, actorID, "org.deleted", "org", &orgID, nil)
 	return s.orgRepo.Delete(ctx, orgID)
 }
 
@@ -163,7 +188,7 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, email st
 		return nil, err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, invitedBy, "member.invited", "invitation", &invitation.ID, map[string]interface{}{
+	s.recordAudit(ctx, orgID, invitedBy, "member.invited", "invitation", &invitation.ID, map[string]interface{}{
 		"email": email,
 		"role":  string(role),
 	})
@@ -227,7 +252,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, token string, userID 
 	invitation.Status = valueobject.InvitationStatusAccepted
 	_ = s.invitationRepo.Update(ctx, invitation)
 
-	_ = s.auditService.LogAction(ctx, invitation.OrgID, userID, "member.joined", "member", &member.ID, map[string]interface{}{
+	s.recordAudit(ctx, invitation.OrgID, userID, "member.joined", "member", &member.ID, map[string]interface{}{
 		"role": string(invitation.Role),
 	})
 
@@ -254,7 +279,7 @@ func (s *OrgService) RevokeInvitation(ctx context.Context, orgID, invitationID, 
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "invitation.revoked", "invitation", &invitationID, nil)
+	s.recordAudit(ctx, orgID, actorID, "invitation.revoked", "invitation", &invitationID, nil)
 	return nil
 }
 
@@ -277,7 +302,7 @@ func (s *OrgService) RemoveMember(ctx context.Context, orgID uuid.UUID, targetMe
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "member.removed", "member", &targetMemberID, map[string]interface{}{
+	s.recordAudit(ctx, orgID, actorID, "member.removed", "member", &targetMemberID, map[string]interface{}{
 		"user_id": member.UserID.String(),
 		"role":    string(member.Role),
 	})
@@ -305,7 +330,7 @@ func (s *OrgService) SuspendMember(ctx context.Context, orgID uuid.UUID, targetM
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "member.suspended", "member", &targetMemberID, nil)
+	s.recordAudit(ctx, orgID, actorID, "member.suspended", "member", &targetMemberID, nil)
 	return nil
 }
 
@@ -325,7 +350,7 @@ func (s *OrgService) UnsuspendMember(ctx context.Context, orgID uuid.UUID, targe
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "member.unsuspended", "member", &targetMemberID, nil)
+	s.recordAudit(ctx, orgID, actorID, "member.unsuspended", "member", &targetMemberID, nil)
 	return nil
 }
 
@@ -350,7 +375,7 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID uuid.UUID, targetMemb
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "role.changed", "member", &targetMemberID, map[string]interface{}{
+	s.recordAudit(ctx, orgID, actorID, "role.changed", "member", &targetMemberID, map[string]interface{}{
 		"old_role": string(oldRole),
 		"new_role": string(newRole),
 	})
@@ -398,7 +423,7 @@ func (s *OrgService) ConfigureWebhook(ctx context.Context, orgID uuid.UUID, webh
 		return err
 	}
 
-	_ = s.auditService.LogAction(ctx, orgID, actorID, "webhook.configured", "org", &orgID, nil)
+	s.recordAudit(ctx, orgID, actorID, "webhook.configured", "org", &orgID, nil)
 	return nil
 }
 

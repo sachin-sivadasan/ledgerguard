@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 )
 
@@ -203,8 +205,21 @@ func (r *PostgresAdminRepository) ListBillingSubscriptions(ctx context.Context) 
 	return result, rows.Err()
 }
 
-// ResetAppData deletes all sync artifacts for an app in FK-safe order.
-func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID uuid.UUID) (map[string]int64, error) {
+// ResetAppData deletes all sync artifacts for an app in FK-safe order, and
+// records the deletion in audit_log inside the same transaction.
+//
+// Same transaction, deliberately: if the audit row cannot be written the
+// deletes roll back with it, so there is no state in which data is destroyed
+// and nothing says who destroyed it. The coupling is safe here because the
+// insert shares the connection with the deletes — a database up enough to
+// delete is up enough to insert one row — and it would NOT be safe if the audit
+// write went to a separate pooled connection.
+//
+// Not verifiable by test in this repository: there is no database-backed test
+// harness anywhere (every persistence test is a regex guard over .sql files),
+// so neither the atomicity nor the row's contents can be asserted. The handler
+// test covers the one observable thing — that the actor reaches this far.
+func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID, actorID uuid.UUID) (map[string]int64, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
@@ -252,6 +267,15 @@ func (r *PostgresAdminRepository) ResetAppData(ctx context.Context, appID uuid.U
 			return nil, fmt.Errorf("delete from %s: %w", table, err)
 		}
 		deleted[table] = tag.RowsAffected()
+	}
+
+	// The audit row goes in AFTER the deletes so it can carry their counts, and
+	// BEFORE the commit so it shares their fate.
+	details := map[string]any{"deleted": deleted}
+	entry := entity.NewAuditLog(&actorID, entity.AuditActionAppDataReset,
+		entity.AuditResourceApp, &appID, details, "", "")
+	if err := insertAuditLogTx(ctx, tx, entry); err != nil {
+		return nil, fmt.Errorf("record the reset in audit_log: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

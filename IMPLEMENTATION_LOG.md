@@ -4518,3 +4518,74 @@ confirming the guard defers to the code rather than to the text.
 the API-key flow's legitimate 401, and, for the third time in this codebase, the guard's own
 note explaining that the branch never existed. Scoped to the message-arrow form. A
 text-matching guard that reads prose will eventually read a sentence written to explain it.
+
+---
+
+## F146 — a dunning sequence churned a paying store in three deliveries (2026-12-24)
+
+`ProcessBillingFailure` escalated `risk_state` one rung per delivery — SAFE →
+ONE_CYCLE_MISSED → TWO_CYCLES_MISSED → CHURNED — from the **current state** rather than from
+the store's facts.
+
+Shopify dunning emits several legitimate failure events for a single declined card, so three
+of them reported a paying customer as lost: 60 days before the canonical rule would, and
+against the 30-day grace that exists to absorb exactly that retry window
+(`entity/subscription.go:178`). It was the F135 defect surviving in the sibling handler.
+
+### The fix
+
+```go
+sub.Status = string(valueobject.SubscriptionStatusFrozen)
+sub.RiskState = sub.RiskFromStatusAndTiming(time.Now().UTC())
+```
+
+A billing failure **is** what FROZEN means. Recording it as a status and letting the one
+classifier decide makes this a second *consumer* of the rule rather than a rival to it.
+
+**Idempotence is the property that matters.** A classifier gives the same answer however many
+times it runs; a transition does not. Repetition is not an edge case on an at-least-once
+channel with no dedup — it is the normal case — and each state change fired a churn
+notification and wrote a `subscription_events` row, neither of which any sync retracts. The
+column self-heals on the next rebuild; those two do not. So idempotence, not the column, is
+what closes the durable half of the finding.
+
+**Why the status write is load-bearing.** For an ACTIVE store that is not yet due, the
+classifier answers SAFE on timing alone — so without that line the handler would have
+silently *downgraded* the risk it was called to raise. Mutation M2 confirmed exactly that.
+And a store genuinely 200 days overdue is still CHURNED, because FROZEN takes whichever of
+status and timing is worse.
+
+### Independent confirmation of the shape
+
+Mantle's Partner-API event pipeline
+(`~/development/reference/mantle-brain/customer-events/implementation-spec.md:232-233`)
+models payment problems as a **frozen/unfrozen state pair** with no escalation steps anywhere,
+and `SUBSCRIPTION_CHARGE_DECLINED` as a separate "charge never approved" event. A company
+that ran this at scale derives risk from status; nothing in their model resembles a ladder.
+Theirs is harsher than ours — frozen takes MRR to **0**, where ours moves it into Revenue at
+Risk.
+
+### Tests
+
+Four, each mutation-proved. Restoring the ladder trips five assertions; dropping the status
+write trips the downgrade check.
+
+**One of them passed vacuously in its first draft** — and the tell was that it was the only
+test that did *not* go red. The shared `webhookSubRepo` appends the same
+`*entity.Subscription` on every call, so comparing `upserts[i]` to `upserts[0]` compared an
+object with itself. A `snapshottingSubRepo` now copies the value before the next delivery
+mutates it.
+
+### Still open, deliberately
+
+No unfreeze handler: a recovered card is reconciled by `ApplyEventStatus` on the next sync,
+not by a webhook. Logged in `future.md`, and it is the more dangerous direction to build —
+on an unauthenticated endpoint (F147) an unfreeze handler would let anyone clear a real
+payment failure.
+
+### Order of operations
+
+**This landed before webhook registration (F74), and that was the point.** The ladder was
+wrong whatever delivered to it; registration is what would have made it fire on real
+customers. Fixing it first means wiring registration no longer converts a dormant defect
+into a live one. What still gates F74 is F147 — the missing signature check.

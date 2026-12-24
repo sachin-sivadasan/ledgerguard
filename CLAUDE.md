@@ -327,12 +327,22 @@ database from one tenant's message and nothing ever implemented it.
 
 ### 13. Risk Engine (Authoritative)
 **One implementation:** `entity.Subscription.RiskFromStatusAndTiming`.
-`service.RiskEngine.ClassifyRisk` delegates to it, and as of 2026-12-23 so does
-`webhook_service.go`'s subscription-update handler — it previously mapped FROZEN to
-TWO_CYCLES_MISSED and had no default, so an unhandled status changed `Status` while
-leaving `RiskState` on its old value (F135). The other two webhook writes
-(reinstall → PENDING/SAFE, uninstall → UNINSTALLED/CHURNED) agree with the classifier
-by construction. Status resolves **before** the days-past-due math, except that FROZEN
+`service.RiskEngine.ClassifyRisk` delegates to it, and so do **both** webhook handlers that
+decide a risk state:
+- the **subscription-update** handler, as of 2026-12-23 — it previously mapped FROZEN to
+  TWO_CYCLES_MISSED and had no default, so an unhandled status changed `Status` while
+  leaving `RiskState` on its old value (F135);
+- the **billing-failure** handler, as of 2026-12-24 — it previously escalated one rung per
+  delivery from the current state, so a single declined card's dunning sequence churned a
+  paying store in three deliveries (F146). It now records the failure as `FROZEN` and lets
+  the classifier decide, which is also what makes it idempotent on an at-least-once channel.
+
+> **This enumeration was wrong until 2026-12-24.** It said "the other two webhook writes" and
+> accounted for three in total. There were **four** — `ProcessBillingFailure` was never
+> listed, and it was the one that contradicted this section. Found by re-running the
+> enumeration in `docs/derivations/risk-and-cancel-trap.md` rather than editing its
+> conclusion. The remaining two (reinstall → PENDING/SAFE, uninstall → UNINSTALLED/CHURNED)
+> assign fixed terminal values that agree with the classifier by construction. Status resolves **before** the days-past-due math, except that FROZEN
 takes whichever of the two is worse.
 ```go
 func (s *Subscription) RiskFromStatusAndTiming(now time.Time) RiskState {

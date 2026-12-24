@@ -139,19 +139,27 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
            ⟹ ADD: a transition ladder — SAFE→ONE_CYCLE_MISSED→TWO_CYCLES_MISSED→CHURNED,
                   one rung per delivery
                   backend/internal/application/service/webhook_service.go:474-481
-                  ⚠ FINDING (F146, S2): this is the ⑦ defect surviving in the sibling
-                    handler, and it is wrong before any security framing. Shopify dunning
-                    emits SEVERAL legitimate failures over days for one declined card, so
-                    three of them churn a paying store — 60 days before the canonical
-                    rule would, and in direct contradiction of the 30-day grace that
-                    exists to absorb Shopify's retry window
-                    (domain/entity/subscription.go:178-179).
-                  ⚠ A classifier is idempotent; a transition is not. ⑫ and ⑪ then fire on
-                    the change, and neither is retractable.
-                  ⚠ The ladder SATURATES: there is no case for CHURNED, so once a store
-                    reaches it no further delivery changes anything and no further alert
-                    fires. The damage is bounded at three deliveries per store — which is
-                    also why it is quiet.
+                  ⚠ FIXED 2026-12-24 (F146). The ladder is gone. A billing failure is now
+                    recorded as the status it IS — FROZEN — and ⑦'s classifier decides the
+                    risk, which makes this step a second consumer of ⑦ rather than a rival
+                    rule. Repetition now converges: deliveries 2..n compute the same state,
+                    so ⑪ and ⑫ fire once.
+                  ⚠ Kept, because it is why the fix has this shape. The ladder escalated one
+                    rung per delivery from the CURRENT state. Shopify dunning emits several
+                    legitimate failures for one declined card, so three of them churned a
+                    paying store — 60 days before the canonical rule would, and against the
+                    30-day grace that exists to absorb exactly that retry window
+                    (domain/entity/subscription.go:178-179). A classifier is idempotent; a
+                    transition is not, and repetition is the NORMAL case on a channel with
+                    no dedup.
+                  ⚠ Why the status write and not the classifier alone: for an ACTIVE store
+                    not yet due, the classifier answers SAFE on timing, so the handler would
+                    have silently DOWNGRADED the risk it was called to raise. Proved by
+                    mutation.
+                  ⚠ STILL OPEN — there is no unfreeze. A recovered card is reconciled only
+                    by ApplyEventStatus on the next sync; this path has no
+                    SUBSCRIPTION_CHARGE_UNFROZEN handler, while the Partner API treats
+                    frozen/unfrozen as a pair. Recorded in future.md.
 
 ⑪ WANT: the partner is told, rather than finding out on the dashboard next week
         └─ need: a push of its own, since the whole point of ① was not waiting
@@ -281,7 +289,7 @@ Concretely, so the risk can be sized rather than adjectivally described:
 | **Changes** | one store's `status` (⑥, normalised or refused) and `risk_state` (⑦, or ⑩'s ladder) |
 | **Self-heals** | `risk_state` — the next rebuild overwrites it unconditionally (`subscription_repository.go:56`) |
 | **Does not** | the `subscription_events` row (⑫, carrying attacker-supplied text) and the partner alert (⑪). Neither is retracted by any sync |
-| **Bounded by** | ⑩'s saturation at CHURNED: three deliveries per store, then silence |
+| **Bounded by** | ⑩ is idempotent since 2026-12-24 (F146), so repeated deliveries converge; one store, one alert |
 
 ### Why F74 and the missing HMAC are one decision
 
@@ -292,10 +300,11 @@ secret both answer ④ and ⑬ at once, which is why those are one decision and 
 
 ### The ordering constraint, if you act on this
 
-**Fixing ⑩ comes before wiring ⑭.** The ladder is the wrong rule whatever delivers to it, and
-registration is what makes a single declined card walk a paying store to CHURNED in three
-*legitimate* dunning events. Wiring registration first converts a quiet defect into a live
-one, on real customers, with an unretractable alert attached.
+**⑩ was fixed first, on 2026-12-24 — this constraint is discharged.** It is recorded rather
+than deleted because it is the reasoning, and because the same shape recurs: anything that
+decides from current state rather than from facts is a defect waiting for a producer, and
+wiring the producer is what makes it visible. **What remains before ⑭: ⑬.** Registering a
+webhook you cannot authenticate is the F74/F147 decision, not this one.
 
 ## Detail
 

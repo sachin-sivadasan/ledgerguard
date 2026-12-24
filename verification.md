@@ -770,3 +770,34 @@ subscriptions and fires churn alerts and has never executed.
 **Process note:** I committed once with a failing test because the verification command was
 chained with `&&` after a `grep` that succeeded on finding failure output. Amended. Later
 sweeps gate on `go test ... >/dev/null && echo PASS || ...` so the exit code decides.
+
+---
+
+## ADR-064 — audit evidence (2026-12-24)
+
+Plan: `docs/superpowers/plans/2026-12-24-audit-evidence.md` (third draft; two withdrawn)
+
+- [x] `go build ./...`, `go vet ./internal/... ./cmd/...`, `gofmt -l` — clean
+- [x] `golangci-lint run --no-config --default=none --enable=unused ./...` — 0 issues
+- [x] `go test -count=1 ./internal/...` — gated on exit code
+- [x] Derivation citation check — every `file:line` resolves and is in range
+- [x] Mutations, each failing for its stated reason:
+  - actor dropped from the `ResetAppData` call → the handler test names it
+  - deletion allowed without an identified actor → caught
+  - audit route moved outside the `/admin` group → caught
+  - failed audit read returns an empty list → caught
+  - limit cap removed → caught
+  - one `_ =` audit discard restored → the discovering guard names the line
+  - the helper swallows the error → the behavioural test names it
+  - the log omits the action name → caught
+  - `LogSyncFailed` reverted to the raw error → the **call-site** test names it
+  - Shopify-token redaction pattern removed → caught (after a test case was added for it)
+- [ ] `errcheck` — **not run; not installed.** It is the linter that would have flagged the 11
+      discards, and `--enable=unused` does not. Worth installing.
+
+**Stated rather than tested:** the audit row's contents and its atomicity with the deletes.
+No DB harness exists; the note lives in `admin_repository.go` where the next reader is.
+
+**Two gaps found by mutating this work's own tests**, both fixed: the redaction unit tests
+did not cover the call site, and one redaction pattern was unprovable because another
+subsumed every case written.

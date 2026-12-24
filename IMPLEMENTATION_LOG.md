@@ -4873,3 +4873,64 @@ silently changed row ordering in five lists and the membership of two date-range
 ones — the F73 lesson, where guards written per known finder could not catch the finder
 nobody named. Mutation-proved both ways: reintroducing a fallback is caught, and narrowing
 the walk so it scans almost nothing is caught too.
+
+---
+
+## Audit evidence (2026-12-24) — and two plans withdrawn to get here
+
+The admin-security checklist flagged the audit trail. **Two plans aimed at the wrong problem
+before the third aimed at the right one**, and the withdrawn reasoning is the more useful half
+of this entry.
+
+| Draft | Aimed at | Withdrawn because |
+|---|---|---|
+| 1 | rows cannot be **altered** | nothing had ever altered one; the trigger was bypassable in one statement (the app is **cluster superuser**) and FK cascades fire row triggers, so it would have broken org/user/API-key deletion |
+| 2 | rows **survive** their subject | claimed `ON DELETE SET NULL` keeps the id "as a plain value" — it nulls the column; also conflated two audit services and specified transaction-joining writes when **no repository here accepts a transaction** |
+| 3 | rows **exist** and can be **read** | shipped |
+
+**Integrity of a record that may never have been written is worth nothing. Existence without
+integrity is still worth most of the value.**
+
+### What shipped
+
+1. **`ResetAppData` records itself, or does not happen.** The row goes inside its existing
+   transaction — after the deletes so it carries their counts, before the commit so it shares
+   their fate. Its entire prior trail was two log lines, and its own comment called them *"the
+   only audit trail for the deletion"*.
+2. **The platform audit log got its first reader.** `GET /api/v1/admin/audit`. Both the
+   repository method and the service wrapper already existed with nothing calling them —
+   F145's pattern again. Rows were reachable only by psql on a host the operator is told not
+   to SSH into.
+3. **11 discarded audit errors now report**, through one helper.
+4. **Error messages are redacted by shape** before storage.
+
+### The thing worth carrying
+
+`AuditService` has helpers for logins, token changes, exports and webhook receipts.
+**Not one is called anywhere.** `NewAuditService` had zero callers until (2) constructed it.
+
+So three of the five action classes in this product leave no record, and **none of them looked
+like absence from the code**: a repository method exists, a service helper exists, an FK is
+declared. Each reads as a feature. What makes them absences is what is missing one layer
+away — a caller, a route, a non-cascading constraint.
+
+### Found by mutating this work's own tests
+
+- The redaction unit tests stayed green when `LogSyncFailed` was reverted to writing raw. **A
+  correct function says nothing about whether anyone calls it.** Added a call-site test.
+- Removing the Shopify-token pattern changed nothing, because another pattern caught every
+  case written — so nothing proved that pattern was needed. Added a bare token in prose.
+
+### Stated, not tested
+
+The audit row's contents and its atomicity with the deletes cannot be verified here: there is
+no database-backed test harness in this project. The note is in `admin_repository.go`, where
+the next reader is, rather than listed as a test that cannot be written.
+
+### Still broken, deliberately
+
+`org_audit_log` rows are cascade-deleted with their org — including the `org.deleted` row
+written a statement earlier. `DeleteOrganization` therefore does not refuse on audit failure:
+the row it would protect is destroyed by the action it records. And retention is **unchosen** —
+`AUDIT_RETENTION_DAYS` is 0 and nothing prunes `audit_log`, which against CIS 8.10 is an
+absent decision rather than a conservative one.

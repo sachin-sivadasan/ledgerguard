@@ -1698,6 +1698,11 @@ sides move together.
 | C-028 | An undated record is **excluded** from a date range, so "last 7 days" counts are not inflated by unknowns | `nullable_dates_test.dart` | ✓ mutation-verified |
 | C-029 | An invitation with no readable expiry counts as **expired** — it is a credential, so it fails closed | `nullable_dates_test.dart` | ✓ mutation-verified |
 | C-030 | No new `?? DateTime.now()` parse fallback enters `lib/`; the one legitimate use is allowed by name | `no_now_fallback_test.dart` | ✓ mutation-verified both ways (a new fallback is caught; so is narrowing the walk until it scans nothing) |
+| C-031 | `ResetAppData` passes the authenticated actor to the repository, and refuses when it cannot identify one | `handler.TestResetAppData_PassesTheActorToTheRepository`, `..._RefusesWithoutAnIdentifiedActor` | ✓ mutation-verified. **Not covered:** the row's contents and its atomicity with the deletes — no DB harness exists; stated in the code rather than listed here |
+| C-032 | The platform audit read is mounted **only** inside the group applying both `AuthMW` and `AdminMW` | `handler.TestAuditRouteIsInsideTheAdminGate` | ✓ mutation-verified (removing the route from the group trips it) |
+| C-033 | A failed audit read answers 503, never an empty list; the limit is capped; the offset is honoured | `handler.TestAuditHandler_*` | ✓ mutation-verified |
+| C-034 | No audit write in `org_service.go` discards its error, and a failed write is reported with the action named | `service.TestOrgServiceDoesNotDiscardAuditErrors`, `TestRecordAudit_ReportsAFailedWrite` | ✓ mutation-verified. The guard **discovers** the sites rather than listing line numbers (F73's lesson) |
+| C-035 | A credential embedded in an error message is redacted before it reaches `audit_log`, and the diagnostic survives | `service.TestRedactErrorForAudit_*`, `TestLogSyncFailed_RedactsBeforeStoring` | ✓ mutation-verified. The **call-site** test exists because the unit tests stayed green when `LogSyncFailed` was reverted to raw |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

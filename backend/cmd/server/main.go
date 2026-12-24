@@ -807,7 +807,11 @@ func run() error {
 		// Hoisted to a variable rather than constructed inline: the admin
 		// handler needs the same service to record its cross-tenant actions.
 		platformAuditService = appservice.NewAuditService(platformAuditRepo)
-		auditHandler = handler.NewAuditHandler(platformAuditService)
+		// The same service records reads OF the audit log. Reading every
+		// tenant's activity is the most sensitive read on the platform and was
+		// the only cross-tenant one recording nothing.
+		auditHandler = handler.NewAuditHandler(platformAuditService).
+			WithAuditor(platformAuditService)
 		// audit_log had no pruner while the other two audit tables did, so it
 		// grew without bound regardless of AUDIT_RETENTION_DAYS.
 		auditPruners = append(auditPruners, appservice.NamedAuditPruner{

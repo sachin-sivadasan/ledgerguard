@@ -5151,3 +5151,57 @@ deadline, so a write against a wedged connection never returned and the goroutin
 Still true, and still written down: this does not survive `SIGKILL`, a panic, or a dead
 database. The honest description remains *best-effort activity retained 180 days, with a durable
 record of admin actions inside it* (ADR-065).
+
+## 2026-12-24 — The remaining ~50 routes, and the blind spot that hid the one finding
+
+Swept every route that carries **no resource id** — the half the ownership guard skips. 46 in
+the main router plus 4 in `revenue_api`.
+
+**Clean, with one exception.** Nine never derive a caller, and eight of those are correct:
+`/health` and `/tiers` are public, and the six webhook routes authenticate by HMAC or by the
+URL token (F74), not by a user.
+
+The ninth was **`GET /admin/audit`** — the platform audit log reader. Gated correctly
+(`AuthMW` + `AdminMW`), returning **every tenant's activity**, and recording nothing. Reading
+the audit log was the one cross-tenant read with no record of who performed it, which is the
+watcher-watching problem in its most literal form.
+
+### Why ADR-065 missed it
+
+`TestEveryAdminHandlerAudits` discovered handlers by **type** — every exported method on
+`*AdminHandler`. `/admin/audit` is an `*AuditHandler` mounted in the same group, so the guard
+never looked at it and passed.
+
+**The blind spot is the finding.** A guard keyed to a type answers *"did I cover this type"*;
+the question that matters is *"did I cover this route group"*, because the group is what
+carries the privilege and anything can be mounted inside it.
+
+`TestEveryAdminRouteRecordsWhoCalledIt` now discovers from the `r.Route("/admin", ...)` block
+and resolves each handler through the router Config field → concrete type. Mutation-verified
+three ways, the first being the exact gap: reverting `/admin/audit` to silence now fails, where
+the type-keyed guard stayed green.
+
+The two guards' shared traversal is parameterised (`reachesAny`) rather than duplicated, so
+"what counts as a check" is stated once per question.
+
+### Also
+
+- `/admin/audit` now records the read: actor, page requested, row count. Never the rows — they
+  are other people's actions, and a record of the access must not become a second copy of what
+  the access exposed.
+- `revenue_api`'s four paramless routes all derive the caller from the API key; its
+  subscription/usage lookups resolve the caller's own apps **before** looking an identifier up
+  (F83).
+
+### Coverage now
+
+| | |
+|---|---|
+| `{appID}` routes | 62 — guarded |
+| `/admin` routes | 10 — guarded |
+| `/orgs/{orgId}` mutations | 11 — guarded |
+| Other path params | 7 — read by hand, **no guard** |
+| Paramless | 46 + 4 — read by hand, **no guard** |
+
+The unguarded ones are correct today. Nothing keeps them that way, which is the same sentence
+this log has written three times now.

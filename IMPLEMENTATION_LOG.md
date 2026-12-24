@@ -5112,3 +5112,42 @@ is now wired, and an exemption with an empty reason.
 The disconnect record first passed `user.ID` in the `partnerAccountID` position — a real-looking
 id identifying the wrong object. It now reads the account before the delete, and records nothing
 rather than inventing a value when that read fails.
+
+## 2026-12-24 — Role gates that stay, and audit writes that survive shutdown
+
+### Role gates (the decay, not a hole)
+
+Every mutation under `/orgs/{orgId}` is gated by role today — verified by reading the routes
+after PRD 14 spent three months listing the opposite. Nothing *kept* it that way: a new org
+route added without `RequireOrgOwner()` compiles, passes every existing test, and lets a VIEWER
+delete the organization.
+
+`TestEveryOrgMutationIsRoleGated` discovers the routes from the AST inside the `/{orgId}` block
+and requires every mutating verb (plus the audit-log read, which is a record of other people's
+actions) to carry a gate — or an entry in `roleGateExempt` with the control that replaces it.
+One entry today: member notification preferences, where the rule depends on *who the target is*
+and route middleware cannot see that.
+
+It checks the **arguments** of `.With(...)`, not that `With` was called: `r.With(cfg.AuthMW)
+.Delete(...)` is chained middleware with no gate, and a guard matching `.With(` would accept it.
+Mutation-verified four ways, that case included.
+
+### Audit writes (durability)
+
+`AuditService.Log` writes in a goroutine. Nothing joined those goroutines, so SIGTERM dropped
+whatever had not landed **and said nothing** — a log that looks complete and has holes, which is
+worse than one known to be lossy. The goroutine also used `context.Background()` with no
+deadline, so a write against a wedged connection never returned and the goroutine leaked.
+
+- `inFlight sync.WaitGroup` tracks background writes; `Flush(ctx)` waits for them and returns
+  `ctx.Err()` when it gives up. Abandoning rows loudly beats holding the process open and beats
+  dropping them silently.
+- Each write gets `context.WithoutCancel(ctx)` plus a 15s timeout. Not the request's context —
+  that is cancelled when the response is written, which would cancel the audit write itself.
+- Wired into shutdown **after** `server.Shutdown`, since new writes would otherwise keep arriving
+  and the wait would never settle. A lost flush logs how long it waited, so "we lost audit rows
+  at 03:14" is answerable.
+
+Still true, and still written down: this does not survive `SIGKILL`, a panic, or a dead
+database. The honest description remains *best-effort activity retained 180 days, with a durable
+record of admin actions inside it* (ADR-065).

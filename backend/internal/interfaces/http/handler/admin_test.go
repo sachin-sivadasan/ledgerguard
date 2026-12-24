@@ -11,7 +11,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
 
 // mockAdminRepository implements repository.AdminRepository for testing.
@@ -291,7 +293,9 @@ func TestAdminHandler_RebuildReadModel(t *testing.T) {
 	repo := &mockAdminRepository{}
 	builder := &mockReadModelRebuilder{}
 
-	h := NewAdminHandler(repo)
+	// An actor and an audit sink are now required: RebuildReadModel is
+	// cross-tenant, so it refuses when it cannot record who triggered it.
+	h := NewAdminHandler(repo).WithAuditor(&recordingAuditor{})
 	h.SetReadModelBuilder(builder)
 
 	appID := uuid.New()
@@ -301,6 +305,7 @@ func TestAdminHandler_RebuildReadModel(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/apps/"+appID.String()+"/rebuild-read-model", nil)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(middleware.SetUserContext(req.Context(), testAdmin()))
 	rec := httptest.NewRecorder()
 
 	h.RebuildReadModel(rec, req)
@@ -336,7 +341,7 @@ func TestAdminHandler_RebuildReadModel_Error(t *testing.T) {
 	repo := &mockAdminRepository{}
 	builder := &mockReadModelRebuilder{err: errors.New("rebuild failed")}
 
-	h := NewAdminHandler(repo)
+	h := NewAdminHandler(repo).WithAuditor(&recordingAuditor{})
 	h.SetReadModelBuilder(builder)
 
 	appID := uuid.New()
@@ -345,6 +350,7 @@ func TestAdminHandler_RebuildReadModel_Error(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/apps/"+appID.String()+"/rebuild-read-model", nil)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(middleware.SetUserContext(req.Context(), testAdmin()))
 	rec := httptest.NewRecorder()
 
 	h.RebuildReadModel(rec, req)

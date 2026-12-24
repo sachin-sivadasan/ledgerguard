@@ -2079,3 +2079,51 @@ written. Both fixed.
 **What cannot be tested here:** the audit row's contents and its atomicity with the deletes.
 There is no database-backed test harness in this project — every persistence test is a regex
 guard over `.sql` files. That is stated in the code rather than listed as a test.
+
+## ADR-065: Admin actions are recorded synchronously; everything else is best-effort
+
+**Date:** 2026-12-24
+**Status:** Accepted
+
+### Context
+
+`AuditService` has two write paths. `Log` spawns a goroutine with `context.Background()` and
+swallows the error (`audit_service.go:43-49`); `LogSync` writes inline and returns it. Until now
+only `Log` had callers and `LogSync` had no test.
+
+Every `/admin` route is cross-tenant, and platform-admin is granted by an email allowlist, so the
+admin surface is where attribution matters most. It was also the least covered: one of eight
+handlers wrote a record.
+
+### Decision
+
+1. **Platform-admin actions use the synchronous path.** A mutation that cannot be recorded does
+   not run.
+2. **Admin reads are recorded, but a failed write does not fail the read.** Refusing a list
+   because a bookkeeping insert failed converts a fault into an outage; refusing a destructive
+   action we cannot attribute loses nothing.
+3. **Everything else stays best-effort.** A page view is not worth a synchronous write on the
+   request path.
+4. **`details` describes the query, never the results.** Otherwise the record of an access becomes
+   a second copy of what the access exposed, retained as long as the audit log is.
+
+### Consequences
+
+- The audit log is honestly described as *best-effort activity, retained 180 days, with a durable
+  record of admin actions inside it*. The docs say that rather than "audit trail".
+- A new `/admin` handler fails `TestEveryAdminHandlerAudits` until it audits or is exempted with a
+  stated reason.
+- Making non-admin writes durable is a separate change: it needs an outbox or a transactional
+  write, because a goroutine that loses a row on shutdown tells nobody.
+
+### Rejected
+
+**Auditing logins.** Planned, then withdrawn on review before any code was written. The dedupe
+raced by construction (the write is async), it compared an `auth_time` nothing stores,
+`FindByUserID` has no action filter, and it would have cost a database read on every authenticated
+request to maintain a worse copy of data Firebase already holds. See
+`docs/superpowers/plans/2026-12-24-audit-the-events-that-matter-WITHDRAWN.md`.
+
+**Recording rejected tokens as rows.** It would make an *unauthenticated* request cause a database
+insert, and no rate limiter exists anywhere in the middleware stack. The event is already logged
+(`auth.go:77`). Revisit once there is an IP limiter in front of `Authenticate`.

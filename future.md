@@ -682,3 +682,22 @@ While there: its port 4000 is outside this project's assigned block in
 *Found by inspection after a question about OWASP ASVS / CIS — the admin product checked out
 (auth + platform-admin gate, mounted only when both exist; `/internal` uses a constant-time
 comparison and refuses when unconfigured). The mock server was the soft spot.*
+
+## Audit and authentication (deferred 2026-12-24, ADR-065)
+
+- **Login/session auditing via Firebase Identity Platform.** The backend cannot see a failed
+  password attempt — Firebase authenticates the client directly, so `auth.go:75` only ever
+  receives an already-minted token. Real authentication history has to come from Firebase's own
+  logs. Nothing in our code may be named a "failed login".
+- **An IP rate limiter in front of `Authenticate`.** Prerequisite for recording rejected tokens as
+  audit rows: without it, one anonymous request causes one database insert. No limiter exists in
+  the middleware stack today (the only one is `APIKeyRateLimiterMW`, on the revenue API).
+- **Durable non-admin audit writes.** `AuditService.Log` is a fire-and-forget goroutine; a row can
+  be lost on shutdown with nobody told. Needs an outbox or a transactional write.
+- **API-key lifecycle auditing.** `LogAPIKeyCreate`/`Revoke` have no callers, but the keys live in
+  `internal/revenue_api/` with its own `api_audit_log` table. Wiring the platform service in would
+  give key lifecycle two audit homes — needs its own ADR first.
+- **12 of 15 `AuditService.Log*` helpers still have no caller**, and 10 of 23 `AuditAction`
+  constants have no helper at all. A constant with no producer reads as a working feature for the
+  same reason a helper with no caller does.
+- **Alerting** on any of the above. Nothing reads the audit log except the `/admin/audit` page.

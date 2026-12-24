@@ -92,6 +92,26 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	}
 	log.Printf("LedgerService: charge type breakdown: %v", typeCounts)
 
+	// Report a mixed-currency transaction set, loudly.
+	//
+	// Every money report picks its currency by taking the FIRST non-empty one
+	// it finds and then sums cents across all rows regardless of currency — see
+	// mrr_report_handler.go and ~14 siblings; there is no GROUP BY currency
+	// anywhere in this backend. With one currency that is harmless. With two it
+	// produces a number that is not a quantity of anything, labelled with
+	// whichever currency sorted first (F27).
+	//
+	// The fix is per-currency buckets, which is a sprint. This is the cheap
+	// half: find out whether the condition is real before anyone spends it.
+	// Shopify is understood to settle partner earnings in the partner's single
+	// payout currency, which would make F27 unreachable — but that is domain
+	// inference, and this logs what the data actually contains.
+	if mixed := DistinctCurrencies(transactions); len(mixed) > 1 {
+		log.Printf("LedgerService: WARNING app %s has transactions in %d currencies %v — "+
+			"every money report sums these together and labels the total with one of them "+
+			"(F27). The totals for this app are not trustworthy.", appID, len(mixed), mixed)
+	}
+
 	// Group transactions by domain (store)
 	byDomain := s.groupTransactionsByDomain(transactions)
 	log.Printf("LedgerService: grouped into %d unique domains", len(byDomain))
@@ -480,4 +500,25 @@ func (s *LedgerService) filterTransactionsInRange(transactions []*entity.Transac
 		}
 	}
 	return filtered
+}
+
+// DistinctCurrencies returns the sorted distinct currencies in a transaction
+// set, ignoring empty values.
+//
+// Exported because the report handlers will need exactly this when F27 is
+// fixed: the same question ("how many currencies am I about to add together?")
+// asked in the one place that can still answer it correctly.
+func DistinctCurrencies(transactions []*entity.Transaction) []string {
+	seen := map[string]bool{}
+	for _, tx := range transactions {
+		if tx.Currency != "" {
+			seen[tx.Currency] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
 }

@@ -583,3 +583,10 @@ func TestAppHandler_ListApps_ExposesIsDemo(t *testing.T) {
 		t.Errorf("demo app %q reported is_demo=false; the client cannot label it", resp.Apps[1].Name)
 	}
 }
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockAppRepo) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepo) SetWebhookTokenHash(context.Context, uuid.UUID, string) error { return nil }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"strings"
 	"sync"
 	"testing"
@@ -1465,3 +1466,10 @@ func TestFullSyncProcessor_WaitForChildrenGivesUp(t *testing.T) {
 		t.Errorf("error %q does not identify the wait as a timeout", err)
 	}
 }
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockAppRepo) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepo) SetWebhookTokenHash(context.Context, uuid.UUID, string) error { return nil }

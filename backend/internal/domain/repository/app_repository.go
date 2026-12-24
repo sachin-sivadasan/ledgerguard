@@ -36,6 +36,17 @@ type AppRepository interface {
 	// Returns empty slice if no apps match (not an error).
 	FindAllByPartnerAppID(ctx context.Context, partnerAppID string) ([]*entity.App, error)
 
+	// FindByWebhookTokenHash resolves the app a webhook delivery URL names.
+	// Returns ErrAppNotFound for an unknown or empty hash — never (nil, nil),
+	// because "no app" on this path must be a refusal and not an empty result
+	// a caller might read past (F74).
+	FindByWebhookTokenHash(ctx context.Context, tokenHash string) (*entity.App, error)
+
+	// SetWebhookTokenHash persists a minted or cleared token hash. Separate
+	// from Update, which omits the column so a generic save cannot silently
+	// revoke an unrecoverable token.
+	SetWebhookTokenHash(ctx context.Context, appID uuid.UUID, tokenHash string) error
+
 	// Update updates an existing app. Returns error if app doesn't exist.
 	// NOTE: this is a FULL-ROW overwrite — a caller holding a stale app object (e.g.
 	// a long-running sync) will clobber fields changed concurrently by others. For a

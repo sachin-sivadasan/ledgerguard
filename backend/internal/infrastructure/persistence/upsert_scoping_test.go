@@ -214,6 +214,7 @@ func TestAppRepositoryScanOrderMatchesTheColumnList(t *testing.T) {
 		{"install_count", "&app.InstallCount"},
 		{"app_store_slug", "&app.AppStoreSlug"},
 		{"is_demo", "&app.IsDemo"},
+		{"webhook_token_hash", "&app.WebhookTokenHash"},
 		{"created_at", "&app.CreatedAt"},
 		{"updated_at", "&app.UpdatedAt"},
 	}

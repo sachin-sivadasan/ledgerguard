@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,6 +24,7 @@ type Config struct {
 	Mixpanel   MixpanelConfig   `yaml:"mixpanel"`
 	Audit      AuditConfig      `yaml:"audit"`
 	Log        LogConfig        `yaml:"log"`
+	Webhook    WebhookConfig    `yaml:"webhook"`
 }
 
 type LogConfig struct {
@@ -325,6 +328,12 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Log.Level = v
 	}
 
+	// Shopify webhook ingestion (F74). Its own function because, unlike every
+	// override above, an UNSET variable is meaningful here: it must produce
+	// "off" explicitly rather than leave whatever the YAML or the zero value
+	// happened to hold.
+	applyWebhookEnv(cfg)
+
 	// Queue
 	if v := os.Getenv("QUEUE_ENABLED"); v != "" {
 		cfg.Queue.Enabled = v == "true" || v == "1"
@@ -419,4 +428,63 @@ func (c *Config) HasCriticalWarnings() bool {
 		}
 	}
 	return false
+}
+
+// Webhook verification modes (F74).
+const (
+	// WebhookVerifyOff is the DEFAULT. The token-scoped webhook routes are not
+	// mounted at all, so there is no ingress surface rather than a protected
+	// one. This matches the behaviour before F74: the webhooks have never been
+	// registered with Shopify, so nothing is lost by it.
+	WebhookVerifyOff = "off"
+
+	// WebhookVerifyOn mounts the routes. A delivery must carry a token that
+	// resolves to an app or it is refused with 401 and no handler runs.
+	WebhookVerifyOn = "on"
+)
+
+// WebhookConfig controls Shopify webhook ingestion.
+type WebhookConfig struct {
+	// VerifyMode is "off" (default) or "on" — see the constants above.
+	VerifyMode string `yaml:"verify_mode"`
+}
+
+// Enabled reports whether the token-scoped webhook routes should be mounted.
+func (w WebhookConfig) Enabled() bool { return w.VerifyMode == WebhookVerifyOn }
+
+// applyWebhookEnv reads WEBHOOK_VERIFY_MODE.
+//
+// Anything that is not exactly "on" — after trimming and lowercasing — means
+// OFF. That is deliberate in both directions:
+//
+//   - A typo ("enforce", "true", "1") must not be what exposes an ingress
+//     endpoint, so unknown values fail CLOSED.
+//   - But case and surrounding whitespace are the two mistakes an operator
+//     actually makes in a .env file, and neither should silently disable the
+//     thing they just tried to enable. "ON" and " on " mean on.
+//
+// An unrecognised non-empty value is logged at Error rather than ignored: the
+// operator believes webhooks are live, and silence would let them keep
+// believing it.
+func applyWebhookEnv(cfg *Config) {
+	cfg.Webhook.VerifyMode = WebhookVerifyOff
+
+	raw, set := os.LookupEnv("WEBHOOK_VERIFY_MODE")
+	if !set {
+		return
+	}
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "":
+		return
+	case WebhookVerifyOn:
+		cfg.Webhook.VerifyMode = WebhookVerifyOn
+	case WebhookVerifyOff:
+		return
+	default:
+		zap.L().Error("WEBHOOK_VERIFY_MODE is not a recognised value; webhook ingestion stays OFF",
+			zap.String("received", raw),
+			zap.String("expected", "on | off"),
+			zap.String("effective", WebhookVerifyOff))
+	}
 }

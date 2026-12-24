@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -201,5 +202,14 @@ func TestForecastHandler_InvalidModel(t *testing.T) {
 }
 
 func (m *mockAppRepoForForecast) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
+	return nil
+}
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockAppRepoForForecast) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockAppRepoForForecast) SetWebhookTokenHash(context.Context, uuid.UUID, string) error {
 	return nil
 }

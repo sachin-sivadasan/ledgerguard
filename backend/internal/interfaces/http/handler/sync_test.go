@@ -442,3 +442,10 @@ func (m *mockSyncTransactionRepo) GetTransactionSummary(_ context.Context, _ uui
 func (m *mockSyncAppRepo) UpdateInstallCount(ctx context.Context, appID uuid.UUID, count int) error {
 	return nil
 }
+
+// Webhook identity (F74) is not exercised here: no token ever resolves and
+// nothing mints one, which is the production default.
+func (m *mockSyncAppRepo) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {
+	return nil, persistence.ErrAppNotFound
+}
+func (m *mockSyncAppRepo) SetWebhookTokenHash(context.Context, uuid.UUID, string) error { return nil }

@@ -20,6 +20,12 @@ const (
 	AuditActionTokenAdd              AuditAction = "TOKEN_ADD"
 	AuditActionTokenRevoke           AuditAction = "TOKEN_REVOKE"
 
+	// AuditActionAppDataReset records a platform-admin wipe of an app's sync
+	// artifacts — subscriptions, transactions, snapshots, sync jobs, events and
+	// reviews. Cross-tenant, irreversible, and until 2026-12-24 its only trace
+	// was a log line.
+	AuditActionAppDataReset AuditAction = "APP_DATA_RESET"
+
 	// App actions
 	AuditActionAppSelect   AuditAction = "APP_SELECT"
 	AuditActionAppDeselect AuditAction = "APP_DESELECT"

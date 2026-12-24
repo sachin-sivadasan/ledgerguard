@@ -51,7 +51,7 @@ func (m *mockAdminRepository) ListBillingSubscriptions(_ context.Context) ([]rep
 	return m.billing, nil
 }
 
-func (m *mockAdminRepository) ResetAppData(_ context.Context, _ uuid.UUID) (map[string]int64, error) {
+func (m *mockAdminRepository) ResetAppData(_ context.Context, _, _ uuid.UUID) (map[string]int64, error) {
 	if m.err != nil {
 		return nil, m.err
 	}

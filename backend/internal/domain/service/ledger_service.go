@@ -106,10 +106,12 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	// Shopify is understood to settle partner earnings in the partner's single
 	// payout currency, which would make F27 unreachable — but that is domain
 	// inference, and this logs what the data actually contains.
-	if mixed := DistinctCurrencies(transactions); len(mixed) > 1 {
-		log.Printf("LedgerService: WARNING app %s has transactions in %d currencies %v — "+
-			"every money report sums these together and labels the total with one of them "+
-			"(F27). The totals for this app are not trustworthy.", appID, len(mixed), mixed)
+	if mixed, unknown := CurrencyBreakdown(transactions); len(mixed) > 1 || unknown > 0 {
+		log.Printf("LedgerService: WARNING app %s currency breakdown: %d known %v, %d with NO "+
+			"currency. Every money report sums these together and labels the total with one "+
+			"of them (F27), so these totals are not trustworthy. Transactions with no "+
+			"currency cannot be converted or safely totalled at all.",
+			appID, len(mixed), mixed, unknown)
 	}
 
 	// Group transactions by domain (store)
@@ -502,23 +504,37 @@ func (s *LedgerService) filterTransactionsInRange(transactions []*entity.Transac
 	return filtered
 }
 
-// DistinctCurrencies returns the sorted distinct currencies in a transaction
-// set, ignoring empty values.
+// CurrencyBreakdown returns the sorted distinct currencies in a transaction set
+// and, separately, how many transactions carry none.
 //
-// Exported because the report handlers will need exactly this when F27 is
-// fixed: the same question ("how many currencies am I about to add together?")
-// asked in the one place that can still answer it correctly.
-func DistinctCurrencies(transactions []*entity.Transaction) []string {
+// The count is not decoration. The first version of this returned only the
+// distinct list and silently dropped empties — which would have reported "one
+// currency, no problem" for a set that was one third unknown. "Three
+// currencies" and "one currency plus 400 unknowns" are different findings with
+// different fixes, and a detector that cannot tell them apart is worse than
+// none, because its answer gets quoted.
+//
+// Before 2026-12-25 an unknown currency was stored as "USD" (parseAmounts, and
+// the column default removed in migration 000056), so for history the unknown
+// count reads low: those rows are indistinguishable from genuine USD now and
+// nothing can recover which was which.
+//
+// Exported because the report handlers need exactly this question when F27 is
+// fixed — "how many currencies am I about to add together?" — asked in the one
+// place that can still answer it.
+func CurrencyBreakdown(transactions []*entity.Transaction) (known []string, unknown int) {
 	seen := map[string]bool{}
 	for _, tx := range transactions {
-		if tx.Currency != "" {
-			seen[tx.Currency] = true
+		if tx.Currency == "" {
+			unknown++
+			continue
 		}
+		seen[tx.Currency] = true
 	}
-	out := make([]string, 0, len(seen))
+	known = make([]string, 0, len(seen))
 	for c := range seen {
-		out = append(out, c)
+		known = append(known, c)
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(known)
+	return known, unknown
 }

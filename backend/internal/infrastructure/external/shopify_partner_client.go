@@ -871,18 +871,47 @@ var knownTransactionTypes = map[string]bool{
 // - grossAmount: Subscription price (what customer pays)
 // - netAmount: Revenue (what you receive after Shopify's cut)
 func (c *ShopifyPartnerClient) parseAmounts(node transactionNode) (grossCents, netCents int64, currency string) {
-	currency = "USD"
+	// "" means "nothing has told us a currency", because no partner is paid in
+	// the empty string.
+	//
+	// This was "USD", which is simultaneously a real currency — so the check
+	// below could not tell "unset" from "genuinely USD", and a transaction
+	// whose gross really was USD had its currency overwritten by the net's.
+	// A transaction carrying no amounts at all (reachable: see the comment
+	// above about nodes arriving with no app and no amounts) was stored as USD
+	// out of nothing.
+	//
+	// It also made the question unanswerable. DistinctCurrencies exists to
+	// measure whether this product has multi-currency data, and that answer
+	// gates per-currency aggregation (F27). With USD standing in for unknown,
+	// the measurement could only ever report one currency and would have been
+	// cited as "no problem found" when the truth was "I cannot see".
+	//
+	// The rule: never use a valid value as the marker for a missing one. Same
+	// shape as AUDIT_RETENTION_DAYS=0 meaning keep-forever.
+	currency = ""
 
 	if node.GrossAmount != nil {
 		grossCents = parseAmountOrWarn(node.GrossAmount.Amount, "grossAmount", node.ID)
+		// Gross is what the merchant was charged, in the charge's own currency.
+		// It wins where present.
 		currency = node.GrossAmount.CurrencyCode
 	}
 
 	if node.NetAmount != nil {
 		netCents = parseAmountOrWarn(node.NetAmount.Amount, "netAmount", node.ID)
-		if currency == "USD" && node.NetAmount.CurrencyCode != "" {
+		if currency == "" && node.NetAmount.CurrencyCode != "" {
 			currency = node.NetAmount.CurrencyCode
 		}
+	}
+
+	if currency == "" {
+		// Not fatal: the amounts are still usable and the ledger still rebuilds.
+		// But a money row with no unit cannot be converted or safely totalled,
+		// so it must be visible rather than quietly defaulted.
+		zap.L().Warn("transaction carries no currency on any amount",
+			zap.String("node_id", node.ID),
+			zap.String("stored_as", ""))
 	}
 
 	return grossCents, netCents, currency

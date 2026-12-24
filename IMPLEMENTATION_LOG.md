@@ -5002,9 +5002,18 @@ important table, inert.
   migrations and asserts each is registered — a guard listing the three known tables could
   not have caught this one, and cannot catch the fourth. Has a vacuity check so a broken
   regex fails loudly instead of passing on an empty set.
-- Retention set to **180 days** (`deploy/cohost/docker-compose.cohost.yml`). The code default
-  is `0 = keep forever`, which reads as cautious and is actually an unmade decision.
-  Not 90: CIS 8.10 wants 90 hot *plus* a year cold, and there is no cold tier here — backups
-  are kept 14 days — so pruning at 90 would delete history permanently at 90 days while
-  sounding like the standard's number. Not 365: nothing requires it, and holding less
+- Retention set to **180 days**, in `deploy/cohost/docker-compose.cohost.yml` **and**
+  `docker-compose.prod.yml` — the latter is the documented graduation target, and without the
+  line a move to a dedicated box would have silently reverted to keep-forever. Local dev is
+  left on the default on purpose. The code default `0 = keep forever` reads as cautious and is
+  actually an unmade decision.
+  There is no cold tier: backups default to 14 days, so the prune is the whole of retention.
+  Not 90 — thin, when it is all there is. Not 365 — nothing requires it, and holding less
   personal data is the better default. One env var; raise it when a buyer or audit asks.
+- **Three comments that enumerated the audit tables were corrected**, in
+  `audit_retention_service.go`, `config.go` and `main.go`. Each listed
+  "org_audit_log, api_audit_log" and so told a reader the exact falsehood this PR exists to
+  fix. They now point at the registrations rather than copying them.
+- **The CIS 8.10 citation was softened** wherever it appeared. The "90 days hot / 1 year cold"
+  framing is a best-practice overlay, not the safeguard's own text (our own reference copy
+  states it two different ways). The 180-day argument stands on the backup gap instead.

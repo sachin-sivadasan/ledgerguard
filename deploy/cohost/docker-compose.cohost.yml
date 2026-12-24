@@ -73,11 +73,17 @@ services:
       # The code default is 0 = keep forever, which reads as the cautious
       # option and is actually the absence of a decision.
       #
-      # Why not 90: CIS Control 8.10 asks for 90 days hot PLUS a year cold, and
-      # there is no cold tier here — database backups are kept 14 days
-      # (scripts/backup/pg-backup.sh). Pruning at 90 would mean audit history is
-      # permanently gone at 90 days, which is LESS than the standard wants while
-      # sounding like the number it names.
+      # Why not 90: there is no cold tier here. Database backups default to 14
+      # days (scripts/backup/pg-backup.sh), so whatever this number says is the
+      # whole of the retention — the prune IS the deletion, with nothing behind
+      # it. 90 days of total audit history is thin for a product whose audit log
+      # records cross-tenant data destruction.
+      #
+      # CIS Control 8.10 ("Retain Audit Logs") is commonly cited at a 90-day
+      # minimum; the "90 hot + 1 year cold" split is a best-practice overlay, not
+      # the safeguard's own text, and our own reference copy states the two
+      # inconsistently. So 180 is argued from the backup gap above, not from a
+      # standard's number.
       #
       # Why not 365: nothing currently requires it. 180 doubles the "hot" window
       # CIS asks for, and keeping less personal data is the better default when

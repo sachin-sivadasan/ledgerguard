@@ -53,6 +53,11 @@ services:
       DB_NAME: "${DB_NAME:-ledgerguard}"
       DB_SSLMODE: "disable"
       DB_MIGRATIONS_PATH: "/app/migrations"
+      # Audit retention, 180 days — must match deploy/cohost. This file is the
+      # documented graduation target (docs/HETZNER_MIGRATION_PLAN.md); without
+      # this line, moving to a dedicated box silently reverts to the code
+      # default of 0 = keep forever.
+      AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
       # Redis
       REDIS_ADDR: "redis:6379"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"

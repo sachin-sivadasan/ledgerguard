@@ -83,6 +83,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
           // Reports
           LgCard(
+            title: 'Integrations',
+            child: ListTile(
+              leading: const Icon(Icons.webhook_outlined),
+              title: const Text('Webhook URL'),
+              subtitle: const Text(
+                  'Let Shopify tell us about changes as they happen'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.go('/settings/webhook-url'),
+            ),
+          ),
+          const SizedBox(height: LgSpacing.s600),
+          LgCard(
             title: 'Reports',
             child: ListTile(
               leading: const Icon(Icons.sell_outlined),

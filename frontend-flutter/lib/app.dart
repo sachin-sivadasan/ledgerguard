@@ -53,6 +53,7 @@ import 'screens/risk/risk_screen.dart';
 import 'screens/settings/connect_shopify_screen.dart';
 import 'screens/settings/dashboard_settings_screen.dart';
 import 'screens/settings/plan_labels_screen.dart';
+import 'screens/settings/webhook_url_screen.dart';
 import 'screens/settings/settings_screen.dart';
 import 'screens/stores/store_detail_screen.dart';
 import 'screens/team/audit_log_screen.dart';
@@ -235,6 +236,10 @@ class _AppState extends State<App> {
                     GoRoute(
                       path: 'plan-labels',
                       builder: (c, s) => const PlanLabelsScreen(),
+                    ),
+                    GoRoute(
+                      path: 'webhook-url',
+                      builder: (c, s) => const WebhookUrlScreen(),
                     ),
                     GoRoute(
                       path: 'team',

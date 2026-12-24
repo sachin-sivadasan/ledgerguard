@@ -1683,6 +1683,10 @@ sides move together.
 | C-013 | An unresolvable webhook token is refused **and the handler does not run** — not merely a 401 | `middleware.TestWebhookIdentity_UnknownTokenNeverReachesTheHandler` | ✓ mutation-verified (returning 401 *and* calling the handler trips it) |
 | C-014 | The middleware looks up the **hash**, never the plaintext | `middleware.TestWebhookIdentity_LooksUpByHashNotPlaintext` | ✓ mutation-verified |
 | C-015 | The webhook token never reaches the logs, and redaction leaves the route identifiable | `middleware.TestWebhookTokenIsNotLogged`, `..._RedactionKeepsThePathUseful`, `..._LeavesOrdinaryPathsAlone` | ✓ mutation-verified (removing redaction prints the token) |
+| C-016 | Minting a webhook token for an app the caller does not own is refused with **404** (not 403) and nothing is written | `handler.TestMintWebhookToken_RefusesAnAppTheCallerDoesNotOwn` | ✓ mutation-verified (breaking the ownership comparison in `resolveAppFromRequest` trips it) |
+| C-017 | Revoking another tenant's token is refused and the token survives | `handler.TestRevokeWebhookToken_RefusesAnAppTheCallerDoesNotOwn` | ✓ mutation-verified (same mutation) |
+| C-018 | Mint returns the plaintext once, stores only the hash, and the response never carries the hash | `handler.TestMintWebhookToken_ReturnsThePlaintextOnceAndStoresTheHash`, `..._DoesNotLeakTheHash` | ✓ mutation-verified (persisting the plaintext trips it) |
+| C-019 | Revoking clears the hash, so a leaked URL stops working | `handler.TestRevokeWebhookToken_ClearsTheHash` | ✓ |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

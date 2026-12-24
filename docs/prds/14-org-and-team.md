@@ -1,6 +1,9 @@
 # PRD: Org & Team (multi-tenancy) (as-built)
 
 **Date:** 2026-09-26 · **Author:** sachin.s · **Status:** Draft (backfilled from implementation)
+**Security sections re-verified against the code 2026-12-24** (`8157cf1`): four open questions
+and one non-goal were closed in the intervening three months and the lists still said otherwise.
+Nothing else in this document has been re-checked, so treat the rest as of 2026-09-26.
 
 > **As-built PRD**, reverse-derived from code. Markers: **FACT** / **INFERRED** / **UNKNOWN**.
 > Success metrics are **PROPOSED** (future), not historical. Sources:
@@ -52,23 +55,71 @@ LedgerGuard is multi-tenant: a partner's data belongs to an **organization**, an
 ## Success metrics (PROPOSED — future-facing)
 
 None measured today. Proposed:
-1. **Isolation (must-hold):** 100% of cross-org access attempts (member of A requesting B) return 403 — verified by an automated suite (which is missing today).
-2. **RBAC correctness:** 100% of privileged actions (org update/delete, role change, audit read, invitation revoke) are rejected for insufficient roles — also unverified today.
-3. **Invite integrity:** an invitation can only be accepted by the invited email — currently not enforced.
+1. **Isolation (must-hold):** 100% of cross-org access attempts (member of A requesting B) are
+   refused. *Updated 2026-12-24:* the refusal is **404, not 403** — deliberately, so it does not
+   confirm another org's app exists (`app_lookup.go`). Coverage is now partly mechanical: a
+   discovering test asserts every `{appID}` route reaches the ownership check. Still unverified:
+   the ~50 routes that take no resource id.
+2. **RBAC correctness:** 100% of privileged actions (org update/delete, role change, audit read,
+   invitation revoke) are rejected for insufficient roles. *Updated 2026-12-24:* each is gated at
+   the route and, for role changes, re-checked in the service — but **no test asserts the gates
+   are present**, so this metric is argued from reading, not measured. See the open question.
+3. **Invite integrity:** an invitation can only be accepted by the invited email — **enforced**
+   (`org_service.go:223-226`), checked before invitation state is read.
 
 ## Non-goals (deliberately absent in code)
 
 1. **No SSO/SAML** — Firebase email/password auth only. **INFERRED.**
 2. **No custom roles/granular permissions** — three fixed roles. **FACT.**
 3. **No backend invitation email delivery** — token returned to the client. **FACT.**
-4. **No audit-log retention/rollup** — unbounded. **FACT.**
+4. ~~**No audit-log retention/rollup** — unbounded.~~ **CLOSED 2026-12-24** — 180 days, and the
+   platform `audit_log` had no pruner at all until then (PR #174, ADR-065).
 
 ## Open questions (several are security items — see the design doc's DIVERGENCE list)
 
-- **RBAC middleware is largely unused** — privileged handlers (UpdateOrg, DeleteOrg, ChangeRole, RevokeInvitation, ListAuditLog, UpdateNotificationPrefs) appear to lack role/org-context gating, risking self-escalation or cross-org mutation via guessed UUIDs. **Verify + gate.** Owner: Eng/Sec.
-- **Invitation acceptance doesn't verify the accepting user's email** matches the invite → invite-hijack. Owner: Eng/Sec.
-- **Residual app-scoping gap:** org membership is verified, but app-scoped endpoints don't cross-check `appID` belongs to the caller's org (the systemic finding, refined). Owner: Eng/Sec.
-- **No email delivery** for invitations — implement backend send? Owner: Eng/Product.
-- **Missing tests:** no cross-org-denial or handler-RBAC tests. Owner: Eng.
-- **Audit retention** unbounded. Owner: Eng.
+> **Four of these were closed and the list had not been updated (corrected 2026-12-24).** They
+> are struck through rather than deleted: a reader who met the old list needs to see which
+> claims were retired and on what evidence, and a document that lists a closed hole as open
+> gets someone to "fix" what is not broken — or to assume the rest of the list is equally
+> stale.
+
+- ~~**RBAC middleware is largely unused** — privileged handlers (UpdateOrg, DeleteOrg,
+  ChangeRole, RevokeInvitation, ListAuditLog, UpdateNotificationPrefs) appear to lack
+  role/org-context gating, risking self-escalation or cross-org mutation via guessed UUIDs.~~
+  **CLOSED — verified in the routes 2026-12-24, and it is defence in depth, not a single gate.**
+  `UpdateOrg`, `DeleteOrg`, `ChangeRole` sit behind `RequireOrgOwner()`
+  (`router.go:536,537,542`); `RemoveMember` and `RevokeInvitation` behind `RequireOrgAdmin()`
+  (`:541,:550`); `ListAuditLog` behind `RequireOrgAdmin()` (`:554`). **Independently**, the
+  service re-checks: `ChangeRole` confirms the target is in the caller's org and refuses to
+  demote an owner (`org_service.go:364-370`). `UpdateNotificationPrefs` is self-or-admin in the
+  handler (`caller.ID != memberID && !caller.Role.CanManageMembers()`).
+- ~~**Invitation acceptance doesn't verify the accepting user's email** matches the invite →
+  invite-hijack.~~ **CLOSED** — `AcceptInvitation` compares the invite's email to the
+  authenticated caller's, case- and whitespace-insensitively, **before** reading invitation
+  state, so a wrong-email caller cannot probe whether an invite exists
+  (`org_service.go:223-226`).
+- ~~**Residual app-scoping gap:** app-scoped endpoints don't cross-check `appID` belongs to the
+  caller's org.~~ **CLOSED** — `resolveAppFromRequest` compares `app.PartnerAccountID` to the
+  caller's account and returns 404 (not 403) so it does not confirm another org's app exists.
+  Swept mechanically 2026-12-24: 60 of 62 `{appID}` routes reach it, and the two that do not are
+  the `/admin` pair, cross-tenant by design with their own controls (ADR-064, ADR-065).
+- ~~**Audit retention** unbounded.~~ **CLOSED** — see non-goal 4 above.
+- **No email delivery** for invitations — implement backend send? Owner: Eng/Product. **STILL
+  OPEN** (`NewNoopEmailSender`, `main.go:778` — the token is returned in the API response).
+- **Missing tests: no cross-org-denial or handler-RBAC tests.** Owner: Eng. **STILL OPEN, and it
+  is the one that matters most now.** The gates above are correct *today*; nothing fails when a
+  future route or handler omits one. A route-level guard for the `{appID}` family exists
+  (`route_ownership_test.go`); there is **no** equivalent asserting that each privileged org
+  route carries its `RequireOrgOwner`/`RequireOrgAdmin` middleware, and no test that a VIEWER is
+  actually refused. Three times in this repo a server-side check existed but was keyed to an
+  identifier the real caller never supplies — reaching a gate is necessary, not sufficient.
 - Role/audit tiering by plan? Owner: Product.
+- **Granular/custom permissions — considered and rejected 2026-12-24.** Prompted by reviewing a
+  prior project's CanCan + rolify model (DB-stored permissions: profile + polymorphic resource +
+  action + serialized conditions). Rejected for now: it moves authorization from code — typed,
+  unit-tested, mutation-tested, CI-gated — into database rows with none of that, and that
+  implementation's failure modes were all **fail-open** (a conditions check that returned `true`
+  unconditionally; `.last` over unordered matches; `.any?`, so adding a condition *widened*
+  access). The current model fails closed. **Reverses when** a customer asks to grant a person
+  access to some apps but not others — org-wide VIEWER is the current answer to that and it is
+  all-or-nothing.

@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../models/event_model.dart';
 import '../services/events_service.dart';
+import '../core/utils/nullable_dates.dart';
 
 enum TimeRange { today, thisWeek, thisMonth }
 
@@ -121,7 +122,7 @@ class EventsProvider extends ChangeNotifier {
     // Only filter by app in demo mode — live data is already fetched per-app
     // Client-side store filter only in demo mode — live mode uses server-side filter
 
-    list.sort((a, b) => b.date.compareTo(a.date));
+    list.sort((a, b) => compareDatesUndatedLast(a.date, b.date));
     return list;
   }
 
@@ -139,7 +140,7 @@ class EventsProvider extends ChangeNotifier {
   int _countInRange(EventType type) {
     final cutoff = _startOfRange();
     return _allEvents
-        .where((e) => e.type == type && e.date.isAfter(cutoff))
+        .where((e) => e.type == type && isAfterOrFalse(e.date, cutoff))
         .length;
   }
 
@@ -174,7 +175,7 @@ class EventsProvider extends ChangeNotifier {
       for (final entry in types.entries)
         entry.key: source
             .where(
-                (e) => e.type == entry.value && e.date.isAfter(weekAgo))
+                (e) => e.type == entry.value && isAfterOrFalse(e.date, weekAgo))
             .length,
     };
   }
@@ -183,7 +184,7 @@ class EventsProvider extends ChangeNotifier {
     return _allEvents
         .where((e) => e.storeDomain == storeDomain)
         .toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
+      ..sort((a, b) => compareDatesUndatedLast(a.date, b.date));
   }
 
   Map<EventType, int> get countsByType {

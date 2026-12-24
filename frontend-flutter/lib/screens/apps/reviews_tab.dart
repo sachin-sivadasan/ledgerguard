@@ -6,6 +6,7 @@ import '../../providers/apps_provider.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_spacing.dart';
 import '../../widgets/lg_card.dart';
+import '../../core/utils/nullable_dates.dart';
 
 const _starColor = LgColors.starRating;
 
@@ -38,13 +39,14 @@ class _ReviewsTabState extends State<ReviewsTab> {
     final sorted = List<AppReview>.from(list);
     switch (_sort) {
       case _SortMode.newest:
-        sorted.sort((a, b) => b.date.compareTo(a.date));
+        sorted.sort((a, b) => compareDatesUndatedLast(a.date, b.date));
       case _SortMode.oldest:
-        sorted.sort((a, b) => a.date.compareTo(b.date));
+        sorted.sort((a, b) =>
+            compareDatesUndatedLast(a.date, b.date, descending: false));
       case _SortMode.lowestRating:
         sorted.sort((a, b) => a.rating != b.rating
             ? a.rating.compareTo(b.rating)
-            : b.date.compareTo(a.date));
+            : compareDatesUndatedLast(a.date, b.date));
     }
     return sorted;
   }
@@ -218,7 +220,7 @@ class _ReviewsTabState extends State<ReviewsTab> {
                             ),
                           ],
                           const Spacer(),
-                          Text(dateFmt.format(review.date),
+                          Text(formatOrDash(review.date, dateFmt),
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: LgColors.textSecondary,
                               )),

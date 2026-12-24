@@ -16,6 +16,7 @@ import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_metric_card.dart';
 import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_page.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class EarningsScreen extends StatefulWidget {
   const EarningsScreen({super.key});
@@ -157,7 +158,7 @@ class _EarningsTab extends StatelessWidget {
                           MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          DateFormat('MMM d').format(entry.date),
+                          formatOrDash(entry.date, DateFormat('MMM d')),
                           style: theme.textTheme.bodyMedium,
                         ),
                         Text(
@@ -213,7 +214,7 @@ class _EarningsTab extends StatelessWidget {
             // Live per-date rows have no month label; fall back to the date.
             final title = period.month.isNotEmpty
                 ? period.month
-                : dateFmt.format(period.startDate);
+                : formatOrDash(period.startDate, dateFmt);
             return Padding(
               padding: const EdgeInsets.only(bottom: LgSpacing.s300),
               child: LgCard(

@@ -107,7 +107,17 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
     return Icons.history;
   }
 
-  String _formatTime(DateTime dt) {
+  /// An entry with no readable timestamp shows an em dash.
+  ///
+  /// This is the AUDIT log: "when" is half of what an audit entry is for, and
+  /// rendering an unknown time as the current one would make every unparseable
+  /// row look like it had just happened.
+  String _formatTime(DateTime? dt) {
+    if (dt == null) return '—';
+    return _formatTimeNonNull(dt);
+  }
+
+  String _formatTimeNonNull(DateTime dt) {
     final now = DateTime.now();
     final diff = now.difference(dt);
     if (diff.inMinutes < 1) return 'Just now';

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../core/revenue_share_tiers.dart';
 import '../models/earning_model.dart';
 import '../services/earnings_service.dart';
+import '../core/utils/nullable_dates.dart';
 
 class EarningsProvider extends ChangeNotifier {
   final EarningsService _earningsService;
@@ -87,7 +88,7 @@ class EarningsProvider extends ChangeNotifier {
 
   List<EarningPeriod> get periods =>
       List.of(_allPeriods)
-        ..sort((a, b) => b.startDate.compareTo(a.startDate));
+        ..sort((a, b) => compareDatesUndatedLast(a.startDate, b.startDate));
 
   String get totalEarned {
     // Live: total earned = everything the developer has accrued across all

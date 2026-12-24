@@ -16,6 +16,7 @@ import '../../widgets/lg_metric_card.dart';
 import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_search_field.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class EventsScreen extends StatefulWidget {
   const EventsScreen({super.key});
@@ -188,7 +189,7 @@ class _EventsScreenState extends State<EventsScreen>
                               ),
                               const SizedBox(width: LgSpacing.s300),
                               Text(
-                                dateFmt.format(event.date),
+                                formatOrDash(event.date, dateFmt),
                                 style: TextStyle(
                                     fontSize: 12, color: LgColors.textSecondary),
                               ),

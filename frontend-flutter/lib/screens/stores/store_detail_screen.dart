@@ -18,6 +18,7 @@ import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_risk_badge.dart';
 import '../../widgets/lg_status_badge.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class StoreDetailScreen extends StatefulWidget {
   final String storeId;
@@ -263,7 +264,7 @@ class _StoreTimeline extends StatelessWidget {
                             LgBadge(label: _appEventBadge(event.type), tone: _appEventTone(event.type)),
                           ],
                         ),
-                        Text(dateFmt.format(event.date), style: theme.textTheme.bodySmall),
+                        Text(formatOrDash(event.date, dateFmt), style: theme.textTheme.bodySmall),
                       ],
                     ),
                   ),
@@ -292,7 +293,7 @@ class _StoreTimeline extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(event.description, style: theme.textTheme.bodyMedium),
-                      Text(dateFmt.format(event.date), style: theme.textTheme.bodySmall),
+                      Text(formatOrDash(event.date, dateFmt), style: theme.textTheme.bodySmall),
                     ],
                   ),
                 ),

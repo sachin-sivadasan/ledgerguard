@@ -31,7 +31,7 @@ class TransactionSummary {
 
 class Transaction {
   final String id;
-  final DateTime date;
+  final DateTime? date;
   final String shopDomain;
   final ChargeType chargeType;
   final String appId;
@@ -40,7 +40,7 @@ class Transaction {
 
   const Transaction({
     required this.id,
-    required this.date,
+    this.date,
     required this.shopDomain,
     required this.chargeType,
     required this.appId,
@@ -51,8 +51,7 @@ class Transaction {
   factory Transaction.fromJson(Map<String, dynamic> json) {
     return Transaction(
       id: json['id'].toString(),
-      date: DateTime.parse(
-          json['date'] as String? ?? DateTime.now().toIso8601String()),
+      date: DateTime.tryParse(json['date'] as String? ?? ''),
       shopDomain: json['shop_domain'] as String? ?? '',
       chargeType: _parseChargeType(json['charge_type'] as String? ?? ''),
       appId: json['app_id'].toString(),

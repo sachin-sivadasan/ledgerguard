@@ -13,6 +13,7 @@ import '../../widgets/lg_card.dart';
 import '../../widgets/lg_empty_state.dart';
 import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class InsightsScreen extends StatefulWidget {
   const InsightsScreen({super.key});
@@ -143,7 +144,7 @@ class _BriefsSection extends StatelessWidget {
                       Icon(severityIcon(insight.severity), size: 16, color: severityColor(insight.severity)),
                       const SizedBox(width: LgSpacing.s200),
                       Expanded(child: Text(insight.title, style: theme.textTheme.titleSmall)),
-                      Text(dateFmt.format(insight.date), style: theme.textTheme.bodySmall),
+                      Text(formatOrDash(insight.date, dateFmt), style: theme.textTheme.bodySmall),
                     ],
                   ),
                   const SizedBox(height: LgSpacing.s200),

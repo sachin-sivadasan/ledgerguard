@@ -617,57 +617,20 @@ anyone clear a real payment failure, which is the more dangerous direction of th
 
 ---
 
-## The remaining 11 `?? DateTime.now()` record timestamps (2026-12-24, revised)
+## ✅ DONE — all 18 `?? DateTime.now()` parse fallbacks removed (2026-12-24)
 
-**Nine of the nineteen are now done.** The two chart-series points
-(`MrrSnapshot`, `ForecastPoint`) and all seven report trend parsers
-(`ChurnTrendPoint`, `UsageTrendPoint`, `UsageWeekPoint`, `RetentionTrendPoint`,
-`RevenueAtRiskTrendPoint`, `ActiveTrendPoint`, `MrrTrendPoint`) return null for a dateless
-row and callers drop them.
+Both earlier entries are superseded. Every one is gone, and the nineteenth was never a
+defect: `ChatMessage`'s `timestamp ?? DateTime.now()` stamps a message being created now.
 
-**One of the nineteen is not a defect and must stay:** `ChatMessage`'s
-`timestamp ?? DateTime.now()` (`providers/insights_provider.dart:12`) stamps a message being
-created right now. That is a real "now", not a parse fallback.
+`TestNoNowFallback` discovers any new one by walking `lib/`, with that single file allowed
+by name — so a reviewer seeing the pattern in the tree can tell which kind it is without
+having to judge.
 
-**Eleven record timestamps remain** — `subscription_model` ×3, `organization_model` ×4, and
-one each in `earning_model`, `transaction_model`, `insight_model`, `review_model`,
-`event_model`.
+The three decisions the old default made silently now live in
+`lib/core/utils/nullable_dates.dart`: undated sorts **last** in both directions, undated is
+**excluded** from a date range, undated **renders as an em dash**. An invitation with no
+readable expiry counts as **expired**, because it is a credential.
 
-**Attempted and deliberately reverted on 2026-12-24.** Making them nullable produced 30
-compile errors, and the shape of them is the finding: they are not all display sites.
-There are `compareTo` calls in at least three sorts and `isAfter` comparisons in two
-providers. So a null date changes **ordering and filtering**, not just rendering — a record
-with no date currently sorts as the most recent thing in the list.
-
-That makes the fix *more* worth doing and *less* safe to do in a tail-end mechanical pass:
-every sort needs an explicit decision about where undated rows belong (almost certainly
-last, not first), and every filter needs one about whether they are included.
-
-Do it as its own change, sort by sort, with each ordering decision stated.
-
----
-
-## (superseded) The other 19 `?? DateTime.now()` defaults (2026-12-24)
-
-Two were fixed — `MrrSnapshot` and `ForecastPoint`, the chart-series points, where an
-undated datum lands at the right-hand edge of the graph, exactly where a reader looks for
-"now". Those now return null and callers drop them.
-
-**Nineteen remain**, across 16 files (`organization_model` ×4, `earning_model` ×2, and one
-each in `transaction_model`, `subscription_model`, `review_model`, `insight_model`,
-`event_model`, `insights_provider`, and six report services).
-
-Not done in the same pass because each is a record timestamp rather than a plot point, and
-making them nullable ripples into every formatter and sort that reads them — a mechanical
-change large enough to hide a real one inside it. The harm is smaller too: a record dated
-today is wrong, but it is not placed at the position a reader reads as the present moment.
-
-It is still wrong. Cohort and age calculations read these fields, and "today" is the single
-value that is never a harmless guess for a date that is absent.
-
-Do it as its own pass, file by file, with the formatter changes visible.
-
----
 
 ## MRR movement breakdown needs a server-side source (2026-12-24)
 

@@ -14,6 +14,7 @@ import '../../widgets/lg_metric_card.dart';
 import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_risk_badge.dart';
 import '../../widgets/lg_status_badge.dart';
+import '../../core/utils/nullable_dates.dart';
 
 class SubscriptionDetailScreen extends StatefulWidget {
   final String subscriptionId;
@@ -103,7 +104,7 @@ class _SubscriptionDetailScreenState extends State<SubscriptionDetailScreen> {
                         _InfoRow('Price', sub.priceFormatted),
                         _InfoRow('MRR', sub.mrrFormatted),
                         _InfoRow('Interval', sub.billingInterval.name),
-                        _InfoRow('Created', dateFmt.format(sub.createdAt)),
+                        _InfoRow('Created', formatOrDash(sub.createdAt, dateFmt)),
                       ],
                     ),
                   );
@@ -116,9 +117,9 @@ class _SubscriptionDetailScreenState extends State<SubscriptionDetailScreen> {
                             badge: LgStatusBadge(status: sub.status)),
                         _InfoRow('Risk', '',
                             badge: LgRiskBadge(riskState: sub.riskState)),
-                        _InfoRow('Period End', dateFmt.format(sub.periodEnd)),
+                        _InfoRow('Period End', formatOrDash(sub.periodEnd, dateFmt)),
                         _InfoRow('Next Charge',
-                            dateFmt.format(sub.expectedNextCharge)),
+                            formatOrDash(sub.expectedNextCharge, dateFmt)),
                       ],
                     ),
                   );

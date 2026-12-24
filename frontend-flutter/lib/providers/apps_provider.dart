@@ -6,6 +6,7 @@ import '../models/review_model.dart';
 import '../services/app_service.dart';
 import '../services/demo_service.dart';
 import '../services/user_preferences_service.dart';
+import '../core/utils/nullable_dates.dart';
 
 class AppsProvider extends ChangeNotifier {
   final AppService _appService;
@@ -175,12 +176,12 @@ class AppsProvider extends ChangeNotifier {
 
   List<AppReview> getReviewsForApp(String appId) {
     return _liveReviews.where((r) => r.appId == appId).toList()
-      ..sort((a, b) => b.date.compareTo(a.date));
+      ..sort((a, b) => compareDatesUndatedLast(a.date, b.date));
   }
 
   List<AppReview> get allReviews {
     final reviews = _liveReviews.toList();
-    return reviews..sort((a, b) => b.date.compareTo(a.date));
+    return reviews..sort((a, b) => compareDatesUndatedLast(a.date, b.date));
   }
 
   double avgRatingForApp(String appId) {

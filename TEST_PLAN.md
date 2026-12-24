@@ -1694,6 +1694,10 @@ sides move together.
 | C-024 | The uninstall handler acts on the **verified** app and soft-deletes only that app's subscription for the shop — not every app sharing a `partner_app_id` across accounts | `service.TestAppUninstalled_ActsOnTheVerifiedApp`, `..._TouchesOnlyTheNamedApp` | ✓ mutation-verified (falling back to all the account's apps reports `another app's subscription for the same shop`) |
 | C-025 | An unverified delivery resolves to no app, writes nothing, and **says so** | `service.TestAppsForVerifiedEvent_RefusesAndSaysSoWithoutAVerifiedApp`, `..._WritesNothingWithoutAppIdentity` | ✓ mutation-verified |
 | C-026 | `WebhookEvent` carries no bare `AppID` — only `VerifiedAppID`, read by reflection over the real struct | `service.TestWebhookEvent_HasNoBareAppIDField` | ✓ (the previous version marshalled a hand-built literal and could only find what it listed) |
+| C-027 | An undated row sorts **last** in both directions — "oldest first" does not mean "unknown is oldest" | `nullable_dates_test.dart` | ✓ mutation-verified (sinking-first, and letting placement follow the sort direction, both trip it) |
+| C-028 | An undated record is **excluded** from a date range, so "last 7 days" counts are not inflated by unknowns | `nullable_dates_test.dart` | ✓ mutation-verified |
+| C-029 | An invitation with no readable expiry counts as **expired** — it is a credential, so it fails closed | `nullable_dates_test.dart` | ✓ mutation-verified |
+| C-030 | No new `?? DateTime.now()` parse fallback enters `lib/`; the one legitimate use is allowed by name | `no_now_fallback_test.dart` | ✓ mutation-verified both ways (a new fallback is caught; so is narrowing the walk until it scans nothing) |
 | C-005 | A recovered job keeps its lookback window | `queue.TestRecoveryService_PreservesTheLookbackWindow` | ✓ mutation-verified |
 
 **Not covered.** No test runs a real worker pool, so ordering *under concurrency* is still

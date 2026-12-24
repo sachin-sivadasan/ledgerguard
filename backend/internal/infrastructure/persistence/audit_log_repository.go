@@ -127,6 +127,31 @@ func (r *PostgresAuditLogRepository) FindByAction(ctx context.Context, action en
 	return r.scanLogs(rows)
 }
 
+// FindPage is FindRecent with an offset and a stable tiebreak.
+//
+// ORDER BY created_at DESC, id — not created_at alone. created_at has
+// millisecond ties in practice (several rows written in one transaction, as
+// ResetAppData does), and without a tiebreak Postgres may order tied rows
+// differently between two queries, so a paged reader sees a row twice or not at
+// all. The id is arbitrary but total.
+func (r *PostgresAuditLogRepository) FindPage(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error) {
+	query := `
+		SELECT id, user_id, action, resource_type, resource_id,
+		       details, ip_address, user_agent, created_at
+		FROM audit_log
+		ORDER BY created_at DESC, id
+		LIMIT $1 OFFSET $2
+	`
+
+	rows, err := r.pool.Query(ctx, query, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return r.scanLogs(rows)
+}
+
 func (r *PostgresAuditLogRepository) FindRecent(ctx context.Context, limit int) ([]*entity.AuditLog, error) {
 	query := `
 		SELECT id, user_id, action, resource_type, resource_id,

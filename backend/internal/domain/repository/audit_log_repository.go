@@ -25,6 +25,10 @@ type AuditLogRepository interface {
 	// FindRecent retrieves the most recent audit logs
 	FindRecent(ctx context.Context, limit int) ([]*entity.AuditLog, error)
 
+	// FindPage retrieves recent audit logs with an offset, for the
+	// operator-facing reader. FindRecent cannot page.
+	FindPage(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error)
+
 	// Count returns the total number of audit logs matching criteria
 	Count(ctx context.Context, userID *uuid.UUID, action *entity.AuditAction, from, to time.Time) (int64, error)
 }

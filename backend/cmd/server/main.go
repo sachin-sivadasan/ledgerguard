@@ -794,6 +794,20 @@ func run() error {
 		zap.L().Info("Review handler initialized")
 	}
 
+	// Initialize the platform audit reader.
+	//
+	// AuditService had never been constructed anywhere — the platform audit_log
+	// had neither a writer nor a reader, which is how the most destructive
+	// action in the product came to have no record. ResetAppData now writes
+	// (inside its own transaction, in the repository), and this serves the read.
+	var auditHandler *handler.AuditHandler
+	if db != nil {
+		platformAuditRepo := persistence.NewPostgresAuditLogRepository(db.Pool)
+		auditHandler = handler.NewAuditHandler(
+			appservice.NewAuditService(platformAuditRepo))
+		zap.L().Info("platform audit reader initialized")
+	}
+
 	// Initialize admin handler
 	var adminHandler *handler.AdminHandler
 	if adminRepo != nil {
@@ -1083,6 +1097,7 @@ func run() error {
 		OrgContextMW:                  orgContextMW,
 		QueueSyncHandler:              queueSyncHandler,
 		AdminHandler:                  adminHandler,
+		AuditHandler:                  auditHandler,
 		APIKeyHandler:                 apiKeyHandler,
 		GraphQLHandler:                graphqlHandler,
 		SubscriptionStatusHandler:     subscriptionStatusHandler,

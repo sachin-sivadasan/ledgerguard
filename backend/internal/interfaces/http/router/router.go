@@ -38,12 +38,15 @@ type Config struct {
 	// AppRepo resolves a webhook delivery's token to an app. Only the webhook
 	// identity middleware uses it; it is typed as the narrow lookup interface
 	// so the router does not widen its dependency on the repository.
-	AppRepo                       lgmw.WebhookAppLookup
-	BillingHandler                *handler.BillingHandler
-	ReviewHandler                 *handler.ReviewHandler
-	APIKeyHandler                 *apikeyhandler.APIKeyHandler
-	QueueSyncHandler              *handler.QueueSyncHandler
-	AdminHandler                  *handler.AdminHandler
+	AppRepo          lgmw.WebhookAppLookup
+	BillingHandler   *handler.BillingHandler
+	ReviewHandler    *handler.ReviewHandler
+	APIKeyHandler    *apikeyhandler.APIKeyHandler
+	QueueSyncHandler *handler.QueueSyncHandler
+	AdminHandler     *handler.AdminHandler
+	// AuditHandler serves the platform audit log. Mounted inside the /admin
+	// group only - it returns every user's actions across every tenant.
+	AuditHandler                  *handler.AuditHandler
 	TransactionHandler            *handler.TransactionHandler
 	StoreHandler                  *handler.StoreHandler
 	EventHandler                  *handler.EventHandler
@@ -611,6 +614,11 @@ func New(cfg Config) *chi.Mux {
 				r.Use(cfg.AuthMW)
 				r.Use(cfg.AdminMW)
 				r.Get("/users", cfg.AdminHandler.ListUsers)
+				// The platform audit log's first reader. Deliberately in this
+				// group and nowhere else: cross-tenant read.
+				if cfg.AuditHandler != nil {
+					r.Get("/audit", cfg.AuditHandler.ListAudit)
+				}
 				r.Get("/onboarding", cfg.AdminHandler.OnboardingFunnel)
 				r.Get("/sync", cfg.AdminHandler.ListSyncJobs)
 				r.Get("/billing", cfg.AdminHandler.ListBilling)

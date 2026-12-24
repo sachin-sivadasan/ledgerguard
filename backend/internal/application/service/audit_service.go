@@ -177,6 +177,19 @@ func (s *AuditService) GetResourceHistory(ctx context.Context, resourceType enti
 	return s.repo.FindByResourceID(ctx, resourceType, resourceID)
 }
 
+// RecentActivity returns recent entries, newest first, with paging.
+//
+// GetRecentActivity below takes no offset, so it can only ever answer "the
+// newest N" — which is why the operator-facing endpoint uses this instead.
+//
+// Offset paging drifts on an append-only table: rows arrive at the top, so a
+// page boundary shifts under a reader between requests. Acceptable for an
+// operator scanning the first pages during an incident; keyset paging (before a
+// given created_at, id) is the fix if that ever matters.
+func (s *AuditService) RecentActivity(ctx context.Context, limit, offset int) ([]*entity.AuditLog, error) {
+	return s.repo.FindPage(ctx, limit, offset)
+}
+
 // GetRecentActivity retrieves the most recent audit logs
 func (s *AuditService) GetRecentActivity(ctx context.Context, limit int) ([]*entity.AuditLog, error) {
 	return s.repo.FindRecent(ctx, limit)

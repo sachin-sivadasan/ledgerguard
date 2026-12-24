@@ -442,10 +442,25 @@ class _AppState extends State<App> {
       sessions: context.read<SessionService>(),
       onTimeout: () async {
         _dismissIdleWarning();
+        if (!mounted) return;
+
+        // Already signed out? Do nothing.
+        //
+        // The teardown is driven by Firebase's authStateChanges stream, which
+        // is asynchronous: between the user tapping "log out" and the stream
+        // emitting null, this timer can still fire. Without the check that is
+        // a second signOut — a POST /auth/logout carrying a dead token, a 401,
+        // and an error in the log that reads like a defect during an incident.
+        final auth = context.read<AuthProvider>();
+        if (!auth.isAuthenticated) {
+          _idleWatcher?.stop();
+          _idleWatcher = null;
+          return;
+        }
+
         // signOut revokes server-side and then signs out locally even if that
         // call fails; the router's redirect sends us to /login.
-        if (!mounted) return;
-        await context.read<AuthProvider>().signOut();
+        await auth.signOut();
       },
       onWarn: _showIdleWarning,
       onWarnCleared: _dismissIdleWarning,

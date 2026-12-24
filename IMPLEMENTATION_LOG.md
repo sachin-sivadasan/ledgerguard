@@ -5268,6 +5268,18 @@ Both found after the first push, by checking rather than assuming:
   it, which is precisely why. Now an OverlayEntry — not a dialog, which would block the very
   interaction meant to dismiss it — with two tests, both mutation-verified.
 
+### The manual-logout race
+
+Teardown is driven by Firebase's `authStateChanges` stream, which is **asynchronous**: between
+the user tapping "log out" and the stream emitting null, a pending idle timer can still fire.
+Without a guard that is a second `signOut` — a `POST /auth/logout` carrying a token that is
+already dead, a 401, and an error in the log that reads like a defect during an incident.
+
+Three things now prevent it, each tested and mutation-verified: the timeout callback checks
+`isAuthenticated` first, `_fire()` refuses re-entry while a sign-out is in flight, and a stopped
+watcher ignores lifecycle events. There is no retry anywhere, deliberately — a failed sign-out
+is logged, not reattempted, because the local sign-out has already happened by then.
+
 ### Scope
 
 Protects the unattended device. **Not** token theft — a stolen token never goes idle; that is

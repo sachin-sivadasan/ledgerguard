@@ -234,6 +234,67 @@ void main() {
       w.stop();
     });
 
+    // There is no retry, and there must not be: the timer and the resume check
+    // can both decide to fire, and a second sign-out means a second
+    // POST /auth/logout carrying a token that is already dead — a 401 and an
+    // error in the log that reads like a defect during an incident.
+    test('signs out once even when the timer and the resume check both fire',
+        () async {
+      var now = DateTime(2026, 12, 25, 18, 0);
+      var signedOut = 0;
+      final gate = Completer<void>();
+      final w = IdleWatcher(
+        sessions: _FakeSessions(
+            policy: const SessionPolicy(
+                idleTimeout: Duration(minutes: 30),
+                warnBefore: Duration(minutes: 1))),
+        onTimeout: () async {
+          signedOut++;
+          await gate.future; // hold the first sign-out open
+        },
+        now: () => now,
+      );
+      await w.start();
+
+      now = DateTime(2026, 12, 26, 9, 0);
+      w.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      // A second resume while the first sign-out is still running.
+      w.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      gate.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(signedOut, 1,
+          reason: 'a second concurrent fire would sign out twice');
+      w.stop();
+    });
+
+    test('a stopped watcher does not fire', () async {
+      // Manual sign-out stops the watcher. A pending timer must not resurrect
+      // it and sign out a user who is already gone.
+      var now = DateTime(2026, 12, 25, 18, 0);
+      var signedOut = 0;
+      final w = IdleWatcher(
+        sessions: _FakeSessions(
+            policy: const SessionPolicy(
+                idleTimeout: Duration(minutes: 30),
+                warnBefore: Duration(minutes: 1))),
+        onTimeout: () async => signedOut++,
+        now: () => now,
+      );
+      await w.start();
+      w.stop();
+
+      now = DateTime(2026, 12, 26, 9, 0);
+      w.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(signedOut, 0,
+          reason: 'a stopped watcher must stay stopped');
+    });
+
     test('resuming within the window does not sign out', () async {
       var now = DateTime(2026, 12, 25, 18, 0);
       var signedOut = 0;

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/redact"
 )
 
 var (
@@ -199,7 +200,22 @@ func (r *PostgresSyncJobRepository) MarkCompleted(ctx context.Context, id uuid.U
 	return nil
 }
 
+// MarkFailed stores the failure reason, redacted.
+//
+// The redaction is HERE and not at the call sites because there are ten of them
+// across the worker, the recovery sweep, the processors and the queue service,
+// and nine pass a raw err.Error(). A policy applied at ten call sites is a
+// policy with nine chances to be forgotten — and the next call site added will
+// not know about it at all.
+//
+// This is where the credential leak actually was (2026-12-24). The patterns had
+// been written and tested months earlier for AuditService.LogSyncFailed, which
+// has no callers; meanwhile Partner API errors carrying shpat_ tokens, Bearer
+// headers and database DSNs were written verbatim into this column and served
+// back to the owning user (queue_sync.go:331) and to platform admins
+// (ListSyncJobs). The guard existed on the path nobody used.
 func (r *PostgresSyncJobRepository) MarkFailed(ctx context.Context, id uuid.UUID, errMsg string) error {
+	errMsg = redact.Error(errMsg)
 	now := time.Now().UTC()
 	query := `UPDATE sync_jobs SET status = 'failed', error_message = $2, completed_at = $3, updated_at = $3 WHERE id = $1 AND status IN ('pending', 'processing')`
 	tag, err := r.pool.Exec(ctx, query, id, errMsg, now)

@@ -2127,3 +2127,39 @@ request to maintain a worse copy of data Firebase already holds. See
 **Recording rejected tokens as rows.** It would make an *unauthenticated* request cause a database
 insert, and no rate limiter exists anywhere in the middleware stack. The event is already logged
 (`auth.go:77`). Revisit once there is an IP limiter in front of `Authenticate`.
+
+## ADR-066: Credential redaction belongs at the storage choke point
+
+**Date:** 2026-12-24
+**Status:** Accepted
+
+### Context
+
+`RedactErrorForAudit` was written, reviewed and tested against seven credential shapes — for
+`AuditService.LogSyncFailed`, which has no callers. The live path, `MarkFailed`, wrote raw
+errors into `sync_jobs.error_message` from ten call sites, and that column is read back over
+HTTP by the owning user and by platform admins.
+
+### Decision
+
+Redaction lives in `pkg/redact` and is applied **inside `MarkFailed`**, the single point every
+failure message passes through on its way to storage.
+
+Not at the call sites: there are ten, nine pass a raw `err.Error()`, and the eleventh will not
+know the policy exists. Not in an application service: infrastructure must not import
+application (CLAUDE.md §3), and the layer that was leaking is infrastructure.
+
+### Consequences
+
+- Every current and future `MarkFailed` caller is covered without knowing it.
+- `TestMarkFailedRedactsBeforeStoring` parses the AST, so it fails when the call is deleted and
+  when it is commented out.
+- `RedactErrorForAudit` is kept as a delegating name so
+  `TestLogSyncFailed_RedactsBeforeStoring` keeps meaning what it says — that test exercises a
+  CALL SITE rather than the function, and that distinction is what exposed the leak.
+
+### The general lesson
+
+A guard that only one layer can reach is a guard on the layer that was not leaking. When a
+redaction, validation or check exists, ask which paths can reach it before concluding the class
+of bug is handled.

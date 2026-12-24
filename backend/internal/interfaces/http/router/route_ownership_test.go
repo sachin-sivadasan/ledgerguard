@@ -256,6 +256,13 @@ func parseHandlers() (map[string]*ast.BlockStmt, map[string]*ast.BlockStmt) {
 // reachesOwnership follows calls one or two hops, since several handlers
 // delegate to a shared private method.
 func reachesOwnership(recv string, body *ast.BlockStmt, helpers map[string]*ast.BlockStmt, seen map[string]bool) bool {
+	return reachesAny(ownershipCalls, recv, body, helpers, seen)
+}
+
+// reachesAny is the shared traversal: does this body, or anything it calls one
+// or two hops down, reach one of `calls`? Parameterised so the admin-audit
+// guard can ask the same question about a different set of calls.
+func reachesAny(calls map[string]bool, recv string, body *ast.BlockStmt, helpers map[string]*ast.BlockStmt, seen map[string]bool) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -269,7 +276,7 @@ func reachesOwnership(recv string, body *ast.BlockStmt, helpers map[string]*ast.
 		case *ast.SelectorExpr:
 			name = fn.Sel.Name
 		}
-		if ownershipCalls[name] {
+		if calls[name] {
 			found = true
 			return false
 		}
@@ -279,7 +286,7 @@ func reachesOwnership(recv string, body *ast.BlockStmt, helpers map[string]*ast.
 		for _, k := range []string{recv + "." + name, name} {
 			if b, ok := helpers[k]; ok && !seen[k] && len(seen) < 8 {
 				seen[k] = true
-				if reachesOwnership(recv, b, helpers, seen) {
+				if reachesAny(calls, recv, b, helpers, seen) {
 					found = true
 					return false
 				}

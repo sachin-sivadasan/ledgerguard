@@ -35,6 +35,11 @@ tags:
       These endpoints are called by Shopify, not by your application.
       Configure webhook subscriptions in your Shopify Partner dashboard.
 
+      **Security status: these endpoints are unauthenticated.** The signature header
+      below is accepted but NOT verified (F147), so anything that can reach them can
+      invoke them. Two of them mutate subscription state. Treat network-level
+      restriction as the only control in place until the signature check is wired.
+
 paths:
   /subscriptions/{shopify_gid}:
     get:
@@ -253,13 +258,21 @@ paths:
       summary: Handle Shopify webhook (generic)
       description: |
         Generic webhook handler that routes events based on the X-Shopify-Topic header.
-        Validates HMAC signature before processing.
+
+        **This endpoint does NOT currently verify the webhook signature.** An
+        `X-Shopify-Hmac-Sha256` header is accepted and logged when absent, but it is
+        not checked, so the endpoint cannot distinguish a delivery from Shopify from
+        any other POST. Do not rely on it as an authenticated channel, and restrict
+        network access to it if your deployment allows. Tracked as F147.
 
         **Note:** This endpoint is called by Shopify, not by your application.
         Configure webhook subscriptions in your Shopify Partner dashboard.
       tags:
         - Webhooks
-      security: []  # No API key auth - validated via HMAC
+      # No authentication of ANY kind on this endpoint today: no API key, and the
+      # HMAC signature is not verified (F147). This empty `security` is accurate; the
+      # comment that used to be here claimed the HMAC made it safe, and it does not.
+      security: []
       parameters:
         - name: X-Shopify-Topic
           in: header
@@ -315,7 +328,10 @@ paths:
       parameters:
         - name: X-Shopify-Hmac-Sha256
           in: header
-          required: true
+          # Sent by Shopify and accepted here, but NOT verified (F147). Marked
+          # optional because requiring a header nothing checks overstates what the
+          # endpoint does: a request without it is processed exactly the same.
+          required: false
           schema:
             type: string
         - name: X-Shopify-Shop-Domain
@@ -351,7 +367,10 @@ paths:
       parameters:
         - name: X-Shopify-Hmac-Sha256
           in: header
-          required: true
+          # Sent by Shopify and accepted here, but NOT verified (F147). Marked
+          # optional because requiring a header nothing checks overstates what the
+          # endpoint does: a request without it is processed exactly the same.
+          required: false
           schema:
             type: string
         - name: X-Shopify-Shop-Domain
@@ -389,7 +408,10 @@ paths:
       parameters:
         - name: X-Shopify-Hmac-Sha256
           in: header
-          required: true
+          # Sent by Shopify and accepted here, but NOT verified (F147). Marked
+          # optional because requiring a header nothing checks overstates what the
+          # endpoint does: a request without it is processed exactly the same.
+          required: false
           schema:
             type: string
         - name: X-Shopify-Shop-Domain

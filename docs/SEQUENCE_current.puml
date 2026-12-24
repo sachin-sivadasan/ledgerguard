@@ -479,14 +479,17 @@ end note
 Shopify -> API: POST /webhooks/shopify/subscriptions\n[X-Shopify-Topic: app_subscriptions/update]\n[X-Shopify-Hmac-Sha256: <signature>]\n{ status: "CANCELLED", ... }
 
 API -> API: Read request body
-API -> Webhook: ValidateHMAC(appID, body, signature)
 
-alt HMAC Valid
-    Webhook --> API: true
-else HMAC Invalid
-    Webhook --> API: false
-    API --> Shopify: 401 Unauthorized
-end
+note over API
+  NO signature check (F147).
+  ValidateHMAC exists but has zero callers,
+  and its secret map has no writer with one,
+  so it would answer false for every app.
+  This diagram drew the call and a
+  401 Unauthorized branch until 2026-12-24;
+  neither has ever existed. The header is
+  accepted and never read.
+end note
 
 API -> Webhook: ProcessSubscriptionUpdate(event)
 
@@ -495,9 +498,15 @@ DB --> Webhook: Subscription record
 
 Webhook -> Webhook: Store old status/risk_state
 
-Webhook -> Webhook: Update status from payload\n(ACTIVE → CANCELLED)
+Webhook -> Webhook: NormalizeShopifyStatus(payload.status)
 
-Webhook -> Webhook: Update risk_state based on status\n(CANCELLED → CHURNED)
+alt status is one we model
+    Webhook -> Webhook: Update status (ACTIVE → CANCELLED)
+else status not modelled (e.g. DECLINED)
+    Webhook -> Webhook: REFUSE the write, keep last known status (F131)
+end
+
+Webhook -> Webhook: risk_state = RiskFromStatusAndTiming(now)\n(the single classifier, ADR-058 / F135)
 
 Webhook -> DB: UPDATE subscriptions\nSET status = ?, risk_state = ?, updated_at = NOW()
 DB --> Webhook: Success

@@ -19,6 +19,7 @@ import '../../widgets/lg_metric_card.dart';
 import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_onboarding_checklist.dart';
 import '../../widgets/lg_page.dart';
+import '../../widgets/lg_service_unavailable.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -90,6 +91,14 @@ class _DashboardScreenState extends State<DashboardScreen>
             ),
           ],
         ),
+      );
+    }
+
+    if (dp.isServiceUnavailable) {
+      return LgPage(
+        title: 'Dashboard',
+        subtitle: 'Revenue intelligence overview',
+        child: LgServiceUnavailable(onRetry: retryLoad),
       );
     }
 
@@ -220,6 +229,17 @@ class _DashboardScreenState extends State<DashboardScreen>
                   ),
             ],
           ),
+          if (formatRateDateLabel(dp.rateDate).isNotEmpty) ...[
+            const SizedBox(height: LgSpacing.s200),
+            Text(
+              dp.isCurrencyConversionPeriodFixed
+                  ? '${formatRateDateLabel(dp.rateDate)} — figures are for This Month, independent of the range selected above.'
+                  : formatRateDateLabel(dp.rateDate),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: LgColors.textSecondary,
+              ),
+            ),
+          ],
           const SizedBox(height: LgSpacing.s600),
 
           // Row 1: MRR Trend + Risk Distribution (only if active)

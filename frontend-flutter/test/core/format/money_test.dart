@@ -40,4 +40,18 @@ void main() {
       expect(formatMoneyCents(-5000, 'USD'), contains('-'));
     });
   });
+
+  group('formatRateDateLabel', () {
+    test('renders the basis date when a conversion happened', () {
+      final out = formatRateDateLabel('2026-12-24');
+      expect(out, contains('24 Dec 2026'));
+      expect(out, startsWith('Converted at the rate of'));
+    });
+
+    test('renders nothing for a native (unconverted) response', () {
+      // "" means no conversion happened — showing a "Converted at..." line
+      // with no date behind it would claim a conversion that didn't occur.
+      expect(formatRateDateLabel(''), isEmpty);
+    });
+  });
 }

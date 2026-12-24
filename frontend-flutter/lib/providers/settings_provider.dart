@@ -2,6 +2,17 @@ import 'package:flutter/foundation.dart';
 
 import '../services/user_preferences_service.dart';
 
+/// The exactly-three display-currency choices offered in Settings, keyed by
+/// the wire value `setCurrency`/`currency` use. Deliberately NOT the
+/// USD/EUR/GBP/CAD/AUD set the dropdown offered before 2026-12-25 — those
+/// options had no conversion behind them; these three do (metrics, MRR, and
+/// earnings honour exactly native/USD/INR via `?display_currency=`).
+const Map<String, String> kDisplayCurrencyOptions = {
+  '': 'Native (as Shopify pays you)',
+  'USD': 'USD',
+  'INR': 'INR',
+};
+
 class SettingsProvider extends ChangeNotifier {
   final UserPreferencesService? _prefsService;
 
@@ -25,7 +36,14 @@ class SettingsProvider extends ChangeNotifier {
 
   // Workspace
   String _workspaceName = 'My Shopify Apps';
-  String _currency = 'USD';
+
+  // Display currency preference: '' (native, the default), 'USD', or 'INR'.
+  // '' is not "unset" here — it IS the native choice, on the wire exactly as
+  // this codebase already says "no currency specified" elsewhere (see
+  // core/format/money.dart). Defaulted to 'USD' until 2026-12-25, which
+  // silently claimed every new user's figures were dollars before they ever
+  // touched this setting.
+  String _currency = '';
   String _timezone = 'America/New_York';
 
   bool get emailAlerts => _emailAlerts;

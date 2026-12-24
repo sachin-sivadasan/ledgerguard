@@ -178,7 +178,10 @@ class UserPreferencesService {
         autoSync: data['auto_sync'] ?? true,
         syncFrequency: data['sync_frequency'] ?? 'Every 6 hours',
         workspaceName: data['workspace_name'] ?? 'My Shopify Apps',
-        currency: data['currency'] ?? 'USD',
+        // '' is the native choice (see SettingsProvider), not "unknown" —
+        // defaulting to 'USD' here would claim every user's figures are
+        // dollars before they ever set a preference.
+        currency: data['currency'] ?? '',
         timezone: data['timezone'] ?? 'America/New_York',
       );
     } on DioException catch (e) {

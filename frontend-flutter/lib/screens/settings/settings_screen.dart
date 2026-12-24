@@ -272,20 +272,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ),
-                // The Currency dropdown was removed on 2026-12-25.
-                //
-                // It offered USD/EUR/GBP/CAD/AUD, persisted the choice to
-                // user_preferences.currency, and NOTHING read it for
-                // rendering — no conversion function or FX rate exists
-                // anywhere in the product. A currency selector that silently
-                // does nothing, in a revenue product, is a worse defect than
-                // any formatting bug: it tells the user their figures are in a
-                // currency they are not.
-                //
-                // Task 4 of docs/superpowers/plans/2026-12-25-currency-display.md
-                // restores it as native/USD/INR, once there are rates behind
-                // it. Removed rather than disabled so nobody ships it back by
-                // deleting an `enabled: false`.
+                // Restored 2026-12-25 (Task 4f) as exactly native/USD/INR —
+                // see the removal note this replaced in git history. Metrics,
+                // MRR, and earnings now honour `display_currency`, so the
+                // choice is no longer a dead write.
+                ListTile(
+                  title: const Text('Display Currency'),
+                  subtitle: const Text(
+                    'Native shows figures as Shopify pays you',
+                  ),
+                  trailing: SizedBox(
+                    width: 240,
+                    child: DropdownButton<String>(
+                      // Guard against a persisted value outside the three
+                      // offered choices (e.g. one of the retired
+                      // USD/EUR/GBP/CAD/AUD options) rather than asserting on
+                      // a DropdownButton value with no matching item.
+                      value: kDisplayCurrencyOptions.containsKey(
+                        provider.currency,
+                      )
+                          ? provider.currency
+                          : '',
+                      items: kDisplayCurrencyOptions.entries
+                          .map(
+                            (e) => DropdownMenuItem(
+                              value: e.key,
+                              child: Text(e.value),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) provider.setCurrency(v);
+                      },
+                    ),
+                  ),
+                ),
                 ListTile(
                   title: const Text('Timezone'),
                   trailing: DropdownButton<String>(

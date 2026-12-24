@@ -46,3 +46,18 @@ String formatMoneyCents(
 /// [formatMoneyCents] with no decimals, for headline figures.
 String formatMoneyCentsWhole(int cents, String currency) =>
     formatMoneyCents(cents, currency, decimalDigits: 0);
+
+/// A short "this figure was converted" line for a screen that shows
+/// currency-converted money, e.g. "Converted at the rate of 24 Dec 2026".
+///
+/// [rateDate] is the `rate_date` / `rateDate` basis field the three
+/// currency-converting endpoints return alongside a converted response.
+/// Empty when no conversion happened (native figures), in which case this
+/// returns "" — callers render nothing rather than a label with no date,
+/// which would claim a conversion that didn't occur.
+String formatRateDateLabel(String rateDate) {
+  if (rateDate.isEmpty) return '';
+  final parsed = DateTime.tryParse(rateDate);
+  if (parsed == null) return 'Converted at the rate of $rateDate';
+  return 'Converted at the rate of ${DateFormat('d MMM yyyy').format(parsed)}';
+}

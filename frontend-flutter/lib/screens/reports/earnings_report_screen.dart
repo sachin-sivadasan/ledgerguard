@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../core/format/money.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
 import '../../providers/apps_provider.dart';
@@ -185,6 +186,15 @@ class _EarningsReportScreenState extends State<EarningsReportScreen>
             )
           else ...[
             _HeroRow(report: report, currency: currency),
+            if (report.source.isNotEmpty) ...[
+              const SizedBox(height: LgSpacing.s200),
+              Text(
+                _conversionNote(report),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+              ),
+            ],
             const SizedBox(height: LgSpacing.s600),
             _ChargesTable(report: report, currency: currency),
           ],
@@ -335,13 +345,17 @@ class _ChargesTable extends StatelessWidget {
           )
         else
           LgTable(
-            columns: const [
-              LgTableColumn('DATE', flex: 2),
-              LgTableColumn('STORE', flex: 4),
-              LgTableColumn('GROSS', flex: 2, numeric: true),
-              LgTableColumn('NET', flex: 2, numeric: true),
-              LgTableColumn('STATUS', flex: 2),
-              LgTableColumn('AVAILABLE DATE', flex: 3, numeric: true),
+            columns: [
+              const LgTableColumn('DATE', flex: 2),
+              const LgTableColumn('STORE', flex: 4),
+              const LgTableColumn('GROSS', flex: 2, numeric: true),
+              const LgTableColumn('NET', flex: 2, numeric: true),
+              const LgTableColumn('STATUS', flex: 2),
+              const LgTableColumn('AVAILABLE DATE', flex: 3, numeric: true),
+              // Only when a conversion happened — this row's own rateDate is
+              // the basis a converted figure must carry (see Task 4f brief).
+              if (report.source.isNotEmpty)
+                const LgTableColumn('RATE DATE', flex: 2, numeric: true),
             ],
             rows: [
               for (final c in charges)
@@ -360,6 +374,11 @@ class _ChargesTable extends StatelessWidget {
                   ),
                   _StatusChip(status: c.status),
                   Text(_date(c.availableDate), style: secondary),
+                  if (report.source.isNotEmpty)
+                    Text(
+                      c.rateDate.isNotEmpty ? c.rateDate : '—',
+                      style: secondary,
+                    ),
                 ],
             ],
           ),
@@ -411,6 +430,22 @@ class _StatusChip extends StatelessWidget {
 String _money(int cents, String currency) {
   final format = NumberFormat.simpleCurrency(name: currency);
   return format.format(cents / 100);
+}
+
+/// There is deliberately no report-level `rate_date` (each charge is
+/// converted at its OWN transaction date via ConvertFlow — see
+/// [EarningsCharge.rateDate]), so this names the per-charge RATE DATE column
+/// instead of claiming one date for the whole table.
+String _conversionNote(EarningsReport report) {
+  final dates = report.charges
+      .map((c) => c.rateDate)
+      .where((d) => d.isNotEmpty)
+      .toSet();
+  if (dates.isEmpty) return 'Converted — see the Rate Date column below.';
+  if (dates.length == 1) {
+    return formatRateDateLabel(dates.first);
+  }
+  return 'Converted — each charge priced at its own transaction date (see the Rate Date column below).';
 }
 
 String _date(DateTime? value) =>

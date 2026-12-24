@@ -7,12 +7,19 @@ import '../core/format/money.dart';
 import '../models/analytics_model.dart';
 import '../services/metrics_service.dart';
 import '../services/user_preferences_service.dart';
+import 'settings_provider.dart';
 
 enum DashboardTimeRange { thisWeek, thisMonth, lastMonth, threeMonths }
 
 class DashboardProvider extends ChangeNotifier {
   final MetricsService _metricsService;
   final UserPreferencesService? _prefsService;
+
+  // The Settings currency preference. Optional, like [_prefsService] — nil in
+  // tests that don't need it. Listened to so a changed preference refreshes
+  // the dashboard without an app restart (Task 4f requirement 3).
+  final SettingsProvider? _settings;
+  String? _lastAppliedCurrency;
 
   bool _isLoading = false;
   String? _error;
@@ -33,7 +40,20 @@ class DashboardProvider extends ChangeNotifier {
   List<String> _primaryKpis = List.of(kDefaultKpiIds);
   List<String> _secondaryWidgets = List.of(kDefaultWidgetIds);
 
-  DashboardProvider(this._metricsService, [this._prefsService]);
+  DashboardProvider(this._metricsService, [this._prefsService, this._settings]) {
+    _lastAppliedCurrency = _settings?.currency ?? '';
+    _settings?.addListener(_onSettingsChanged);
+  }
+
+  void _onSettingsChanged() {
+    final currency = _settings?.currency ?? '';
+    if (currency == _lastAppliedCurrency) return;
+    _lastAppliedCurrency = currency;
+    final appId = _selectedAppId;
+    if (appId != null) {
+      loadMetrics(appId, refreshTrendForecast: false);
+    }
+  }
 
   bool get isLoading => _isLoading;
   String? get error => _error;
@@ -129,6 +149,7 @@ class DashboardProvider extends ChangeNotifier {
         appId,
         from: range.from,
         to: range.to,
+        displayCurrency: _effectiveDisplayCurrency,
         cancelToken: _cancelToken,
       );
       // Trend + forecast come from their own endpoints (the /metrics payload has neither)
@@ -194,8 +215,33 @@ class DashboardProvider extends ChangeNotifier {
   void dispose() {
     _retryTimer?.cancel();
     _cancelToken?.cancel('disposed');
+    _settings?.removeListener(_onSettingsChanged);
     super.dispose();
   }
+
+  /// The display-currency preference to send with the next metrics fetch.
+  ///
+  /// GetLatestMetrics (the only metrics route that honours
+  /// `display_currency`) ignores any date range and always answers "this
+  /// month" — so while a non-native currency is selected, the KPI grid shows
+  /// this month's figures regardless of the range chip above it. Rather than
+  /// silently reverting to native (which this provider did in an earlier
+  /// version of this feature, hiding the preference whenever the chip wasn't
+  /// "This Month"), the dashboard shows the conversion unconditionally and
+  /// [isCurrencyConversionPeriodFixed] drives a note explaining why the chip
+  /// has no visible effect meanwhile.
+  String get _effectiveDisplayCurrency => _settings?.currency ?? '';
+
+  /// True whenever a non-native currency is selected — the KPI grid is then
+  /// always "this month", independent of [timeRange]. Drives the explanatory
+  /// note in the dashboard screen.
+  bool get isCurrencyConversionPeriodFixed =>
+      _settings?.currency.isNotEmpty ?? false;
+
+  /// The basis of a currency conversion that actually happened: "" when the
+  /// response is native. See [formatRateDateLabel].
+  String get rateDate => _metrics?.rateDate ?? '';
+  String get currencySource => _metrics?.source ?? '';
 
   /// Currency the KPI amounts are denominated in, or "" when the API does not
   /// know. Never defaulted — see core/format/money.dart.

@@ -29,6 +29,13 @@ class DashboardMetrics {
   final double? usageDeltaPct;
   final double? riskDeltaPct;
 
+  /// The basis of a `?display_currency=` conversion: the rate date used and
+  /// the rate source. Both "" when the response is native (no conversion
+  /// requested, or the request failed before this parsed) — a screen must
+  /// never show a "converted at..." line with no date behind it.
+  final String rateDate;
+  final String source;
+
   DashboardMetrics({
     this.currency = '',
     required this.mrrCents,
@@ -42,6 +49,8 @@ class DashboardMetrics {
     this.renewalDeltaPct,
     this.usageDeltaPct,
     this.riskDeltaPct,
+    this.rateDate = '',
+    this.source = '',
   });
 
   /// Parse from backend's period metrics response:
@@ -99,6 +108,11 @@ class DashboardMetrics {
       renewalDeltaPct: deltaPct('renewal_success_rate_percent'),
       usageDeltaPct: deltaPct('usage_revenue_percent'),
       riskDeltaPct: deltaPct('revenue_at_risk_percent'),
+      // rate_date/source live at the TOP level of GetLatestMetrics's response
+      // (alongside "currency"), never nested under "current" — read from
+      // [json], not [current].
+      rateDate: (json['rate_date'] as String?) ?? '',
+      source: (json['source'] as String?) ?? '',
     );
   }
 }
@@ -111,14 +125,39 @@ class MetricsService {
   static String _fmtDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
+  /// [displayCurrency] is sent as `?display_currency=` ONLY when non-empty —
+  /// "" (native, the default) must produce a request with no such parameter
+  /// at all, not an empty one (the backend treats both as "no conversion",
+  /// but an empty param is still a different request worth not sending).
+  ///
+  /// A non-empty [displayCurrency] routes to `/metrics/latest`
+  /// (GetLatestMetrics), the ONLY metrics route that honours
+  /// `display_currency` — `/metrics` (GetMetricsByPeriod, used for [from]/
+  /// [to]) silently ignores the parameter, which is exactly the
+  /// "converted on 3 screens, ignored on 18" trap this feature must not fall
+  /// into. GetLatestMetrics also ignores any date range and always reports
+  /// the current month, so [from]/[to] are not sent alongside it; callers
+  /// restrict display-currency requests to the "this month" selection for
+  /// that reason (see DashboardProvider).
   Future<DashboardMetrics> fetchMetrics(String appId,
-      {DateTime? from, DateTime? to, CancelToken? cancelToken}) async {
+      {DateTime? from,
+      DateTime? to,
+      String displayCurrency = '',
+      CancelToken? cancelToken}) async {
     try {
-      final query = (from != null && to != null)
-          ? {'start': _fmtDate(from), 'end': _fmtDate(to)}
-          : null;
-      final response = await _client.get('/api/v1/apps/$appId/metrics',
-          queryParameters: query, cancelToken: cancelToken);
+      final Map<String, dynamic> query = {};
+      if (displayCurrency.isNotEmpty) {
+        query['display_currency'] = displayCurrency;
+      } else if (from != null && to != null) {
+        query['start'] = _fmtDate(from);
+        query['end'] = _fmtDate(to);
+      }
+      final path = displayCurrency.isNotEmpty
+          ? '/api/v1/apps/$appId/metrics/latest'
+          : '/api/v1/apps/$appId/metrics';
+      final response = await _client.get(path,
+          queryParameters: query.isEmpty ? null : query,
+          cancelToken: cancelToken);
       debugPrint('[MetricsService] response: ${response.data}');
       return DashboardMetrics.fromJson(
           response.data as Map<String, dynamic>);
@@ -126,6 +165,10 @@ class MetricsService {
       // Let a cancellation propagate so the provider's staleness guard drops this
       // superseded load instead of overwriting fresh KPIs with a zeroed placeholder.
       if (e.type == DioExceptionType.cancel) rethrow;
+      // A 503 (rate unavailable, or no converter configured) must surface as
+      // an error state, never as a zeroed "native-looking" dashboard — the
+      // provider's isServiceUnavailable path depends on seeing this.
+      if (e.response?.statusCode == 503) rethrow;
       debugPrint('[MetricsService] error: ${e.response?.statusCode}');
       return DashboardMetrics(
         mrrCents: 0,

@@ -77,8 +77,10 @@ class DashboardMetrics {
         usageCents: usageRevenueCents,
         oneTimeCents: 0,
       ),
+      // Undated points are dropped, not dated today — see MrrSnapshot.fromJson.
       mrrTrend: (json['mrr_trend'] as List<dynamic>?)
               ?.map((e) => MrrSnapshot.fromJson(e as Map<String, dynamic>))
+              .whereType<MrrSnapshot>()
               .toList() ??
           [],
       mrrDeltaPct: deltaPct('active_mrr_percent'),
@@ -143,6 +145,7 @@ class MetricsService {
       final snapshots = data['snapshots'] as List<dynamic>? ?? [];
       return snapshots
           .map((e) => MrrSnapshot.fromJson(e as Map<String, dynamic>))
+          .whereType<MrrSnapshot>()
           .toList();
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) return [];
@@ -175,61 +178,34 @@ class MetricsService {
 
   /// Fetches MRR movements by querying metrics for each of the last N months
   /// and computing deltas between periods.
+  /// MRR movement breakdown — new, expansion, contraction, churn.
+  ///
+  /// Returns EMPTY, because the server does not produce one and the client
+  /// cannot derive it.
+  ///
+  /// This used to fetch each month's MRR, take the net month-over-month delta,
+  /// and spread it across the four buckets:
+  ///
+  ///     newCents:         delta > 0 ? delta : 0
+  ///     expansionCents:   0
+  ///     contractionCents: delta < 0 ? -delta : 0
+  ///     churnedCents:     0
+  ///
+  /// Those four numbers then rendered as a four-bar waterfall labelled new /
+  /// expansion / contraction / churn. A month where one store upgraded by $500
+  /// and another churned for $500 shows a delta of zero — the chart drew four
+  /// empty bars and reported a quiet month. And a real +$500 was always
+  /// attributed to NEW business, never to expansion, because the arithmetic
+  /// could not tell them apart.
+  ///
+  /// The net delta is real; the attribution was invented, and attribution is
+  /// the entire reason anyone looks at this chart. Computing it needs
+  /// per-subscription movement on the server (see `future.md`); until then the
+  /// screen's existing empty state says so, which is true.
   Future<List<MrrMovement>> fetchMrrMovements(String appId,
       {int months = 6, CancelToken? cancelToken}) async {
-    try {
-      final now = DateTime.now();
-      final movements = <MrrMovement>[];
-      int? prevMrr;
-
-      for (var i = months; i >= 0; i--) {
-        final monthStart = DateTime(now.year, now.month - i, 1);
-        final monthEnd = DateTime(now.year, now.month - i + 1, 0);
-        final startStr =
-            '${monthStart.year}-${monthStart.month.toString().padLeft(2, '0')}-${monthStart.day.toString().padLeft(2, '0')}';
-        final endStr =
-            '${monthEnd.year}-${monthEnd.month.toString().padLeft(2, '0')}-${monthEnd.day.toString().padLeft(2, '0')}';
-
-        final response = await _client.get(
-          '/api/v1/apps/$appId/metrics',
-          queryParameters: {'start': startStr, 'end': endStr},
-          cancelToken: cancelToken,
-        );
-        final data = response.data as Map<String, dynamic>;
-        final current = data['current'] as Map<String, dynamic>? ?? data;
-        final currentMrr =
-            (current['active_mrr_cents'] as num?)?.toInt() ??
-                (current['mrr_cents'] as num?)?.toInt() ??
-                0;
-
-        if (prevMrr != null && i < months) {
-          final delta = currentMrr - prevMrr;
-          const monthNames = [
-            'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-            'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-          ];
-          final monthLabel = monthNames[monthStart.month - 1];
-          movements.add(MrrMovement(
-            month: monthLabel,
-            newCents: delta > 0 ? delta : 0,
-            expansionCents: 0,
-            contractionCents: delta < 0 ? -delta : 0,
-            churnedCents: 0,
-          ));
-        }
-        prevMrr = currentMrr;
-      }
-      return movements;
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.cancel) return [];
-      debugPrint(
-          '[MetricsService] fetchMrrMovements error: ${e.response?.statusCode}');
-      return [];
-    }
+    return const [];
   }
-
-  /// Returns (result, errorMessage). On success, error is null.
-  /// On failure (e.g. insufficient data), result is null and error explains why.
   Future<(ForecastResult?, String?)> fetchForecast(String appId,
       {int months = 12,
       String model = 'linear',

@@ -614,3 +614,48 @@ than zeroing it — but it is one-directional.
 
 Worth doing only alongside F74: an unfreeze handler on an unauthenticated endpoint would let
 anyone clear a real payment failure, which is the more dangerous direction of the two.
+
+---
+
+## The other 19 `?? DateTime.now()` defaults (2026-12-24)
+
+Two were fixed — `MrrSnapshot` and `ForecastPoint`, the chart-series points, where an
+undated datum lands at the right-hand edge of the graph, exactly where a reader looks for
+"now". Those now return null and callers drop them.
+
+**Nineteen remain**, across 16 files (`organization_model` ×4, `earning_model` ×2, and one
+each in `transaction_model`, `subscription_model`, `review_model`, `insight_model`,
+`event_model`, `insights_provider`, and six report services).
+
+Not done in the same pass because each is a record timestamp rather than a plot point, and
+making them nullable ripples into every formatter and sort that reads them — a mechanical
+change large enough to hide a real one inside it. The harm is smaller too: a record dated
+today is wrong, but it is not placed at the position a reader reads as the present moment.
+
+It is still wrong. Cohort and age calculations read these fields, and "today" is the single
+value that is never a harmless guess for a date that is absent.
+
+Do it as its own pass, file by file, with the formatter changes visible.
+
+---
+
+## MRR movement breakdown needs a server-side source (2026-12-24)
+
+`MetricsService.fetchMrrMovements` returns empty. It used to fetch each month's MRR, take
+the net month-over-month delta, and assign it wholly to NEW (if positive) or CONTRACTION (if
+negative) — then render four bars labelled new / expansion / contraction / churn.
+
+A month where one store upgraded by $500 and another churned for $500 nets to zero: the
+chart drew four empty bars and reported a quiet month. And a real +$500 was always
+attributed to new business, never to expansion, because arithmetic over one number cannot
+tell them apart.
+
+**Attribution is the entire reason anyone opens that chart**, and attribution was the
+invented part. Computing it properly needs per-subscription movement on the server — which
+is exactly what Mantle's `customer-events` pipeline builds
+(`~/development/reference/mantle-brain/customer-events/implementation-spec.md`): a per-install
+state machine over the Partner API event feed, carrying `netChange` per transition. We
+already ingest that feed.
+
+Until then the Revenue tab's existing empty state says the breakdown will appear once there
+is enough billing data, which is true.

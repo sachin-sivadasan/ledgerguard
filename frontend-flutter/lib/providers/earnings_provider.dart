@@ -132,16 +132,23 @@ class EarningsProvider extends ChangeNotifier {
     final tier = currentTier;
     if (tier == null) return null;
     final shopifyPct = tier.ratePct / 100;
-    const processingPct = 0.029;
     final shopifyFee = (grossCents * shopifyPct).round();
-    final processingFee = (grossCents * processingPct).round();
+
+    // No payment-processing fee. A flat 2.9% was hardcoded here and rendered
+    // as "Processing Fee" directly ABOVE the server's authoritative breakdown
+    // — so an invented rate sat next to a real one, in the same list, looking
+    // the same.
+    //
+    // We do not know the developer's processor or their rate, and Shopify does
+    // not tell us: the Partner API reports Shopify's own cut, which is the
+    // line above. Zero, with the row hidden, is what we actually know.
     return FeeBreakdown(
       grossCents: grossCents,
       shopifyFeePct: tier.ratePct,
       shopifyFeeCents: shopifyFee,
-      processingFeePct: processingPct * 100,
-      processingFeeCents: processingFee,
-      netCents: grossCents - shopifyFee - processingFee,
+      processingFeePct: 0,
+      processingFeeCents: 0,
+      netCents: grossCents - shopifyFee,
     );
   }
 

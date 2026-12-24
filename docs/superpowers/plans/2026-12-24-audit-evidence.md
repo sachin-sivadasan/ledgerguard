@@ -33,6 +33,30 @@ there **is** an operator path: `GET …/audit-log`, org-admin gated (`router.go:
 exist (`audit_service.go:177,182`) and **nothing routes to them.** That is F145's
 "built, tested, never wired" pattern, and it makes Task 1 a handler rather than a feature.
 
+## Third review: buildable, with three local corrections
+
+Applied before building. The premise held this time — every structural fact checked out — so
+only these changed:
+
+- **`CreateTx` goes on the concrete `*PostgresAuditLogRepository`, not the domain interface.**
+  `domain/repository/audit_log_repository.go` imports only `context`, `time`, `uuid`, `entity`
+  — a `pgx.Tx` parameter would put pgx in the domain layer, breaking CLAUDE.md §3, which this
+  plan quotes in its own constraints. It also buys nothing: that interface has one
+  implementation and **zero mocks**, so there is no polymorphism to serve.
+- **Task 2 tests at the layer that can observe the thing.** The handler mocks
+  `AdminRepository`, so counts and atomicity are mocked away. The only honest handler
+  assertion is *the actor id reaches `ResetAppData`*; the rest is stated as untestable in the
+  code rather than promised as a test. (Project memory: *test at the layer that derives the
+  identifier*.)
+- **Task 3 drops the "`DeleteOrganization` refuses" sub-step.** `org_audit_log.org_id` is
+  `ON DELETE CASCADE`, and the `org.deleted` row is written at `:121` *before* the delete at
+  `:122` — so the row it would protect is destroyed by the action it records. Making it refuse
+  protects nothing. It logs at Error like the other ten.
+
+**And Task 2 now comes first.** `NewAuditService` has **zero callers** (verified): the platform
+`audit_log` is not merely unread, it is **unwritten**. A reader shipped first would read a
+permanently empty table.
+
 ## Which framework category
 
 **Log completeness and accessibility** — not integrity, which is withdrawn.
@@ -77,14 +101,50 @@ Category names reliable, sub-clause numbers not. Verify before quoting.
 
 ---
 
-### Task 1: The operator can read the platform audit log
+### Task 1: `ResetAppData` records itself, or does not happen
+
+**Files:** `backend/internal/infrastructure/persistence/audit_log_repository.go`
+(`CreateTx` on the **concrete** type — not the domain interface, which must stay free of pgx);
+`backend/internal/domain/repository/admin_repository.go:65` (the actor has to reach it);
+`backend/internal/infrastructure/persistence/admin_repository.go:207-260`;
+`backend/internal/interfaces/http/handler/admin.go:112-140` and its mock at `admin_test.go:54`;
+`cmd/server/main.go`; `backend/internal/domain/entity/audit_log.go` (an action constant —
+there is none for a data reset; nearest is `APP_UPDATE`)
+
+**Produces:** `(*PostgresAuditLogRepository).CreateTx(ctx, tx pgx.Tx, *entity.AuditLog) error`;
+`entity.AuditActionAppDataReset = "APP_DATA_RESET"`.
+
+- [ ] **Step 1: Failing test** `TestResetAppData_PassesTheActorToTheRepository` — the handler
+      obtains the authenticated user (`middleware.UserFromContext`, which `admin.go:120` already
+      reads for `.Email` only) and passes its **id** down to `ResetAppData`. That is the one
+      thing observable at this layer: the handler's mock is `AdminRepository`, so the audit
+      write, the counts and the transaction are all behind it. Do not assert them here.
+- [ ] **Step 2: Run. Expected: FAIL** — `AdminHandler` has no audit service field at all
+      (`admin.go:24-33`), and nothing writes a row today.
+- [ ] **Step 3: Implement.** The audit insert goes **inside** `ResetAppData`'s existing
+      `pool.Begin`/`Commit` (`admin_repository.go:207-260`), after the deletes so the counts
+      exist, before `Commit`. `CreateTx` exists only for this; do not generalise it.
+- [ ] **Step 4: Run. Expected: PASS**
+- [ ] **Step 5: Mutation** — drop the actor from the call; the test must name it.
+- [ ] **Step 6: State the untestable parts in the code comment.** That the audit row carries
+      the real counts, and that a rolled-back reset leaves no row, **cannot be tested here** —
+      the mock cannot observe either and there is no DB harness. Say so where the next reader
+      is, rather than listing tests that cannot be written.
+- [ ] **Step 7: Commit**
+
+### Task 2: The operator can read the platform audit log
 
 **Files:** create `backend/internal/interfaces/http/handler/audit.go`;
 modify `router.go` (inside the existing `/admin` group, ~`:610`), `cmd/server/main.go`;
 test `backend/internal/interfaces/http/handler/audit_handler_test.go`
 
-**Consumes:** `AuditService.GetRecentActivity` / `FindByAction` — both already exist.
+**Consumes:** Task 1's writer, and `AuditService.GetRecentActivity` (`audit_service.go:180`).
 **Produces:** `GET /api/v1/admin/audit?action=&limit=&offset=`
+
+Not "a handler and two route lines": `FindRecent(ctx, limit)` takes **no offset** and orders
+by `created_at DESC` only (`persistence/audit_log_repository.go:105-113`), so the offset and
+the `created_at DESC, id` tiebreak need a persistence change too — add
+`internal/infrastructure/persistence/audit_log_repository.go` to the files.
 
 - [ ] **Step 1: Failing tests.** `TestAuditHandler_ReturnsRecentActivity`;
       `TestAuditRouteIsMountedOnlyWithTheAdminGate` — a source guard that the route sits
@@ -96,36 +156,6 @@ test `backend/internal/interfaces/http/handler/audit_handler_test.go`
 - [ ] **Step 4: Run. Expected: PASS**
 - [ ] **Step 5: Mutation** — mount the route outside the admin group; the guard must catch it.
 - [ ] **Step 6: Commit**
-
-### Task 2: `ResetAppData` records itself, or does not happen
-
-**Files:** `backend/internal/domain/repository/audit_log_repository.go` (add `CreateTx`);
-`backend/internal/infrastructure/persistence/audit_log_repository.go`;
-`backend/internal/domain/repository/admin_repository.go:65` (the actor has to reach it);
-`backend/internal/infrastructure/persistence/admin_repository.go:207-260`;
-`backend/internal/interfaces/http/handler/admin.go:112-140` and its mock at `admin_test.go:54`;
-`cmd/server/main.go`; `backend/internal/domain/entity/audit_log.go` (an action constant —
-there is none for a data reset; nearest is `APP_UPDATE`)
-
-**Produces:** `AuditLogRepository.CreateTx(ctx, tx pgx.Tx, *entity.AuditLog) error`;
-`entity.AuditActionAppDataReset`.
-
-- [ ] **Step 1: Failing tests.** `TestResetAppData_PassesActorAndCountsToTheAuditWrite` — at
-      the handler, with a mock, asserting the actor id, the app id and the per-table counts
-      reach the audit write. `TestResetAppData_FailsWhenTheAuditWriteFails` — the handler
-      returns an error and reports no success.
-- [ ] **Step 2: Run. Expected: FAIL** — `AdminHandler` has no audit service field at all
-      (`admin.go:24-33`), and nothing writes a row today.
-- [ ] **Step 3: Implement.** The audit insert goes **inside** `ResetAppData`'s existing
-      `pool.Begin`/`Commit` (`admin_repository.go:207-260`), after the deletes so the counts
-      exist, before `Commit`. `CreateTx` exists only for this; do not generalise it.
-- [ ] **Step 4: Run. Expected: PASS**
-- [ ] **Step 5: Mutation** — ignore the audit error; the second test must catch it.
-- [ ] **Step 6: State the untestable part in the code comment.** Same-transaction atomicity —
-      that a rolled-back reset leaves no row — **cannot be tested here**: the mock cannot
-      observe it and there is no DB harness. Say that where the next reader is, rather than
-      implying coverage.
-- [ ] **Step 7: Commit**
 
 ### Task 3: Audit write failures stop being discarded
 
@@ -140,9 +170,13 @@ conflated the two.
 - [ ] **Step 1: Failing guard** `TestOrgServiceDoesNotDiscardAuditErrors` — a source scan over
       `org_service.go` finding `_ = s.auditService`. Discovering, not a fixed list of lines.
 - [ ] **Step 2: Run. Expected: FAIL** — 11 matches.
-- [ ] **Step 3: Log each at Error** with the action name. **And make `DeleteOrganization`
-      (`:120-122`) refuse** when its audit write fails — same principle as Task 2, applied to
-      the other destructive path. The remaining ten are non-destructive and log.
+- [ ] **Step 3: Log each at Error** with the action name.
+      **Not** making `DeleteOrganization` refuse, despite the symmetry with Task 1:
+      `org_audit_log.org_id` is `ON DELETE CASCADE` and the `org.deleted` row is written at
+      `:121` *before* the delete at `:122`, so the row it would protect is destroyed by the
+      action it records. Refusing protects nothing until the FK changes, which this plan
+      defers. Record that reasoning in the code — a reader will otherwise ask why one
+      destructive path refuses and the other does not.
 - [ ] **Step 4: Run. Expected: PASS**
 - [ ] **Step 5: Mutation** — restore one `_ =`; the scan must name the line.
 - [ ] **Step 6: Commit**

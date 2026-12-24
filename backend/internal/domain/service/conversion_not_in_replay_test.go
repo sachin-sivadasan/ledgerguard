@@ -33,13 +33,28 @@ import (
 // CurrencyConverter is the shape that looks exactly like the bug, and both guarded
 // files are in the same package as the converter (currency_converter.go), so a real
 // reference needs no import to check — the import block alone would miss it.
+//
+// The forbidden set deliberately includes NewCurrencyConverter and Converted, not
+// just the two exported conversion methods: the only way to get hold of a
+// *CurrencyConverter in this package is NewCurrencyConverter(...) or a
+// CurrencyConverter{} composite literal (both already caught by the type name), so
+// catching the constructor closes the path a refactor would actually take — calling
+// the unexported convert() through a constructed instance — without the guard having
+// to know every method name. It does NOT list the bare words "convert" or "Rate":
+// both are common enough in this package's own vocabulary (field names, local
+// variables) that forbidding them would fire on unrelated code and make this the
+// kind of guard that gets deleted. If a future evasion needs catching that this list
+// can't name without collateral damage, prefer asserting on the selector's receiver
+// type (any selector on a *CurrencyConverter value) over widening this list further.
 func TestLedgerReplayNeverReferencesCurrencyConversion(t *testing.T) {
 	forbidden := map[string]bool{
-		"CurrencyConverter":  true,
-		"ConvertFlow":        true,
-		"ConvertAtPeriodEnd": true,
-		"FXRateReader":       true,
-		"LatestOnOrBefore":   true,
+		"CurrencyConverter":    true,
+		"NewCurrencyConverter": true,
+		"ConvertFlow":          true,
+		"ConvertAtPeriodEnd":   true,
+		"Converted":            true,
+		"FXRateReader":         true,
+		"LatestOnOrBefore":     true,
 	}
 	containsFX := func(name string) bool {
 		return strings.Contains(name, "fxRate") || strings.Contains(name, "FXRate")

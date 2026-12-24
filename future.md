@@ -652,3 +652,28 @@ already ingest that feed.
 
 Until then the Revenue tab's existing empty state says the breakdown will appear once there
 is enough billing data, which is true.
+
+---
+
+## Mock server binds to every interface with no auth (2026-12-24)
+
+`mock-shopify-api/app.rb:9` sets `bind, '0.0.0.0'`. The admin UI at `:4000/admin` has no
+authentication of any kind, and it ships a webhook tester that POSTs to **any
+`backend_url` the caller types** (`app.rb:203`).
+
+On shared wifi, anyone on the same network can open `http://<dev-machine>:4000/admin` and use
+it to fire requests at any address they choose, including ones only that machine can reach.
+
+**Blast radius is small:** no real credentials in it (the fixtures under `data/` are
+synthetic), it is never deployed (no reference in `deploy/` or any workflow), and the README
+documents it as a local tool.
+
+**Fix is one line:** bind `127.0.0.1`. A dev tool with no auth should not listen on every
+interface, and that removes the category rather than mitigating it.
+
+While there: its port 4000 is outside this project's assigned block in
+`~/.claude/port-registry.md`.
+
+*Found by inspection after a question about OWASP ASVS / CIS — the admin product checked out
+(auth + platform-admin gate, mounted only when both exist; `/internal` uses a constant-time
+comparison and refuses when unconfigured). The mock server was the soft spot.*

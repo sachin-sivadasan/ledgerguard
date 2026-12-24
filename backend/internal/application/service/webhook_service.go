@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
@@ -34,8 +36,20 @@ type WebhookEvent struct {
 	// handler's soft delete, lifecycle event and churn notification were all
 	// unreachable (F80). Renamed so the mistake cannot be made silently.
 	WebhookID string
-	Payload   json.RawMessage // Raw event payload
-	Timestamp time.Time
+	// VerifiedAppID is the app the delivery's URL token resolved to (F74).
+	//
+	// It comes from the verified token and from nowhere else — not from the
+	// payload, not from a header. That distinction is the whole of F80: the
+	// field that used to sit here was called AppID, was documented "Shopify app
+	// GID", and held a per-delivery UUID, so the handlers reading it matched
+	// nothing. "Verified" is in the name so the next reader cannot mistake a
+	// caller-supplied value for this one.
+	//
+	// Zero means unverified, and the handlers that consume it must then do
+	// NOTHING — they soft-delete stores and fire churn alerts.
+	VerifiedAppID uuid.UUID
+	Payload       json.RawMessage // Raw event payload
+	Timestamp     time.Time
 }
 
 // SubscriptionUpdatePayload represents the payload for subscription update webhooks
@@ -145,11 +159,9 @@ func (s *WebhookService) ProcessAppInstalled(ctx context.Context, event WebhookE
 	domain := payload.MyshopifyDomain
 	logging.FromContext(ctx).Info("Processing app installed", zap.String("shop", domain))
 
-	// Find apps matching this webhook's app — see appGIDFromWebhook: there is
-	// no app identity on a Shopify webhook, so this matches nothing (F80).
-	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, appGIDFromWebhook(ctx, event))
+	apps, err := s.appsForVerifiedEvent(ctx, event)
 	if err != nil || len(apps) == 0 {
-		logging.FromContext(ctx).Warn("App installed webhook: no matching app found", zap.String("shop", domain))
+		logging.FromContext(ctx).Warn("App installed webhook: no verified app", zap.String("shop", domain))
 		return nil
 	}
 
@@ -365,13 +377,41 @@ func (s *WebhookService) ProcessSubscriptionUpdate(ctx context.Context, event We
 // subscription for a domain would be a cross-tenant write. Giving webhooks a
 // real app identity is F74, and it needs a product decision (per-app webhook
 // URL, or a registration that records which app a URL serves).
-func appGIDFromWebhook(ctx context.Context, event WebhookEvent) string {
-	logging.FromContext(ctx).Warn("webhook carries no app identity, so this handler cannot act",
-		zap.String("topic", event.Topic),
-		zap.String("shop", event.ShopID),
-		zap.String("webhook_id", event.WebhookID),
-		zap.String("blocked_by", "F74 — webhooks have no app identity; see docs/DERIVATION_FINDINGS.md"))
-	return ""
+// appsForVerifiedEvent resolves the ONE app a verified delivery names.
+//
+// Replaces appGIDFromWebhook, which returned "" and logged that the handler
+// could not act — the honest placeholder that kept the install and uninstall
+// paths inert for the whole of F80's life. The app identity now travels in the
+// delivery URL as a token (F74, ADR-063) and arrives here already verified.
+//
+// Returns a slice because both callers loop, and because the shape records
+// something worth keeping: they used to call FindAllByPartnerAppID, which
+// returns every app sharing a partner_app_id ACROSS ACCOUNTS. That was a
+// tenant-isolation hazard which never fired only because the lookup never
+// matched anything. One verified app is the correct answer and the loop now
+// runs at most once.
+//
+// An unverified event resolves to nothing, loudly. These handlers soft-delete
+// subscriptions and fire churn notifications, so "we could not tell which app"
+// must never become "act on all of them".
+func (s *WebhookService) appsForVerifiedEvent(ctx context.Context, event WebhookEvent) ([]*entity.App, error) {
+	if event.VerifiedAppID == uuid.Nil {
+		logging.FromContext(ctx).Warn("webhook delivery carries no verified app; this handler will not act",
+			zap.String("topic", event.Topic),
+			zap.String("shop", event.ShopID),
+			zap.String("reason", "no app identity on the event — the URL token is the only source (F74)"))
+		return nil, nil
+	}
+
+	app, err := s.appRepo.FindByID(ctx, event.VerifiedAppID)
+	if err != nil || app == nil {
+		logging.FromContext(ctx).Warn("verified app id does not resolve to an app",
+			zap.String("app_id", event.VerifiedAppID.String()),
+			zap.String("topic", event.Topic),
+			zap.Error(err))
+		return nil, nil
+	}
+	return []*entity.App{app}, nil
 }
 
 // ProcessAppUninstalled handles app uninstallation webhooks
@@ -383,10 +423,9 @@ func (s *WebhookService) ProcessAppUninstalled(ctx context.Context, event Webhoo
 
 	logging.FromContext(ctx).Info("Processing app uninstalled", zap.String("shop", payload.MyshopifyDomain))
 
-	// Find all apps matching this Shopify app GID (across all accounts)
-	apps, err := s.appRepo.FindAllByPartnerAppID(ctx, appGIDFromWebhook(ctx, event))
+	apps, err := s.appsForVerifiedEvent(ctx, event)
 	if err != nil {
-		logging.FromContext(ctx).Error("Failed to find app", zap.Error(err))
+		logging.FromContext(ctx).Error("Failed to resolve the verified app", zap.Error(err))
 		return nil
 	}
 

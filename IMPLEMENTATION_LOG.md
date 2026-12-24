@@ -4767,3 +4767,56 @@ a mechanical change big enough to hide a real one inside. Logged with that reaso
 Three of the four mutation-proved. The fourth is a deletion, so there is no behaviour left to
 break; a test pins the absence instead, because the tempting thing is to re-derive it — the
 net delta is right there, and spreading it over four buckets looks like a breakdown.
+
+---
+
+## F80's handlers finally act (2026-12-24)
+
+`ProcessAppInstalled` and `ProcessAppUninstalled` have never executed for a single delivery.
+They looked an app up by `event.AppID` against `apps.partner_app_id`; no caller ever put an
+app GID there, so neither could match. F80's fix made the gap loud — `appGIDFromWebhook`
+returned `""` and logged why — and parked the real fix as F74.
+
+F74 shipped the app identity. This consumes it: the verified app reaches the service as
+`WebhookEvent.VerifiedAppID`, and `appsForVerifiedEvent` replaces `appGIDFromWebhook`.
+
+### The name carries the constraint
+
+`VerifiedAppID`, not `AppID`. The field that used to sit there was called `AppID`, documented
+"Shopify app GID", and held a delivery UUID. A bare `AppID` reads as "the app this is about",
+which is exactly what a future caller would populate from the payload — recreating F80. The
+name says where the value may come from.
+
+### It tightened while being fixed
+
+Both handlers called `FindAllByPartnerAppID`, which returns every app sharing a
+`partner_app_id` **across accounts** — a tenant-isolation hazard that never fired only
+because the lookup never matched. **The inertness was hiding it.** The loop now runs at most
+once, over the one app the token named, and
+`TestAppUninstalled_TouchesOnlyTheNamedApp` holds two subscriptions for the same shop under
+different apps to prove it.
+
+### F80's own guard predicted the mistake
+
+Its comment read: *"A future fix must not reach for the shop domain alone — one shop can have
+apps from several partner accounts, so that would be a cross-tenant soft delete."* It
+doesn't. That test is kept, updated for the new shape rather than deleted, and its
+companion — `WebhookEvent` must carry no bare `AppID` — now reads the struct's own fields by
+reflection. The original marshalled a hand-built literal of three field names, so it could
+only ever find what it already listed; it would have passed unchanged if `AppID` had come
+back.
+
+### A vacuity found while mutating
+
+Two mutations looked like they proved nothing and one of them really didn't:
+`webhookAppRepo.FindByPartnerAccountID` returned `nil`, so **any** bug reaching for "all the
+apps" resolved to an empty slice and the test passed. A stub that returns nothing cannot
+distinguish code asking for nothing from code asking for everything. It returns the apps it
+knows now, and the mutation bites.
+
+The other apparent miss was my grep pattern, not the test — it had failed correctly.
+
+### Still off
+
+`WEBHOOK_VERIFY_MODE` defaults to `off` and no token exists until one is minted, so none of
+this runs until it is deliberately enabled, one app at a time.

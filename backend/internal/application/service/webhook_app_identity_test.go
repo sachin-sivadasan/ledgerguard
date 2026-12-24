@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -20,53 +21,80 @@ import (
 // handler could ever match, and the uninstall handler's soft delete,
 // lifecycle event and churn notification were all unreachable (F80).
 //
-// The handlers are still inert — giving a webhook a real app identity is F74
-// and needs a product decision. What must not survive is the APPEARANCE of
-// working: silently iterating an empty slice reads like "no apps matched",
-// not "this cannot ever match".
-func TestAppGIDFromWebhook_SaysItCannotIdentifyTheApp(t *testing.T) {
+// RESOLVED 2026-12-24 (F74, ADR-063). The app identity now travels in the
+// delivery URL as a token, verified by middleware before any handler runs, and
+// arrives on the event as VerifiedAppID. appGIDFromWebhook — which returned ""
+// and logged that it could not act — is gone, replaced by appsForVerifiedEvent.
+//
+// What this test now guards is the other half of the same property: the
+// handlers must still do NOTHING when no verified app is present, and must say
+// so. They soft-delete subscriptions and fire churn notifications, so "we could
+// not tell which app" must never become "act on all of them".
+func TestAppsForVerifiedEvent_RefusesAndSaysSoWithoutAVerifiedApp(t *testing.T) {
 	core, recorded := observer.New(zapcore.WarnLevel)
 	ctx := logging.ContextWithLogger(context.Background(), zap.New(core))
 
-	got := appGIDFromWebhook(ctx, WebhookEvent{
+	svc := NewWebhookService(&webhookSubRepo{}, &webhookAppRepo{})
+
+	apps, err := svc.appsForVerifiedEvent(ctx, WebhookEvent{
 		Topic:     "app/uninstalled",
 		ShopID:    "shop.myshopify.com",
 		WebhookID: "b4f1c0de-0000-4000-8000-000000000001",
+		// VerifiedAppID deliberately zero
 	})
-
-	if got != "" {
-		t.Errorf("returned %q as an app GID; there is no app identity on a Shopify webhook", got)
+	if err != nil {
+		t.Fatalf("an unverified event is not an error, it is a no-op: %v", err)
+	}
+	if len(apps) != 0 {
+		t.Errorf("resolved %d app(s) from an event with no verified app id", len(apps))
 	}
 
 	if recorded.Len() == 0 {
-		t.Fatal("nothing was logged — a handler that cannot act must say so")
+		t.Fatal("nothing was logged — a handler that will not act must say so, or " +
+			"silence reads as 'no apps matched' rather than 'this was never verified'")
 	}
 	entry := recorded.All()[0]
-	if blocked, ok := entry.ContextMap()["blocked_by"]; !ok || !strings.Contains(blocked.(string), "F74") {
-		t.Errorf("the log does not name what blocks this: %v", entry.ContextMap())
-	}
 	if shop, _ := entry.ContextMap()["shop"].(string); shop != "shop.myshopify.com" {
 		t.Errorf("the log does not name the shop: %v", entry.ContextMap())
+	}
+	if reason, _ := entry.ContextMap()["reason"].(string); !strings.Contains(reason, "F74") {
+		t.Errorf("the log does not say what the app identity's only source is: %v",
+			entry.ContextMap())
 	}
 }
 
 // The delivery id must not be reachable under a name that invites using it as
 // an app identity. It was called AppID and documented "Shopify app GID".
-func TestWebhookEvent_HasNoAppIDField(t *testing.T) {
-	ev := WebhookEvent{WebhookID: "delivery-uuid"}
-
-	// A compile-time fact, asserted at runtime so the intent is recorded: if
-	// someone reintroduces an AppID field, this test is where they land.
-	raw, err := json.Marshal(struct {
-		Topic     string
-		ShopID    string
-		WebhookID string
-	}{ev.Topic, ev.ShopID, ev.WebhookID})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+//
+// There IS an app field now — VerifiedAppID — and the name is the point: it
+// records that the value came from the verified URL token and from nowhere
+// else. A bare `AppID` would read as "the app this is about", which is what any
+// caller would then populate from the payload or a header, recreating F80.
+//
+// Reads the struct's own field names rather than a hand-built copy. The
+// original marshalled a struct literal listing three fields, so it could only
+// ever have found what it already listed — it would have passed unchanged if
+// AppID had come back.
+func TestWebhookEvent_HasNoBareAppIDField(t *testing.T) {
+	var names []string
+	ty := reflect.TypeOf(WebhookEvent{})
+	for i := 0; i < ty.NumField(); i++ {
+		names = append(names, ty.Field(i).Name)
 	}
-	if strings.Contains(string(raw), "AppID") {
-		t.Error("WebhookEvent carries an AppID again; no caller can populate it honestly")
+
+	var sawVerified bool
+	for _, n := range names {
+		if n == "AppID" {
+			t.Error("WebhookEvent carries a bare AppID again. Nothing on a Shopify " +
+				"delivery identifies an app except the verified URL token, so a field " +
+				"by that name can only be populated dishonestly (F80).")
+		}
+		if n == "VerifiedAppID" {
+			sawVerified = true
+		}
+	}
+	if !sawVerified {
+		t.Fatalf("no VerifiedAppID field; this guard no longer describes the type: %v", names)
 	}
 }
 

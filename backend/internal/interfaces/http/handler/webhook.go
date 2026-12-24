@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"github.com/google/uuid"
+
 	"encoding/json"
+	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 	"io"
 	"net/http"
 	"time"
@@ -53,11 +56,12 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Build webhook event
 	event := service.WebhookEvent{
-		Topic:     topic,
-		ShopID:    shopID,
-		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
-		Payload:   body,
-		Timestamp: time.Now().UTC(),
+		Topic:         topic,
+		ShopID:        shopID,
+		WebhookID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		VerifiedAppID: verifiedAppID(r),
+		Payload:       body,
+		Timestamp:     time.Now().UTC(),
 	}
 
 	// Process the webhook
@@ -83,11 +87,12 @@ func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Reque
 	}
 
 	event := service.WebhookEvent{
-		Topic:     "app/installed",
-		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
-		Payload:   body,
-		Timestamp: time.Now().UTC(),
+		Topic:         "app/installed",
+		ShopID:        r.Header.Get("X-Shopify-Shop-Domain"),
+		WebhookID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		VerifiedAppID: verifiedAppID(r),
+		Payload:       body,
+		Timestamp:     time.Now().UTC(),
 	}
 
 	if err := h.webhookService.ProcessAppInstalled(r.Context(), event); err != nil {
@@ -107,11 +112,12 @@ func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http
 	}
 
 	event := service.WebhookEvent{
-		Topic:     "app_subscriptions/update",
-		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
-		Payload:   body,
-		Timestamp: time.Now().UTC(),
+		Topic:         "app_subscriptions/update",
+		ShopID:        r.Header.Get("X-Shopify-Shop-Domain"),
+		WebhookID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		VerifiedAppID: verifiedAppID(r),
+		Payload:       body,
+		Timestamp:     time.Now().UTC(),
 	}
 
 	if err := h.webhookService.ProcessSubscriptionUpdate(r.Context(), event); err != nil {
@@ -131,11 +137,12 @@ func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Req
 	}
 
 	event := service.WebhookEvent{
-		Topic:     "app/uninstalled",
-		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
-		Payload:   body,
-		Timestamp: time.Now().UTC(),
+		Topic:         "app/uninstalled",
+		ShopID:        r.Header.Get("X-Shopify-Shop-Domain"),
+		WebhookID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		VerifiedAppID: verifiedAppID(r),
+		Payload:       body,
+		Timestamp:     time.Now().UTC(),
 	}
 
 	if err := h.webhookService.ProcessAppUninstalled(r.Context(), event); err != nil {
@@ -155,11 +162,12 @@ func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Req
 	}
 
 	event := service.WebhookEvent{
-		Topic:     "subscription_billing_attempts/failure",
-		ShopID:    r.Header.Get("X-Shopify-Shop-Domain"),
-		WebhookID: r.Header.Get("X-Shopify-Webhook-Id"),
-		Payload:   body,
-		Timestamp: time.Now().UTC(),
+		Topic:         "subscription_billing_attempts/failure",
+		ShopID:        r.Header.Get("X-Shopify-Shop-Domain"),
+		WebhookID:     r.Header.Get("X-Shopify-Webhook-Id"),
+		VerifiedAppID: verifiedAppID(r),
+		Payload:       body,
+		Timestamp:     time.Now().UTC(),
 	}
 
 	if err := h.webhookService.ProcessBillingFailure(r.Context(), event); err != nil {
@@ -178,4 +186,18 @@ func (h *WebhookHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"message": "webhook stats endpoint",
 	})
+}
+
+// verifiedAppID is the app the delivery's URL token resolved to, or uuid.Nil.
+//
+// The middleware put it on the context after looking the token up; it is the
+// ONLY source of app identity on a Shopify webhook (F74). Nil means the
+// middleware did not run, which on a mounted route is a wiring mistake — the
+// handlers treat it as "do nothing", because they soft-delete subscriptions
+// and fire churn alerts.
+func verifiedAppID(r *http.Request) uuid.UUID {
+	if app := middleware.AppFromWebhookContext(r.Context()); app != nil {
+		return app.ID
+	}
+	return uuid.Nil
 }

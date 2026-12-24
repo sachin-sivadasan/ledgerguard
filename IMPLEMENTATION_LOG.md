@@ -4668,3 +4668,51 @@ reported that the scan took 12 values against an 11-column list. Exactly what it
 **Two of my own tests contradicted each other** on whether `"ON "` should fail closed or be
 tolerated. The implementation could satisfy neither. The contradiction was in the spec, and
 the fail-closed list was the wrong one — an operator typing `"ON "` meant on.
+
+---
+
+## Webhook URL minting — the screen that makes F74 usable (2026-12-24)
+
+F74 shipped the mechanism; nothing could create a token, so the feature was inert. This is
+the endpoint pair and the screen.
+
+`POST /api/v1/apps/{appID}/webhook-token` mints and returns the plaintext **once**;
+`DELETE` revokes. Both go through `resolveAppFromRequest`.
+
+### The ownership check is the point, not boilerplate
+
+This endpoint **creates a credential** that grants write access to an app's subscriptions.
+Minting one for an app you do not own is the F6/F7/F8/F72 shape on the worst possible
+endpoint — so the two ownership tests drive the real chi route rather than calling the
+method, and they are mutation-proved by breaking the comparison inside
+`resolveAppFromRequest` itself. A compile-error mutation would have proved nothing; the first
+three attempts were exactly that, and were redone.
+
+404 rather than 403, matching the existing helper: 403 confirms another tenant's app exists.
+
+### Details that are deliberate
+
+- `Cache-Control: no-store` on the mint response — the body carries a live credential, and a
+  proxy or browser holding it is one more place to read it from.
+- The token is **not logged**, not even at mint. A log line outlives the session.
+- `webhookURLFor` reads `PUBLIC_API_BASE_URL`, not the inbound request's host: this URL is
+  for *Shopify* to call, so deriving it from the caller would produce an internal hostname
+  behind a proxy.
+- The routes mount regardless of `WEBHOOK_VERIFY_MODE`, so an operator can mint before
+  enabling ingestion. Otherwise turning the feature on opens a window where no app can
+  receive anything.
+
+### The screen
+
+`Settings › Webhook URL`. Two facts shape it rather than decorate it: it is shown once, and
+generating a new one revokes the old — which, for an app already receiving deliveries, is an
+outage until Shopify is updated. So the replace action confirms first and names that cost.
+
+The card prints the server's own `note` rather than a paraphrase. A client-side restatement
+of what the server did is one more thing that can drift, which is what F143 and F147 both
+were.
+
+### Still not done
+
+Wiring `appGIDFromWebhook` to the verified app — the step that wakes `ProcessAppUninstalled`.
+Now that a token can be minted, that can be tried on one app and watched.

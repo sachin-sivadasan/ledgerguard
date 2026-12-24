@@ -227,3 +227,27 @@ AI-powered Revenue Intelligence Assistant accessible via dashboard menu.
 | GET | `/api/v1/sync/jobs/{jobID}/progress` | Poll progress |
 | GET | `/api/v1/sync/jobs?app_id={appID}` | Job history |
 | POST | `/api/v1/sync/jobs/{jobID}/cancel` | Cancel job |
+
+
+---
+
+## Settings › Webhook URL (F74, ADR-063)
+
+Generates the address Shopify delivers to for one app.
+
+A Shopify webhook names the **shop** and never the **app**, so the delivery URL carries a
+per-app token that is both the identity and the credential. Two consequences shape the
+screen rather than decorate it:
+
+- **Shown once.** Only a SHA-256 is stored, so navigating away loses it and the only remedy
+  is generating another. The card says so in the server's own words — a client-side
+  paraphrase is one more thing to drift (the lesson of F143 and F147).
+- **Generating a new one revokes the old.** For an app already receiving deliveries that is
+  an outage until Shopify is updated, so the action confirms first and names that cost.
+
+We cannot register it for the developer: webhook registration is an Admin API mutation
+needing a shop token we do not hold, and the Partner API has no equivalent. The copy-paste
+is structural, which is also why the URL — rather than a separate secret — is what they copy.
+
+Errors are surfaced, never swallowed into a null: a failed mint that looked like success
+would leave a URL pasted into Shopify that resolves to nothing, and nothing else would say so.

@@ -282,6 +282,20 @@ func New(cfg Config) *chi.Mux {
 				// App settings routes
 				r.Patch("/{appID}/tier", cfg.AppHandler.UpdateAppTier)
 
+				// Webhook URL token (F74, ADR-063). Authenticated and
+				// ownership-checked like every other route in this group:
+				// this endpoint CREATES a credential that grants write
+				// access to an app's subscriptions, so minting one for an
+				// app you do not own would be the F6/F7/F8/F72 shape on the
+				// worst possible endpoint.
+				//
+				// Mounted regardless of WEBHOOK_VERIFY_MODE, deliberately:
+				// an operator has to be able to mint a token BEFORE turning
+				// ingestion on, or enabling the feature means a window with
+				// no app able to receive anything.
+				r.Post("/{appID}/webhook-token", cfg.AppHandler.MintWebhookToken)
+				r.Delete("/{appID}/webhook-token", cfg.AppHandler.RevokeWebhookToken)
+
 				// Metrics routes (appID is numeric, backend adds gid://partners/App/ prefix)
 				if cfg.MetricsHandler != nil {
 					r.Get("/{appID}/metrics/latest", cfg.MetricsHandler.GetLatestMetrics)

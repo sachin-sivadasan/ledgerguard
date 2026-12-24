@@ -265,6 +265,83 @@ paths:
           $ref: '#/components/responses/RateLimited'
 
   # Webhook Endpoints (called by Shopify, not your application)
+  /apps/{appID}/webhook-token:
+    post:
+      operationId: mintWebhookToken
+      summary: Generate this app's webhook URL
+      description: |
+        Issues the app's webhook URL token and returns the **plaintext once**.
+
+        A Shopify webhook names the shop and never the app, so the delivery URL
+        carries a per-app token that is both the identity and the credential
+        (F74). Only its SHA-256 is stored, so the value in this response cannot
+        be retrieved again — show it, let the developer copy it, and forget it.
+
+        **Calling this again revokes the previous URL.** That is the only
+        revocation there is.
+
+        Requires ownership of the app: this endpoint creates a credential that
+        grants write access to the app's subscriptions.
+      tags:
+        - Webhooks
+      parameters:
+        - name: appID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Token minted. Shown once.
+          headers:
+            Cache-Control:
+              description: Always `no-store` — the body carries a live credential.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+                    description: The plaintext token. Not retrievable again.
+                  webhook_url:
+                    type: string
+                    description: The full URL to paste into the Shopify Partner Dashboard.
+                  note:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: |
+            App not found **or not owned by the caller** — the two are
+            deliberately indistinguishable, so this does not confirm another
+            tenant's app exists.
+    delete:
+      operationId: revokeWebhookToken
+      summary: Revoke this app's webhook URL
+      description: |
+        Clears the stored hash, so the URL stops working immediately. The only
+        remedy for a leaked URL, since the plaintext cannot be compared against.
+      tags:
+        - Webhooks
+      parameters:
+        - name: appID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: App not found or not owned by the caller.
+
   /webhooks/shopify/t/{token}:
     post:
       operationId: handleWebhook

@@ -134,6 +134,35 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := user.Email
 
+	// The app id must be repeated in the body.
+	//
+	// Not a security control — the route is already behind AuthMW and the
+	// platform-admin gate. It is a guard against the operator's own slip, which
+	// is the realistic failure mode for a single-operator tool: a stale or
+	// mistyped id in a URL is an ordinary mistake, and this one deletes every
+	// subscription, transaction, snapshot, sync job, event and review for that
+	// app with no undo. The backups restore the whole database, not one app.
+	//
+	// ADR-064 made this attributable. Attribution says who destroyed the data;
+	// it does not bring it back.
+	var confirm struct {
+		ConfirmAppID string `json:"confirm_app_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&confirm); err != nil || confirm.ConfirmAppID == "" {
+		writeJSONError(w, http.StatusBadRequest,
+			"confirm_app_id is required and must repeat the app id being reset")
+		return
+	}
+	if confirm.ConfirmAppID != appID.String() {
+		logging.FromContext(r.Context()).Warn("app data reset refused: confirmation did not match",
+			zap.String("actor", actor),
+			zap.String("url_app_id", appID.String()),
+			zap.String("confirmed_app_id", confirm.ConfirmAppID))
+		writeJSONError(w, http.StatusBadRequest,
+			"confirm_app_id does not match the app in the URL")
+		return
+	}
+
 	logging.FromContext(r.Context()).Warn("admin reset app data requested",
 		zap.String("actor", actor), zap.String("app_id", appID.String()))
 

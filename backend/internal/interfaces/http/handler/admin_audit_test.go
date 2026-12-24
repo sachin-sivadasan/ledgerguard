@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -52,7 +53,9 @@ func TestResetAppData_PassesTheActorToTheRepository(t *testing.T) {
 	r := chi.NewRouter()
 	r.Delete("/admin/apps/{appID}/data", h.ResetAppData)
 
-	req := httptest.NewRequest(http.MethodDelete, "/admin/apps/"+appID.String()+"/data", nil)
+	// The body repeats the app id — see TestResetAppData_RequiresTheAppIDConfirmed.
+	req := httptest.NewRequest(http.MethodDelete, "/admin/apps/"+appID.String()+"/data",
+		strings.NewReader(`{"confirm_app_id":"`+appID.String()+`"}`))
 	req = req.WithContext(middleware.SetUserContext(req.Context(), actor))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -82,7 +85,9 @@ func TestResetAppData_RefusesWithoutAnIdentifiedActor(t *testing.T) {
 	r := chi.NewRouter()
 	r.Delete("/admin/apps/{appID}/data", h.ResetAppData)
 
-	req := httptest.NewRequest(http.MethodDelete, "/admin/apps/"+uuid.New().String()+"/data", nil)
+	id := uuid.New()
+	req := httptest.NewRequest(http.MethodDelete, "/admin/apps/"+id.String()+"/data",
+		strings.NewReader(`{"confirm_app_id":"`+id.String()+`"}`))
 	// no user on the context
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -93,5 +98,61 @@ func TestResetAppData_RefusesWithoutAnIdentifiedActor(t *testing.T) {
 	}
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", rec.Code)
+	}
+}
+
+// ResetAppData deletes every subscription, transaction, snapshot, sync job,
+// event and review for an app, cross-tenant, with no restore path — the backup
+// scripts and docs/DISASTER_RECOVERY.md are the only answer, and they restore
+// the whole database, not one app.
+//
+// A single DELETE with a parsed UUID was enough to fire it. A mistyped or
+// stale app id in a URL is an ordinary mistake with an unrecoverable result,
+// and ADR-064 gave the operator attribution for it — which says WHO destroyed
+// the data, not how to get it back.
+//
+// Requiring the app's id to be repeated in the body makes a wrong id a 400
+// rather than a wipe. It is not a security control — the route is already
+// behind the platform-admin gate — it is a guard against the operator's own
+// slip, which is the realistic failure for a single-operator tool.
+func TestResetAppData_RequiresTheAppIDConfirmed(t *testing.T) {
+	actor := &entity.User{ID: uuid.New(), Email: "op@example.com"}
+	appID := uuid.New()
+
+	cases := []struct {
+		name       string
+		body       string
+		wantCalled bool
+		wantStatus int
+	}{
+		{"no body at all", ``, false, http.StatusBadRequest},
+		{"empty confirmation", `{"confirm_app_id":""}`, false, http.StatusBadRequest},
+		{"a different app id", `{"confirm_app_id":"` + uuid.New().String() + `"}`, false, http.StatusBadRequest},
+		{"the right app id", `{"confirm_app_id":"` + appID.String() + `"}`, true, http.StatusOK},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := &resetRecordingRepo{}
+			h := NewAdminHandler(repo)
+
+			r := chi.NewRouter()
+			r.Delete("/admin/apps/{appID}/data", h.ResetAppData)
+
+			req := httptest.NewRequest(http.MethodDelete,
+				"/admin/apps/"+appID.String()+"/data", strings.NewReader(c.body))
+			req = req.WithContext(middleware.SetUserContext(req.Context(), actor))
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+
+			if repo.called != c.wantCalled {
+				t.Errorf("called = %v, want %v (status %d). An unconfirmed or mismatched "+
+					"id must not reach the deletion — there is no undo",
+					repo.called, c.wantCalled, rec.Code)
+			}
+			if rec.Code != c.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, c.wantStatus)
+			}
+		})
 	}
 }

@@ -6,7 +6,12 @@ require_relative 'lib/webhook_sender'
 
 class MockShopifyAPI < Sinatra::Base
   set :port, 4000
-  set :bind, '0.0.0.0'
+  # Loopback only. This is a development tool with NO authentication on its
+  # admin UI, and that UI can POST a webhook to any backend_url the caller
+  # types — so on a shared network, 0.0.0.0 let anyone drive this machine's
+  # requests at any address it can reach. Set MOCK_BIND=0.0.0.0 deliberately if
+  # you need to reach it from another device.
+  set :bind, ENV.fetch('MOCK_BIND', '127.0.0.1')
   set :views, File.join(File.dirname(__FILE__), 'views')
   enable :sessions
 

@@ -50,21 +50,28 @@ const (
 	msgMixedSourceCurrency = "cannot convert: this report mixes more than one source currency"
 )
 
-// validDisplayCurrencies is the product's exactly-three choices: native
-// ("") plus the two the Settings dropdown offers today, USD and INR.
+// isValidDisplayCurrency accepts native ("") plus every currency in
+// currency.DisplayCurrencies -- the SAME list the FX sync scheduler derives
+// its pairs from, so the set this API accepts and the set we hold rates for
+// cannot drift apart. It was a hardcoded {"", "USD", "INR"} map until
+// 2026-12-25, beside a hardcoded and already-divergent pair list in the
+// scheduler.
+//
 // Anything else is either a historical artifact (the old USD/EUR/GBP/CAD/AUD
 // dropdown, removed 2026-12-25 because nothing read it -- see
 // user_preferences.go) or an unsupported value a caller should never be
 // able to request a conversion into just by asking (fix round 2, C2).
-var validDisplayCurrencies = map[string]bool{"": true, "USD": true, "INR": true}
+func isValidDisplayCurrency(c string) bool {
+	return c == "" || currency.IsDisplayCurrency(c)
+}
 
-// normalizeDisplayCurrency maps anything outside validDisplayCurrencies to
+// normalizeDisplayCurrency maps anything isValidDisplayCurrency rejects to
 // "" (native) -- never guessed into a conversion, never passed to the rate
 // lookup. Shared by every place a currency preference is READ, whether that
 // preference came from a stored row (user_preferences.go) or a request
 // parameter (requestedDisplayCurrency below).
 func normalizeDisplayCurrency(c string) string {
-	if validDisplayCurrencies[c] {
+	if isValidDisplayCurrency(c) {
 		return c
 	}
 	return ""
@@ -72,7 +79,7 @@ func normalizeDisplayCurrency(c string) string {
 
 // requestedDisplayCurrency reads ?display_currency=, trimmed and normalised.
 // "" means the caller wants native figures -- today's behaviour, unchanged.
-// An unsupported currency (anything outside validDisplayCurrencies) is
+// An unsupported currency (anything isValidDisplayCurrency rejects) is
 // treated the same as an absent one, rather than being passed to the rate
 // lookup: this product offers exactly native/USD/INR, and a request for
 // anything else is not a conversion failure, it is a request this feature

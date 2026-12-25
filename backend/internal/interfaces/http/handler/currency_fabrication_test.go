@@ -40,11 +40,12 @@ func TestNoHandlerFabricatesACurrency(t *testing.T) {
 	// clean once.
 	allowedFiles := map[string]string{
 		"report_currency.go": "defines the honest resolvers",
-		"currency_display.go": "declares USD as one of the product's three SUPPORTED " +
-			"display-currency options (native/USD/INR), not a guess for unknown data. " +
-			"validDisplayCurrencies is an allow-list, the opposite shape of the bug this " +
-			"guard exists to catch.",
 	}
+	// currency_display.go had an entry here until 2026-12-25, for declaring
+	// USD as one of the product's SUPPORTED display options. That list now
+	// lives in internal/domain/currency (DisplayCurrencies), so the file has
+	// no currency literal left and needs no exemption -- the second IOU this
+	// guard has been able to collect rather than carry.
 
 	entries, err := os.ReadDir(".")
 	if err != nil {

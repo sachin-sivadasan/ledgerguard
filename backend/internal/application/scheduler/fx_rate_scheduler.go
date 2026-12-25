@@ -19,18 +19,20 @@ import (
 // already accepted rather than from a different, clock-dependent window.
 var fxRateFloorDate = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// fxPair is one currency pair this scheduler keeps current.
-type fxPair struct {
-	base, quote string
-}
-
-// fxRatePairs is the set of pairs synced. A package-level slice so adding a
-// pair is a one-line change here, not a code change in the scheduler itself.
-var fxRatePairs = []fxPair{
-	{base: "USD", quote: "INR"},
-	{base: "EUR", quote: "INR"},
-	{base: "USD", quote: "EUR"},
-}
+// fxRatePairs is the set of pairs synced, DERIVED from the product's
+// settlement and display currencies rather than listed here (currency.SyncPairs).
+//
+// It was a second hand-maintained list until 2026-12-25, and it had drifted:
+// it synced USD/INR, EUR/INR and USD/EUR while the product offered
+// native/USD/INR. USD/EUR was therefore fetched on every tick and read by
+// nothing, and EUR->USD -- which a EUR-settled partner choosing USD needs --
+// was never fetched at all, so that user got a permanent 503 presented as
+// "Service temporarily unavailable. Retrying...". Converter does a direct
+// pair lookup with no inversion, so an unsynced direction is simply absent.
+//
+// Adding a display currency is now a one-line change in
+// internal/domain/currency, and this list follows.
+func fxRatePairs() []currency.Pair { return currency.SyncPairs() }
 
 // fxRateFetcher is the one FrankfurterClient method this scheduler uses, as a
 // narrow port so the loop is testable with no network. *external.FrankfurterClient
@@ -141,17 +143,17 @@ func (s *FXRateScheduler) run(ctx context.Context) {
 // and the daily job really are the same path.
 func (s *FXRateScheduler) RunOnce(ctx context.Context) {
 	today := s.now()
-	for _, pair := range fxRatePairs {
+	for _, pair := range fxRatePairs() {
 		// One pair's failure must never stop the rest: log and move on.
 		s.syncPair(ctx, pair, today)
 	}
 }
 
-func (s *FXRateScheduler) syncPair(ctx context.Context, pair fxPair, today time.Time) {
-	watermark, ok, err := s.repo.LatestRateDate(ctx, pair.base, pair.quote)
+func (s *FXRateScheduler) syncPair(ctx context.Context, pair currency.Pair, today time.Time) {
+	watermark, ok, err := s.repo.LatestRateDate(ctx, pair.Base, pair.Quote)
 	if err != nil {
 		logging.FromContext(ctx).Error("fx rate scheduler: failed to read watermark",
-			zap.String("base", pair.base), zap.String("quote", pair.quote), zap.Error(err))
+			zap.String("base", pair.Base), zap.String("quote", pair.Quote), zap.Error(err))
 		return
 	}
 
@@ -170,10 +172,10 @@ func (s *FXRateScheduler) syncPair(ctx context.Context, pair fxPair, today time.
 		return
 	}
 
-	rows, err := s.client.FetchRange(ctx, pair.base, pair.quote, from, today)
+	rows, err := s.client.FetchRange(ctx, pair.Base, pair.Quote, from, today)
 	if err != nil {
 		logging.FromContext(ctx).Error("fx rate scheduler: fetch failed",
-			zap.String("base", pair.base), zap.String("quote", pair.quote),
+			zap.String("base", pair.Base), zap.String("quote", pair.Quote),
 			zap.String("from", from.Format("2006-01-02")), zap.String("to", today.Format("2006-01-02")),
 			zap.Error(err))
 		return
@@ -187,12 +189,12 @@ func (s *FXRateScheduler) syncPair(ctx context.Context, pair fxPair, today time.
 
 	if err := s.repo.UpsertBatch(ctx, rows); err != nil {
 		logging.FromContext(ctx).Error("fx rate scheduler: upsert failed",
-			zap.String("base", pair.base), zap.String("quote", pair.quote), zap.Error(err))
+			zap.String("base", pair.Base), zap.String("quote", pair.Quote), zap.Error(err))
 		return
 	}
 
 	logging.FromContext(ctx).Info("fx rate scheduler: synced pair",
-		zap.String("base", pair.base), zap.String("quote", pair.quote),
+		zap.String("base", pair.Base), zap.String("quote", pair.Quote),
 		zap.String("from", from.Format("2006-01-02")), zap.String("to", today.Format("2006-01-02")),
 		zap.Int("rows", len(rows)))
 }

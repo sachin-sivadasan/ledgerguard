@@ -93,3 +93,63 @@ func assertExactKeySet(t *testing.T, body string, want []string) {
 		t.Errorf("response key set = %v, want exactly %v", got, wantSorted)
 	}
 }
+
+// C2: the currencies this API will accept in ?display_currency= and the
+// currencies the FX scheduler actually holds rates for must be the same set.
+//
+// They were two hand-written lists until 2026-12-25 and had already diverged.
+// Both now derive from currency.DisplayCurrencies, and this test is what
+// keeps them derived -- it fails if anyone reintroduces a literal here, or
+// offers a currency no synced pair can produce.
+func TestEveryAcceptedDisplayCurrencyHasSyncedRates(t *testing.T) {
+	for _, c := range currency.DisplayCurrencies {
+		if normalizeDisplayCurrency(c) != c {
+			t.Errorf("display currency %q is offered by the product but rejected by this API", c)
+		}
+
+		reachable := false
+		for _, p := range currency.SyncPairs() {
+			if p.Quote == c {
+				reachable = true
+				break
+			}
+		}
+		if !reachable {
+			t.Errorf("this API accepts display_currency=%s but no synced pair quotes it: "+
+				"every request for it 503s", c)
+		}
+	}
+
+	// And nothing outside that set is accepted -- the accept-list direction.
+	for _, c := range []string{"EUR", "GBP", "CAD", "AUD", "usd", "XXX"} {
+		if normalizeDisplayCurrency(c) != "" {
+			t.Errorf("normalizeDisplayCurrency(%q) = %q, want \"\": it is not an offered option",
+				c, normalizeDisplayCurrency(c))
+		}
+	}
+}
+
+// Every settlement currency the scheduler syncs FROM must be convertible into
+// every offered display currency, in that direction. Converter does a direct
+// pair lookup with no inversion, so "we sync USD/EUR" does not give us
+// EUR->USD -- the exact gap that 503'd a EUR-settled partner who chose USD.
+func TestEverySettlementCurrencyCanReachEveryOfferedDisplayCurrency(t *testing.T) {
+	for _, from := range currency.SettlementCurrencies {
+		for _, to := range currency.DisplayCurrencies {
+			if from == to {
+				continue // identity: Converter short-circuits, no rate needed
+			}
+			found := false
+			for _, p := range currency.SyncPairs() {
+				if p.Base == from && p.Quote == to {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s -> %s has no synced pair: a %s-settled partner choosing %s "+
+					"gets a permanent 503", from, to, from, to)
+			}
+		}
+	}
+}

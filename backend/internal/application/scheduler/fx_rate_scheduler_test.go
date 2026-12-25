@@ -143,7 +143,8 @@ func TestFXRateScheduler_FetchesFromWatermarkPlusOneDay(t *testing.T) {
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": day(2026, 12, 20),
 		"EUR/INR": day(2026, 12, 20),
-		"USD/EUR": day(2026, 12, 20),
+		"EUR/USD": day(2026, 12, 20),
+		"INR/USD": day(2026, 12, 20),
 	}}
 
 	s := NewFXRateScheduler(client, repo)
@@ -178,7 +179,7 @@ func TestFXRateScheduler_FirstRunStartsFromConfiguredFloor(t *testing.T) {
 
 	s.RunOnce(context.Background())
 
-	for _, pair := range []struct{ base, quote string }{{"USD", "INR"}, {"EUR", "INR"}, {"USD", "EUR"}} {
+	for _, pair := range []struct{ base, quote string }{{"USD", "INR"}, {"EUR", "INR"}, {"EUR", "USD"}, {"INR", "USD"}} {
 		call, ok := callFor(client.calls, pair.base, pair.quote)
 		if !ok {
 			t.Fatalf("no FetchRange call recorded for %s/%s", pair.base, pair.quote)
@@ -198,7 +199,8 @@ func TestFXRateScheduler_AlreadyCurrentFetchesNothing(t *testing.T) {
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": today,
 		"EUR/INR": today,
-		"USD/EUR": today,
+		"EUR/USD": today,
+		"INR/USD": today,
 	}}
 
 	s := NewFXRateScheduler(client, repo)
@@ -220,14 +222,15 @@ func TestFXRateScheduler_OneErrorDoesNotAbortTheOthers(t *testing.T) {
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": day(2026, 12, 20),
 		"EUR/INR": day(2026, 12, 20),
-		"USD/EUR": day(2026, 12, 20),
+		"EUR/USD": day(2026, 12, 20),
+		"INR/USD": day(2026, 12, 20),
 	}}
 
 	s := NewFXRateScheduler(client, repo)
 	s.now = func() time.Time { return today }
 	s.RunOnce(context.Background())
 
-	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"USD", "EUR"}} {
+	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"EUR", "USD"}, {"INR", "USD"}} {
 		if _, ok := callFor(client.calls, pair.base, pair.quote); !ok {
 			t.Errorf("no FetchRange call recorded for %s/%s after USD/INR failed", pair.base, pair.quote)
 		}
@@ -241,7 +244,8 @@ func TestFXRateScheduler_StopIsIdempotent(t *testing.T) {
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": day(2026, 12, 25),
 		"EUR/INR": day(2026, 12, 25),
-		"USD/EUR": day(2026, 12, 25),
+		"EUR/USD": day(2026, 12, 25),
+		"INR/USD": day(2026, 12, 25),
 	}}
 
 	s := NewFXRateScheduler(client, repo)
@@ -271,7 +275,8 @@ func TestFXRateScheduler_PassesBaseAndQuoteInRequestedOrder(t *testing.T) {
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": day(2026, 12, 20),
 		"EUR/INR": day(2026, 12, 20),
-		"USD/EUR": day(2026, 12, 20),
+		"EUR/USD": day(2026, 12, 20),
+		"INR/USD": day(2026, 12, 20),
 	}}
 
 	s := NewFXRateScheduler(client, repo)
@@ -300,13 +305,15 @@ func TestFXRateScheduler_EmptyFetchNeverCallsUpsert(t *testing.T) {
 		rowsFor: map[string][]currency.Rate{
 			"USD/INR": {},
 			"EUR/INR": {},
-			"USD/EUR": {},
+			"EUR/USD": {},
+			"INR/USD": {},
 		},
 	}
 	repo := &fakeFXRepo{watermarks: map[string]time.Time{
 		"USD/INR": day(2026, 12, 20),
 		"EUR/INR": day(2026, 12, 20),
-		"USD/EUR": day(2026, 12, 20),
+		"EUR/USD": day(2026, 12, 20),
+		"INR/USD": day(2026, 12, 20),
 	}}
 
 	s := NewFXRateScheduler(client, repo)
@@ -335,14 +342,16 @@ func TestFXRateScheduler_UpsertFailureIsNotReportedAsSuccessAndOthersStillRun(t 
 		rowsFor: map[string][]currency.Rate{
 			"USD/INR": {{Base: "USD", Quote: "INR", RateDate: day(2026, 12, 21), Rate: 83.2, Source: "x"}},
 			"EUR/INR": {{Base: "EUR", Quote: "INR", RateDate: day(2026, 12, 21), Rate: 90.1, Source: "x"}},
-			"USD/EUR": {{Base: "USD", Quote: "EUR", RateDate: day(2026, 12, 21), Rate: 0.92, Source: "x"}},
+			"EUR/USD": {{Base: "EUR", Quote: "USD", RateDate: day(2026, 12, 21), Rate: 1.09, Source: "x"}},
+			"INR/USD": {{Base: "INR", Quote: "USD", RateDate: day(2026, 12, 21), Rate: 0.012, Source: "x"}},
 		},
 	}
 	repo := &fakeFXRepo{
 		watermarks: map[string]time.Time{
 			"USD/INR": day(2026, 12, 20),
 			"EUR/INR": day(2026, 12, 20),
-			"USD/EUR": day(2026, 12, 20),
+			"EUR/USD": day(2026, 12, 20),
+			"INR/USD": day(2026, 12, 20),
 		},
 		upsertErrFor: map[string]error{"USD/INR": errors.New("upsert boom")},
 	}
@@ -354,7 +363,7 @@ func TestFXRateScheduler_UpsertFailureIsNotReportedAsSuccessAndOthersStillRun(t 
 
 	// Not reported as success: no "synced pair" (success) log line names
 	// EXACTLY base=USD, quote=INR — checking base alone would also match the
-	// USD/EUR pair's own, legitimate success line — and at least one
+	// EUR/USD pair's own, legitimate success line — and at least one
 	// Error-level "upsert failed" entry does name USD/INR.
 	for _, entry := range logs.All() {
 		if entry.Message != "fx rate scheduler: synced pair" {
@@ -380,7 +389,7 @@ func TestFXRateScheduler_UpsertFailureIsNotReportedAsSuccessAndOthersStillRun(t 
 	}
 
 	// The remaining pairs were still attempted (fetched) ...
-	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"USD", "EUR"}} {
+	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"EUR", "USD"}, {"INR", "USD"}} {
 		if _, ok := callFor(client.calls, pair.base, pair.quote); !ok {
 			t.Errorf("no FetchRange call recorded for %s/%s after USD/INR's upsert failed", pair.base, pair.quote)
 		}
@@ -389,8 +398,8 @@ func TestFXRateScheduler_UpsertFailureIsNotReportedAsSuccessAndOthersStillRun(t 
 	if len(repo.upserted["EUR/INR"]) == 0 {
 		t.Error("EUR/INR was not upserted after USD/INR's upsert failed")
 	}
-	if len(repo.upserted["USD/EUR"]) == 0 {
-		t.Error("USD/EUR was not upserted after USD/INR's upsert failed")
+	if len(repo.upserted["EUR/USD"]) == 0 {
+		t.Error("EUR/USD was not upserted after USD/INR's upsert failed")
 	}
 }
 
@@ -403,7 +412,8 @@ func TestFXRateScheduler_WatermarkReadErrorSkipsPairButOthersStillRun(t *testing
 	repo := &fakeFXRepo{
 		watermarks: map[string]time.Time{
 			"EUR/INR": day(2026, 12, 20),
-			"USD/EUR": day(2026, 12, 20),
+			"EUR/USD": day(2026, 12, 20),
+			"INR/USD": day(2026, 12, 20),
 		},
 		watermarkErrFor: map[string]error{"USD/INR": errors.New("watermark boom")},
 	}
@@ -415,9 +425,50 @@ func TestFXRateScheduler_WatermarkReadErrorSkipsPairButOthersStillRun(t *testing
 	if _, ok := callFor(client.calls, "USD", "INR"); ok {
 		t.Error("FetchRange was called for USD/INR despite a watermark read error — the pair should have been skipped")
 	}
-	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"USD", "EUR"}} {
+	for _, pair := range []struct{ base, quote string }{{"EUR", "INR"}, {"EUR", "USD"}, {"INR", "USD"}} {
 		if _, ok := callFor(client.calls, pair.base, pair.quote); !ok {
 			t.Errorf("no FetchRange call recorded for %s/%s after USD/INR's watermark read failed", pair.base, pair.quote)
+		}
+	}
+}
+
+// The scheduler syncs EXACTLY the derived set -- no more, no less.
+//
+// The pairs used to be a second hand-written list in this file, and it had
+// drifted from the display currencies the product offers: USD/EUR was fetched
+// on every tick and read by nothing, while EUR/USD was never fetched, so a
+// EUR-settled partner choosing USD hit a permanent 503. This asserts the loop
+// really walks currency.SyncPairs() rather than a constant that happens to
+// match it today.
+func TestFXRateScheduler_SyncsExactlyTheDerivedPairSet(t *testing.T) {
+	today := day(2026, 12, 25)
+	client := &fakeFXClient{}
+	repo := &fakeFXRepo{}
+	s := NewFXRateScheduler(client, repo)
+	s.now = func() time.Time { return today }
+
+	s.RunOnce(context.Background())
+
+	want := currency.SyncPairs()
+	if len(client.calls) != len(want) {
+		t.Fatalf("fetched %d pairs, want %d (%v); calls=%v", len(client.calls), len(want), want, client.calls)
+	}
+	for _, p := range want {
+		found := false
+		for _, c := range client.calls {
+			if c.base == p.Base && c.quote == p.Quote {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("derived pair %s/%s was never fetched", p.Base, p.Quote)
+		}
+	}
+	for _, c := range client.calls {
+		if !currency.IsDisplayCurrency(c.quote) {
+			t.Errorf("fetched %s/%s, but %q is not an offered display currency -- nothing will read it",
+				c.base, c.quote, c.quote)
 		}
 	}
 }

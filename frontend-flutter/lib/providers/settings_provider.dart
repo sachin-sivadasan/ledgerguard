@@ -2,8 +2,15 @@ import 'package:flutter/foundation.dart';
 
 import '../services/user_preferences_service.dart';
 
-/// The exactly-three display-currency choices offered in Settings, keyed by
-/// the wire value `setCurrency`/`currency` use. Deliberately NOT the
+/// The display-currency choices offered in Settings, keyed by the wire value
+/// `setCurrency`/`currency` use.
+///
+/// This list must match `currency.DisplayCurrencies` in
+/// `backend/internal/domain/currency/pairs.go`, which is where the backend's
+/// API accept-list and the FX scheduler's synced pairs are both derived from.
+/// `TestFlutterOffersExactlyTheSupportedDisplayCurrencies` parses THIS file
+/// and fails if the two diverge -- offering a currency the scheduler holds no
+/// rates for shows the user a permanent "Service temporarily unavailable". Deliberately NOT the
 /// USD/EUR/GBP/CAD/AUD set the dropdown offered before 2026-12-25 — those
 /// options had no conversion behind them; these three do (metrics, MRR, and
 /// earnings honour exactly native/USD/INR via `?display_currency=`).

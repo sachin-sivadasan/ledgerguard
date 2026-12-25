@@ -1197,7 +1197,11 @@ func run() error {
 	// -> AppHandler.SelectApp -> SyncTrigger.TriggerSync, that ADR-073's
 	// SyncHandler guard never touches (fixed as part of the same task).
 	if appHandler != nil {
-		switch chooseSyncTriggerMode(cfg.Queue.Enabled, queueSyncService != nil, syncService != nil) {
+		switch chooseSyncTriggerMode(syncWiring{
+			QueueEnabled:         cfg.Queue.Enabled,
+			HaveQueueSyncService: queueSyncService != nil,
+			HaveSyncService:      syncService != nil,
+		}) {
 		case syncTriggerModeQueue:
 			appHandler.SetSyncTrigger(queueSyncService)
 			zap.L().Info("Auto-sync trigger wired (queue mode)")
@@ -1381,15 +1385,21 @@ func run() error {
 	// audit_service.go) — a budget shorter than the timeout it is meant to
 	// outlast could expire before a single slow-but-legitimate write ever
 	// gets the chance to finish.
-	err = shutdownSequence(ctx, 30*time.Second, server.Shutdown, flusher, 20*time.Second,
-		func(waited time.Duration, flushErr error) {
+	err = shutdownSequence(ctx, shutdownPlan{
+		ShutdownTimeout: 30 * time.Second,
+		StopServer:      server.Shutdown,
+		Flush:           flusher,
+		FlushTimeout:    20 * time.Second,
+		OnFlushResult: func(waited time.Duration, flushErr error) {
 			if flushErr != nil {
 				zap.L().Error("audit writes abandoned at shutdown — rows were lost",
 					zap.Duration("waited", waited), zap.Error(flushErr))
 			} else {
 				zap.L().Info("audit writes flushed", zap.Duration("waited", waited))
 			}
-		}, drains)
+		},
+		Drains: drains,
+	})
 	if err != nil {
 		return fmt.Errorf("server shutdown error: %w", err)
 	}

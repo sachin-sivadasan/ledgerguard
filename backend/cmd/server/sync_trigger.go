@@ -27,22 +27,38 @@ const (
 	syncTriggerModeRefused
 )
 
-// chooseSyncTriggerMode is the pure decision behind main.go's "Wire auto-sync
-// trigger on app selection" step. It takes presence as bools, not the
-// pointers themselves, so a typed-nil *T boxed into the handler.SyncTrigger
-// interface can never be mistaken for "present" here, and so the decision is
-// callable from a table test with no server construction at all.
+// syncWiring is what chooseSyncTriggerMode decides from, as named fields
+// rather than three positional bools of the same type.
 //
-// queueEnabled must be cfg.Queue.Enabled — the same flag SyncHandler's
-// WithQueueEnabled guard checks and the same flag SyncScheduler checks before
-// deciding whether to start.
-func chooseSyncTriggerMode(queueEnabled, haveQueueSyncService, haveSyncService bool) syncTriggerMode {
+// The old signature was chooseSyncTriggerMode(queueEnabled,
+// haveQueueSyncService, haveSyncService bool). Transposing any two
+// arguments compiled silently, and the specific transposition of the first
+// two makes syncTriggerModeRefused unreachable — so the fifth unlocked
+// rebuild route reopens, and a nil *SyncService gets boxed into the
+// handler.SyncTrigger interface where a nil check no longer sees it. Keyed
+// literals cannot be transposed.
+//
+// QueueEnabled must be cfg.Queue.Enabled — the same flag SyncHandler's
+// WithQueueEnabled guard checks and the same flag SyncScheduler checks
+// before deciding whether to start. The two Have* fields are PRESENCE, not
+// the pointers themselves, so a typed-nil *T boxed into an interface can
+// never be mistaken for "present" here, and so the decision is callable
+// from a table test with no server construction at all.
+type syncWiring struct {
+	QueueEnabled         bool
+	HaveQueueSyncService bool
+	HaveSyncService      bool
+}
+
+// chooseSyncTriggerMode is the pure decision behind main.go's "Wire auto-sync
+// trigger on app selection" step.
+func chooseSyncTriggerMode(w syncWiring) syncTriggerMode {
 	switch {
-	case haveQueueSyncService:
+	case w.HaveQueueSyncService:
 		return syncTriggerModeQueue
-	case queueEnabled:
+	case w.QueueEnabled:
 		return syncTriggerModeRefused
-	case haveSyncService:
+	case w.HaveSyncService:
 		return syncTriggerModeDirect
 	default:
 		return syncTriggerModeNone

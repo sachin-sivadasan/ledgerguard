@@ -71,10 +71,14 @@ func TestChooseSyncTriggerMode(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := chooseSyncTriggerMode(c.queueEnabled, c.haveQueueSyncService, c.haveSyncService)
+			w := syncWiring{
+				QueueEnabled:         c.queueEnabled,
+				HaveQueueSyncService: c.haveQueueSyncService,
+				HaveSyncService:      c.haveSyncService,
+			}
+			got := chooseSyncTriggerMode(w)
 			if got != c.want {
-				t.Errorf("chooseSyncTriggerMode(%v, %v, %v) = %v, want %v",
-					c.queueEnabled, c.haveQueueSyncService, c.haveSyncService, got, c.want)
+				t.Errorf("chooseSyncTriggerMode(%+v) = %v, want %v", w, got, c.want)
 			}
 		})
 	}

@@ -39,11 +39,6 @@ type auditFlusher interface {
 // slow-draining pool can no longer starve it. Losing audit writes is lost
 // evidence, not a tidiness problem.
 //
-// flush may be nil (no audit service wired) — the flush step is then
-// skipped entirely. onFlushResult, if set, is called with the flush's
-// outcome so the caller can log it; it runs even when flush is nil only if
-// flush is non-nil (no event to report otherwise).
-//
 // A stopServer error does NOT short-circuit the rest of the sequence. It is
 // captured and returned at the end instead. server.Shutdown most commonly
 // errors when ITS OWN deadline expires — i.e. connections are slow to close,
@@ -53,31 +48,52 @@ type auditFlusher interface {
 // urgent, not a reason to abandon it, because a connection still open when
 // Shutdown gave up may have produced audit rows that are now the only
 // record of it.
-func shutdownSequence(
-	ctx context.Context,
-	shutdownTimeout time.Duration,
-	stopServer func(context.Context) error,
-	flush auditFlusher,
-	flushTimeout time.Duration,
-	onFlushResult func(waited time.Duration, err error),
-	drains []drainer,
-) error {
-	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+// shutdownPlan is shutdownSequence's parameter list as named fields.
+//
+// It used to take two positional time.Durations — shutdownTimeout and
+// flushTimeout, 30s and 20s at the call site. Swapping them compiles and
+// recreates the very overrun this function exists to prevent: a 20s server
+// shutdown and a 30s flush budget against Docker's SIGKILL grace period
+// means the flush is killed mid-write, which is lost evidence. Keyed
+// literals cannot be transposed.
+type shutdownPlan struct {
+	// ShutdownTimeout bounds StopServer.
+	ShutdownTimeout time.Duration
+	// StopServer stops accepting new work (http.Server.Shutdown).
+	StopServer func(context.Context) error
+	// Flush may be nil (no audit service wired) — the flush step is then
+	// skipped entirely, and OnFlushResult does not fire (no event to
+	// report).
+	Flush auditFlusher
+	// FlushTimeout is the audit flush's own budget. It must exceed
+	// auditWriteTimeout (15s, audit_service.go): a budget shorter than the
+	// timeout it is meant to outlast could expire before a single
+	// slow-but-legitimate write ever gets the chance to finish.
+	FlushTimeout time.Duration
+	// OnFlushResult, if set, receives the flush's outcome so the caller can
+	// log it.
+	OnFlushResult func(waited time.Duration, err error)
+	// Drains are the unbounded Stop()s, run last.
+	Drains []drainer
+}
+
+func shutdownSequence(ctx context.Context, plan shutdownPlan) error {
+	shutdownCtx, cancel := context.WithTimeout(ctx, plan.ShutdownTimeout)
 	defer cancel()
 
-	stopErr := stopServer(shutdownCtx)
+	stopErr := plan.StopServer(shutdownCtx)
 
-	if flush != nil {
-		flushCtx, flushCancel := context.WithTimeout(ctx, flushTimeout)
+	if plan.Flush != nil {
+		flushCtx, flushCancel := context.WithTimeout(ctx, plan.FlushTimeout)
 		start := time.Now()
-		err := flush.Flush(flushCtx)
-		if onFlushResult != nil {
-			onFlushResult(time.Since(start), err)
+		err := plan.Flush.Flush(flushCtx)
+		if plan.OnFlushResult != nil {
+			plan.OnFlushResult(time.Since(start), err)
 		}
 		flushCancel()
 	}
 
-	for _, d := range drains {
+	for _, d := range plan.Drains {
 		if d != nil {
 			d.Stop()
 		}

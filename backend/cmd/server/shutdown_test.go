@@ -62,20 +62,19 @@ func TestAuditFlushCompletesWhenWorkersAreStillDraining(t *testing.T) {
 	flushDone := make(chan struct{})
 
 	start := time.Now()
-	err := shutdownSequence(
-		context.Background(),
-		5*time.Second, // shutdownTimeout
-		func(context.Context) error { return nil },
-		flush,
-		500*time.Millisecond, // flushTimeout — far shorter than pool.drainFor
-		func(waited time.Duration, e error) {
+	err := shutdownSequence(context.Background(), shutdownPlan{
+		ShutdownTimeout: 5 * time.Second,
+		StopServer:      func(context.Context) error { return nil },
+		Flush:           flush,
+		FlushTimeout:    500 * time.Millisecond, // far shorter than pool.drainFor
+		OnFlushResult: func(waited time.Duration, e error) {
 			flushWaited = waited
 			flushErr = e
 			flushFinishedAt = time.Since(start)
 			close(flushDone)
 		},
-		[]drainer{pool},
-	)
+		Drains: []drainer{pool},
+	})
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -130,18 +129,16 @@ func TestShutdownSequence_FlushBudgetBoundsTheWait(t *testing.T) {
 	flushDone := make(chan struct{})
 
 	start := time.Now()
-	err := shutdownSequence(
-		context.Background(),
-		5*time.Second,
-		func(context.Context) error { return nil },
-		flush,
-		flushBudget,
-		func(waited time.Duration, e error) {
+	err := shutdownSequence(context.Background(), shutdownPlan{
+		ShutdownTimeout: 5 * time.Second,
+		StopServer:      func(context.Context) error { return nil },
+		Flush:           flush,
+		FlushTimeout:    flushBudget,
+		OnFlushResult: func(waited time.Duration, e error) {
 			flushErr = e
 			close(flushDone)
 		},
-		nil,
-	)
+	})
 	elapsed := time.Since(start)
 
 	if err != nil {
@@ -172,18 +169,17 @@ func TestShutdownSequence_FlushesEvenWhenStopServerFails(t *testing.T) {
 	var flushErr error
 	flushRan := false
 
-	err := shutdownSequence(
-		context.Background(),
-		time.Second,
-		func(context.Context) error { return wantErr },
-		flush,
-		time.Second,
-		func(_ time.Duration, e error) {
+	err := shutdownSequence(context.Background(), shutdownPlan{
+		ShutdownTimeout: time.Second,
+		StopServer:      func(context.Context) error { return wantErr },
+		Flush:           flush,
+		FlushTimeout:    time.Second,
+		OnFlushResult: func(_ time.Duration, e error) {
 			flushRan = true
 			flushErr = e
 		},
-		[]drainer{pool},
-	)
+		Drains: []drainer{pool},
+	})
 
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected the stopServer error (%v) to still be returned, got %v", wantErr, err)
@@ -215,15 +211,14 @@ func TestShutdownSequence_NilFlusherSkipsFlush(t *testing.T) {
 	pool := newSlowDrainer(0)
 	callbackRan := false
 
-	err := shutdownSequence(
-		context.Background(),
-		time.Second,
-		func(context.Context) error { return nil },
-		nil,
-		time.Second,
-		func(time.Duration, error) { callbackRan = true },
-		[]drainer{pool},
-	)
+	err := shutdownSequence(context.Background(), shutdownPlan{
+		ShutdownTimeout: time.Second,
+		StopServer:      func(context.Context) error { return nil },
+		Flush:           nil,
+		FlushTimeout:    time.Second,
+		OnFlushResult:   func(time.Duration, error) { callbackRan = true },
+		Drains:          []drainer{pool},
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

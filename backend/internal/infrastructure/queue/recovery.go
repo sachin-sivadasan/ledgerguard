@@ -23,47 +23,57 @@ const recoveryGracePeriod = 2 * time.Minute
 // not block the next scheduled run.
 const sweepLeaseTTL = 5 * time.Minute
 
-// sweepLeaseNames are the independent lease keys for each sweep entry point.
-// They are distinct so that recoverStuckJobs (the periodic lease) calling
-// into recoverOrphanedPending (its own lease) does not self-deadlock against
-// a lease it is already holding under a different name.
-const (
-	startupSweepLease  = "startup"
-	periodicSweepLease = "periodic"
-	pendingSweepLease  = "pending"
-)
+// sweepLeaseName is the single lease shared by every sweep entry point.
+//
+// A previous version gave RecoverOnStartup, recoverStuckJobs and
+// recoverOrphanedPending three independent lease names so that
+// recoverStuckJobs (holding "periodic") could call into
+// recoverOrphanedPending (holding "pending") without self-deadlocking. That
+// meant "one sweep at a time" was actually "one of each KIND of sweep at a
+// time" — container B's RecoverOnStartup could still run concurrently with
+// container A's ticker-driven recoverStuckJobs → recoverOrphanedPending,
+// and both passes re-enqueue the same `pending` rows off a `queuedJobIDs`
+// snapshot taken before either one enqueues, which is exactly the
+// double-enqueue Step 6 exists to prevent (Review round 1, Important 1).
+//
+// One name means recoverStuckJobsImpl must NOT call the leased
+// recoverOrphanedPending wrapper — it would try to acquire a lease it is
+// already holding and always decline. It calls recoverOrphanedPendingImpl
+// directly instead, which also means a periodic tick mints exactly one
+// correlation id for both halves of its work (Review round 1, Minor 4).
+const sweepLeaseName = "recovery-sweep"
 
-// withSweepLease acquires the named sweep lease, attaches a correlation id to
-// ctx for every log entry the sweep emits, and runs fn only if the lease was
+// withSweepLease acquires the shared sweep lease, attaches a correlation id
+// to ctx for every log entry the sweep emits — including the decline and
+// acquire-error entries themselves (Review round 1, Minor 3: these used to
+// log before the id was attached) — and runs fn only if the lease was
 // acquired, releasing it on exit. Not acquiring the lease is the normal
 // outcome for every instance but one running the same sweep concurrently —
 // it is logged at Info, never Error, and fn does not run.
-func (rs *RecoveryService) withSweepLease(ctx context.Context, name string, fn func(ctx context.Context)) {
+func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx context.Context)) {
 	holder := instanceID()
-	acquired, err := rs.lockManager.AcquireSweepLease(ctx, name, holder, sweepLeaseTTL)
-	if err != nil {
-		logging.FromContext(ctx).Error("recovery: sweep lease acquisition failed",
-			zap.String("sweep", name), zap.Error(err))
-		return
-	}
-	if !acquired {
-		logging.FromContext(ctx).Info("recovery: another instance holds the sweep lease; skipping",
-			zap.String("sweep", name))
-		return
-	}
-	defer func() {
-		if err := rs.lockManager.ReleaseSweepLease(ctx, name, holder); err != nil {
-			logging.FromContext(ctx).Error("recovery: failed to release sweep lease",
-				zap.String("sweep", name), zap.Error(err))
-		}
-	}()
-
 	sweepID := uuid.NewString()
 	ctx = logging.ContextWithLogger(ctx, logging.FromContext(ctx).With(
 		zap.String("request_id", sweepID),
-		zap.String("sweep", name),
+		zap.String("sweep", sweepLeaseName),
 		zap.String("instance_id", holder),
 	))
+
+	acquired, err := rs.lockManager.AcquireSweepLease(ctx, sweepLeaseName, holder, sweepLeaseTTL)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: sweep lease acquisition failed", zap.Error(err))
+		return
+	}
+	if !acquired {
+		logging.FromContext(ctx).Info("recovery: another instance holds the sweep lease; skipping")
+		return
+	}
+	defer func() {
+		if err := rs.lockManager.ReleaseSweepLease(ctx, sweepLeaseName, holder); err != nil {
+			logging.FromContext(ctx).Error("recovery: failed to release sweep lease", zap.Error(err))
+		}
+	}()
+
 	fn(ctx)
 }
 
@@ -100,7 +110,7 @@ func NewRecoveryService(
 
 // RecoverOnStartup re-enqueues stuck jobs on server startup
 func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
-	rs.withSweepLease(ctx, startupSweepLease, rs.recoverOnStartup)
+	rs.withSweepLease(ctx, rs.recoverOnStartup)
 }
 
 func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {
@@ -281,11 +291,15 @@ func (rs *RecoveryService) Stop() {
 }
 
 func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
-	rs.withSweepLease(ctx, periodicSweepLease, rs.recoverStuckJobsImpl)
+	rs.withSweepLease(ctx, rs.recoverStuckJobsImpl)
 }
 
 func (rs *RecoveryService) recoverStuckJobsImpl(ctx context.Context) {
-	rs.recoverOrphanedPending(ctx)
+	// Call the unleased impl directly, not the recoverOrphanedPending
+	// wrapper: this function is already running inside the shared sweep
+	// lease, and a second AcquireSweepLease on the same name/holder here
+	// would always decline (see sweepLeaseName).
+	rs.recoverOrphanedPendingImpl(ctx)
 
 	processingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusProcessing)
 	if err != nil {
@@ -444,7 +458,7 @@ func (rs *RecoveryService) queuedJobIDs(ctx context.Context) (map[uuid.UUID]bool
 // leave a row pending for a long time. Re-enqueueing one of those would run the
 // same job twice.
 func (rs *RecoveryService) recoverOrphanedPending(ctx context.Context) {
-	rs.withSweepLease(ctx, pendingSweepLease, rs.recoverOrphanedPendingImpl)
+	rs.withSweepLease(ctx, rs.recoverOrphanedPendingImpl)
 }
 
 func (rs *RecoveryService) recoverOrphanedPendingImpl(ctx context.Context) {

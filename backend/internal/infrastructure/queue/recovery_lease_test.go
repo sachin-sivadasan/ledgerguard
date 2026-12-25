@@ -9,6 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // TestReleaseSweepLeaseOnlyReleasesForTheOwningHolder pins AcquireSweepLease/
@@ -220,4 +224,167 @@ func TestPendingRecoveryDoesNotDoubleEnqueueAnAlreadyQueuedJob(t *testing.T) {
 	if reg != 1 {
 		t.Fatalf("regular queue holds %d items for job %s, want 1 — it was double-enqueued", reg, job.ID)
 	}
+}
+
+// TestOnlyOneSweepRunsAtATimeAcrossStartupAndPeriodic is Review round 1's
+// Important 1: three independent lease names meant the startup sweep and
+// the periodic sweep did not exclude each other, so container B's
+// RecoverOnStartup could run concurrently with container A's ticker-driven
+// recoverStuckJobs — both passes re-enqueue the same `pending` rows off a
+// `queuedJobIDs` snapshot taken before either enqueues, reintroducing the
+// exact double-enqueue Step 6 exists to prevent. The fix collapsed every
+// sweep onto one shared lease name; this test races a startup sweep against
+// a periodic sweep directly (not two of the same kind) and requires exactly
+// one to run.
+func TestOnlyOneSweepRunsAtATimeAcrossStartupAndPeriodic(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+
+	var sweeps int32
+	repo1 := &countingRepo{extendedMockRepo: newExtendedMockRepo(), sweeps: &sweeps}
+	repo2 := &countingRepo{extendedMockRepo: newExtendedMockRepo(), sweeps: &sweeps}
+
+	rs1 := NewRecoveryService(repo1, client, lm, 10*time.Minute) // startup
+	rs2 := NewRecoveryService(repo2, client, lm, 10*time.Minute) // periodic
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); rs1.RecoverOnStartup(ctx) }()
+	go func() { defer wg.Done(); rs2.recoverStuckJobs(ctx) }()
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&sweeps); got != 1 {
+		t.Fatalf("a startup sweep and a periodic sweep both ran: got %d runs, want exactly 1", got)
+	}
+}
+
+// observerLogger returns a *zap.Logger backed by an observer.ObservedLogs so
+// a test can assert on what a sweep actually logged, and a context carrying
+// that logger (the same seam heartbeatLoop and withSweepLease use via
+// logging.ContextWithLogger/FromContext).
+func observerLogger() (*zap.Logger, *observer.ObservedLogs) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	return zap.New(core), logs
+}
+
+// TestSweepLeaseDeclineLogsAtInfoNotError pins Review round 1's Minor 5 for
+// the decline path: a lease held by another instance is the NORMAL outcome
+// for every instance but one, so withSweepLease must log it at Info. Without
+// this test, flipping that log call to Error passes the rest of the suite
+// unnoticed.
+func TestSweepLeaseDeclineLogsAtInfoNotError(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+	repo := newExtendedMockRepo()
+	rs := NewRecoveryService(repo, client, lm, 10*time.Minute)
+
+	// Hold the shared sweep lease out from under rs, as a different
+	// instance would.
+	acquired, err := lm.AcquireSweepLease(ctx, sweepLeaseName, "other-instance", 5*time.Minute)
+	if err != nil || !acquired {
+		t.Fatalf("setup: expected to acquire the lease, got acquired=%v err=%v", acquired, err)
+	}
+
+	logger, logs := observerLogger()
+	rs.RecoverOnStartup(logging.ContextWithLogger(ctx, logger))
+
+	entries := logs.FilterMessageSnippet("another instance holds the sweep lease").All()
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly one decline log entry, got %d", len(entries))
+	}
+	if entries[0].Level != zapcore.InfoLevel {
+		t.Fatalf("decline logged at %s, want Info — a declined lease is the normal case for every instance but one", entries[0].Level)
+	}
+	if errEntries := logs.FilterLevelExact(zapcore.ErrorLevel).All(); len(errEntries) != 0 {
+		t.Fatalf("decline must never log at Error, got %d error entries: %+v", len(errEntries), errEntries)
+	}
+}
+
+// TestSweepLogEntriesCarryCorrelationID pins Review round 1's Minor 5 for the
+// correlation-id half of the global constraint ("every new background path
+// attaches a correlation id"): every log entry a sweep emits — including the
+// decline entry itself (Minor 3) — must carry a non-empty request_id field,
+// using logging.ContextWithLogger/FromContext the same way heartbeatLoop
+// does. Also checks that a winning sweep's entries all share ONE id (Minor
+// 4: a periodic tick must mint exactly one id for both
+// recoverStuckJobsImpl and recoverOrphanedPendingImpl, not two).
+func TestSweepLogEntriesCarryCorrelationID(t *testing.T) {
+	t.Run("a winning sweep's entries share one request_id", func(t *testing.T) {
+		_, client := setupMiniredis(t)
+		ctx := context.Background()
+		lm := NewLockManager(client)
+		repo := newExtendedMockRepo()
+
+		// An empty repo logs nothing at all — give the sweep a genuinely
+		// dead processing job (so recoverStuckJobsImpl itself logs) AND an
+		// orphaned pending job with no queue item (so the
+		// recoverOrphanedPendingImpl it calls also logs). Without the
+		// second job, a mutation that mints a fresh id for the nested call
+		// would go undetected: recoverOrphanedPendingImpl returns early,
+		// silent, whenever it finds no pending candidates.
+		startedAt := time.Now().UTC().Add(-3 * time.Hour)
+		deadJob := &entity.SyncJob{
+			ID:        uuid.New(),
+			AppID:     uuid.New(),
+			JobType:   "full_sync",
+			Status:    entity.SyncJobStatusProcessing,
+			CreatedAt: startedAt,
+			StartedAt: &startedAt,
+		}
+		repo.jobs[deadJob.ID] = deadJob
+
+		orphan := pendingJob(3*time.Hour, entity.SyncJobTypeFullSync)
+		repo.jobs[orphan.ID] = orphan
+
+		rs := NewRecoveryService(repo, client, lm, 10*time.Minute)
+
+		logger, logs := observerLogger()
+		rs.recoverStuckJobs(logging.ContextWithLogger(ctx, logger))
+
+		all := logs.All()
+		if len(all) == 0 {
+			t.Fatal("expected at least one log entry from a winning sweep")
+		}
+		var firstID string
+		for _, entry := range all {
+			ctxMap := entry.ContextMap()
+			id, ok := ctxMap["request_id"]
+			if !ok || id == "" {
+				t.Fatalf("log entry %q carries no request_id: %+v", entry.Message, ctxMap)
+			}
+			idStr, _ := id.(string)
+			if firstID == "" {
+				firstID = idStr
+			} else if idStr != firstID {
+				t.Fatalf("log entry %q carries request_id %q, want %q — recoverOrphanedPendingImpl minted its own id instead of sharing the periodic sweep's", entry.Message, idStr, firstID)
+			}
+		}
+	})
+
+	t.Run("a declined sweep's own entry carries a request_id", func(t *testing.T) {
+		_, client := setupMiniredis(t)
+		ctx := context.Background()
+		lm := NewLockManager(client)
+		repo := newExtendedMockRepo()
+		rs := NewRecoveryService(repo, client, lm, 10*time.Minute)
+
+		acquired, err := lm.AcquireSweepLease(ctx, sweepLeaseName, "other-instance", 5*time.Minute)
+		if err != nil || !acquired {
+			t.Fatalf("setup: expected to acquire the lease, got acquired=%v err=%v", acquired, err)
+		}
+
+		logger, logs := observerLogger()
+		rs.RecoverOnStartup(logging.ContextWithLogger(ctx, logger))
+
+		entries := logs.FilterMessageSnippet("another instance holds the sweep lease").All()
+		if len(entries) != 1 {
+			t.Fatalf("expected exactly one decline log entry, got %d", len(entries))
+		}
+		id, ok := entries[0].ContextMap()["request_id"]
+		if !ok || id == "" {
+			t.Fatalf("decline log entry carries no request_id: %+v", entries[0].ContextMap())
+		}
+	})
 }

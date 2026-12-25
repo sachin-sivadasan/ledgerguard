@@ -936,7 +936,19 @@ func run() error {
 			syncJobRepo, redisClient, lockManager, progressTracker,
 		))
 
-		// Recovery MUST run before workers start to clear stale locks
+		// Recovery runs before THIS instance starts its workers, but with the
+		// multi-instance sweep lease (queue.sweepLeaseName) the invariant is
+		// weaker than it looks: one instance's startup sweep clears stale
+		// locks for the whole fleet, not necessarily this one's. If every
+		// instance boots concurrently, N-1 of them decline the lease and
+		// start workers having done no startup recovery themselves — normally
+		// harmless, since the one that acquired it did the work. The
+		// degradation window is a holder dying mid-sweep: the lease key then
+		// survives for its TTL (sweepLeaseTTL, 5 minutes), during which a
+		// booting instance can decline a stale lease, skip startup recovery
+		// entirely, and run with stale locks until the 10-minute periodic
+		// sweep picks them up. Deliberately not retried or waited on here —
+		// that would trade a rare degraded boot for a guaranteed slow one.
 		recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
 		recoveryService.RecoverOnStartup(ctx)
 		recoveryService.StartPeriodicRecovery(ctx)

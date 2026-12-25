@@ -87,6 +87,16 @@ derived in [`risk-and-cancel-trap.md`](risk-and-cancel-trap.md) and is not re-de
                     in it, and both handlers looked apps up by it. The rename to
                     WebhookID plus this function make the gap loud. The handlers still do
                     nothing.
+                  ⚠ Narrowed 2026-12-25 (Task 9): "the handlers still do nothing" is no
+                    longer true in general — a provider-generic ClaimDelivery now exists
+                    (PostgresProcessedWebhookRepository.ClaimDelivery,
+                    processed_webhook_repository.go:22-33), keyed on (provider,
+                    delivery_id), and BillingHandler calls it for Razorpay deliveries
+                    (handler/billing.go:133, hardcoded provider "razorpay"). For Shopify
+                    specifically it is still true: all five webhook.go handlers read
+                    WebhookID off X-Shopify-Webhook-Id (webhook.go:61, :92, :117, :142,
+                    :167) and none calls ClaimDelivery — the identity this step is about
+                    is captured but still never spent.
 
 ⑤ WANT: a webhook cannot mutate a subscription belonging to someone else
         └─ need: a scope to check the named subscription against — and the app is

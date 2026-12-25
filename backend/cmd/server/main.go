@@ -85,23 +85,59 @@ func run() error {
 	if err != nil {
 		zap.L().Warn("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")
+		// ADR-068: the schema guard below never runs on this path — there is
+		// no DB to run it against. That is not a silent bypass of the guard;
+		// it is a documented consequence of the (separate, earlier) decision
+		// to let the server boot without a database at all. Said plainly so
+		// a reader does not mistake "no DB" for "schema verified."
+		zap.L().Error("schema guard did not run: no database connection, so the schema was never checked against this binary")
 		db = nil
 	} else {
 		defer db.Close()
 		zap.L().Info("Connected to PostgreSQL")
 
 		// Run database migrations
+		if cfg.Database.MigrationsPath == "" {
+			// ADR-068: same bypass as the no-DB branch above, for the
+			// opposite reason — DB is reachable, but no migrations path was
+			// configured, so the migrator (and VerifyVersion) never run.
+			zap.L().Error("schema guard did not run: MigrationsPath is empty, so the schema was never checked against this binary")
+		}
 		if cfg.Database.MigrationsPath != "" {
-			migrator, err := persistence.NewMigrator(cfg.Database.DSN(), cfg.Database.MigrationsPath)
-			if err != nil {
-				zap.L().Warn("failed to initialize migrator", zap.Error(err))
+			// migratorErr deliberately does NOT reuse the function-scoped `err`
+			// name: run() shadows/reuses `err` for several non-fatal checks
+			// elsewhere (Firebase, etc.), and the AST boot guard
+			// (schema_boot_guard_test.go) matches `if <name> != nil` by
+			// variable name — a shared name would make it also inspect those
+			// unrelated, intentionally-non-fatal branches.
+			migrator, migratorErr := persistence.NewMigrator(cfg.Database.DSN(), cfg.Database.MigrationsPath)
+			if migratorErr != nil {
+				// Same policy as migrator.Up()/VerifyVersion below: a migrator
+				// that cannot even be constructed means the schema guard did
+				// not run, which is the exact defect this guard exists to
+				// close. Warn-and-continue let the process boot green having
+				// never checked its own schema.
+				return fmt.Errorf("failed to initialize migrator: %w", migratorErr)
 			} else {
-				if err := migrator.Up(); err != nil {
-					zap.L().Warn("failed to run migrations", zap.Error(err))
-				} else {
-					zap.L().Info("Database migrations applied successfully")
+				migrateErr := migrator.Up()
+				var verifyErr error
+				if migrateErr == nil {
+					verifyErr = migrator.VerifyVersion(ctx)
 				}
 				migrator.Close()
+
+				// A failed Up() or a schema still behind the binary after
+				// Up() means this process cannot safely serve: it would
+				// boot green and fail only on whatever shipped most
+				// recently (the defect this guard exists to close). Both
+				// are returned from run(), not logged-and-continued.
+				if migrateErr != nil {
+					return fmt.Errorf("failed to run migrations: %w", migrateErr)
+				}
+				if verifyErr != nil {
+					return fmt.Errorf("refusing to serve: %w", verifyErr)
+				}
+				zap.L().Info("Database migrations applied successfully")
 			}
 		}
 	}
@@ -312,13 +348,20 @@ func run() error {
 			zap.L().Info("Review scraper initialized for sync")
 		}
 
-		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo)
+		// SyncService has no lock manager (ADR-073). While the queue owns
+		// syncing, this legacy route must refuse rather than race the
+		// queue's locked path for the same app. QueueOwnsSync is a required
+		// argument precisely so this cannot be forgotten.
+		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo,
+			handler.QueueOwnsSync(cfg.Queue.Enabled))
 		zap.L().Info("Sync handler initialized")
 
 		// Initialize and start scheduler (skip if queue-based sync is enabled)
 		if !cfg.Queue.Enabled {
 			syncScheduler = scheduler.NewSyncScheduler(syncService, partnerRepo)
-			syncScheduler.Start(ctx)
+			if err := syncScheduler.Start(ctx); err != nil {
+				return err
+			}
 			zap.L().Info("Sync scheduler started (12-hour interval)")
 		} else if redisClient == nil {
 			zap.L().Warn("Sync scheduler skipped — queue enabled but Redis unavailable; no background sync will run")
@@ -737,9 +780,12 @@ func run() error {
 
 	// Initialize Razorpay billing (optional — gracefully skipped if not configured)
 	var billingHandler *handler.BillingHandler
+	// Hoisted so platformAuditService (constructed later) can be wired in once
+	// it exists — this block runs before that one in this function.
+	var billingService *appservice.BillingService
 	if cfg.Razorpay.KeyID != "" && billingSubRepo != nil && userRepo != nil {
 		razorpayClient := external.NewRazorpayClient(cfg.Razorpay.KeyID, cfg.Razorpay.KeySecret)
-		billingService := appservice.NewBillingService(
+		billingService = appservice.NewBillingService(
 			razorpayClient,
 			billingSubRepo,
 			userRepo,
@@ -749,6 +795,17 @@ func run() error {
 		)
 		billingService.SetTracker(tracker)
 		billingHandler = handler.NewBillingHandler(billingService)
+
+		// Dedupe: a duplicate Razorpay delivery must not re-run the handler.
+		// Provider-generic (ClaimDelivery takes "razorpay" as its provider
+		// key), so the same table and pruner can later cover Shopify's
+		// webhooks once they are wired up (see future.md).
+		if db != nil {
+			processedWebhookRepo := persistence.NewPostgresProcessedWebhookRepository(db.Pool)
+			billingHandler.SetDeliveryClaimer(processedWebhookRepo)
+			auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+				Name: "processed_webhooks", Prune: processedWebhookRepo.DeleteOlderThan})
+		}
 
 		// The webhook secret is deliberately NOT a condition for constructing
 		// this handler — checkout should still work while webhooks are being
@@ -838,6 +895,12 @@ func run() error {
 		if appHandler != nil {
 			appHandler.SetAuditor(platformAuditService)
 		}
+		if billingService != nil {
+			// A Razorpay delivery moving a user between paid tiers wrote no
+			// audit record at all until this task — see
+			// entity.AuditActionBillingPlanChanged.
+			billingService.SetAuditService(platformAuditService)
+		}
 		if logoutHandler != nil {
 			logoutHandler.SetAuditor(platformAuditService)
 		}
@@ -875,6 +938,7 @@ func run() error {
 	var recoveryService *queue.RecoveryService
 	var dailyCatchupScheduler *scheduler.DailyCatchupScheduler
 	var fxRateScheduler *scheduler.FXRateScheduler
+	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
 
 	if cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
@@ -936,7 +1000,19 @@ func run() error {
 			syncJobRepo, redisClient, lockManager, progressTracker,
 		))
 
-		// Recovery MUST run before workers start to clear stale locks
+		// Recovery runs before THIS instance starts its workers, but with the
+		// multi-instance sweep lease (queue.sweepLeaseName) the invariant is
+		// weaker than it looks: one instance's startup sweep clears stale
+		// locks for the whole fleet, not necessarily this one's. If every
+		// instance boots concurrently, N-1 of them decline the lease and
+		// start workers having done no startup recovery themselves — normally
+		// harmless, since the one that acquired it did the work. The
+		// degradation window is a holder dying mid-sweep: the lease key then
+		// survives for its TTL (sweepLeaseTTL, 5 minutes), during which a
+		// booting instance can decline a stale lease, skip startup recovery
+		// entirely, and run with stale locks until the 10-minute periodic
+		// sweep picks them up. Deliberately not retried or waited on here —
+		// that would trade a rare degraded boot for a guaranteed slow one.
 		recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
 		recoveryService.RecoverOnStartup(ctx)
 		recoveryService.StartPeriodicRecovery(ctx)
@@ -961,10 +1037,15 @@ func run() error {
 		queueSyncService.SetTracker(tracker)
 		queueSyncHandler = handler.NewQueueSyncHandler(queueSyncService, partnerRepo, appRepo)
 
-		// Start daily catchup scheduler
-		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo)
+		// Start daily catchup scheduler, driven by a durable watermark
+		// (scheduler_runs) rather than an in-memory lastRunDate — a process
+		// down across the whole of the target hour used to skip the night
+		// with no catch-up at all (Task 7). db is guaranteed non-nil here:
+		// syncJobRepo (checked above) is only constructed from db.Pool.
+		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
+		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
 		dailyCatchupScheduler.Start(ctx)
-		zap.L().Info("Daily catchup scheduler started (3 AM UTC)")
+		zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
 
 		zap.L().Info("Queue-based sync system initialized")
 	}
@@ -978,7 +1059,8 @@ func run() error {
 	// copy of them only goes stale.
 	if cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
-		scheduler.NewAuditRetentionScheduler(auditRetentionSvc).Start(ctx)
+		auditRetentionScheduler = scheduler.NewAuditRetentionScheduler(auditRetentionSvc)
+		auditRetentionScheduler.Start(ctx)
 		zap.L().Info("audit retention enabled", zap.Int("stores", len(auditPruners)), zap.Int("retention_days", cfg.Audit.RetentionDays))
 	}
 
@@ -1107,14 +1189,30 @@ func run() error {
 		zap.L().Info("Internal key middleware initialized")
 	}
 
-	// Wire auto-sync trigger on app selection
+	// Wire auto-sync trigger on app selection. See chooseSyncTriggerMode for
+	// the decision table — in particular, this must NOT fall back to the
+	// unlocked SyncService when cfg.Queue.Enabled is true but Redis was
+	// unavailable at boot (queueSyncService == nil in that case, logged
+	// above as a Warn, not fatal): that fallback was a fifth unguarded
+	// RebuildFromTransactions caller, reachable via POST /api/v1/apps/select
+	// -> AppHandler.SelectApp -> SyncTrigger.TriggerSync, that ADR-073's
+	// SyncHandler guard never touches (fixed as part of the same task).
 	if appHandler != nil {
-		if queueSyncService != nil {
+		switch chooseSyncTriggerMode(syncWiring{
+			QueueEnabled:         cfg.Queue.Enabled,
+			HaveQueueSyncService: queueSyncService != nil,
+			HaveSyncService:      syncService != nil,
+		}) {
+		case syncTriggerModeQueue:
 			appHandler.SetSyncTrigger(queueSyncService)
 			zap.L().Info("Auto-sync trigger wired (queue mode)")
-		} else if syncService != nil {
+		case syncTriggerModeDirect:
 			appHandler.SetSyncTrigger(syncService)
 			zap.L().Info("Auto-sync trigger wired (direct mode)")
+		case syncTriggerModeRefused:
+			zap.L().Warn("Auto-sync trigger not wired: queue enabled but queue sync service unavailable (Redis down?); refusing to fall back to the unlocked direct-sync path (ADR-073)")
+		case syncTriggerModeNone:
+			// No sync service of either kind exists; nothing to wire.
 		}
 	}
 
@@ -1233,63 +1331,86 @@ func run() error {
 
 	zap.L().Info("Shutting down server...")
 
-	// Stop queue worker pools gracefully (before server shutdown)
+	// The audit flush used to run LAST, behind two unbounded wg.Wait() calls
+	// (worker pools) and several Stop()s with no timeout of their own, with
+	// only a 10s budget against Docker's default 10s SIGKILL grace period —
+	// so on a busy box it never ran at all, silently, along with the error
+	// log meant to catch exactly that. shutdownSequence (shutdown.go) now
+	// stops the HTTP server, flushes the audit log on its OWN bounded
+	// budget, and only then runs the unbounded drains, so a slow-draining
+	// pool can no longer starve the flush. Losing audit writes is lost
+	// evidence, not a tidiness problem.
+	var flusher auditFlusher
+	if platformAuditService != nil {
+		flusher = platformAuditService
+	}
+
+	// appendDrain takes the concrete nil-check at the call site, BEFORE the
+	// value is boxed into the drainer interface: a nil *WorkerPool wrapped
+	// in a drainer is a non-nil interface holding a nil pointer, so a nil
+	// check done after boxing would never fire and every drainer.Stop()
+	// call here would panic on a disabled subsystem.
+	var drains []drainer
+	appendDrain := func(stop func(), label string) {
+		drains = append(drains, drainerFunc(func() {
+			stop()
+			zap.L().Info(label + " stopped")
+		}))
+	}
 	if regularWorkerPool != nil {
-		regularWorkerPool.Stop()
-		zap.L().Info("Regular worker pool stopped")
+		appendDrain(regularWorkerPool.Stop, "Regular worker pool")
 	}
 	if fullSyncWorkerPool != nil {
-		fullSyncWorkerPool.Stop()
-		zap.L().Info("Full sync worker pool stopped")
+		appendDrain(fullSyncWorkerPool.Stop, "Full sync worker pool")
 	}
 	if recoveryService != nil {
-		recoveryService.Stop()
-		zap.L().Info("Recovery service stopped")
+		appendDrain(recoveryService.Stop, "Recovery service")
 	}
-
-	// Stop schedulers gracefully
 	if syncScheduler != nil {
-		syncScheduler.Stop()
+		appendDrain(syncScheduler.Stop, "Sync scheduler")
 	}
-
 	if notificationScheduler != nil {
-		notificationScheduler.Stop()
+		appendDrain(notificationScheduler.Stop, "Notification scheduler")
 	}
-
 	if dailyCatchupScheduler != nil {
-		dailyCatchupScheduler.Stop()
-		zap.L().Info("Daily catchup scheduler stopped")
+		appendDrain(dailyCatchupScheduler.Stop, "Daily catchup scheduler")
 	}
-
 	if fxRateScheduler != nil {
-		fxRateScheduler.Stop()
-		zap.L().Info("FX rate scheduler stopped")
+		appendDrain(fxRateScheduler.Stop, "FX rate scheduler")
+	}
+	if auditRetentionScheduler != nil {
+		appendDrain(auditRetentionScheduler.Stop, "Audit retention scheduler")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	// flushTimeout (20s) deliberately exceeds auditWriteTimeout (15s,
+	// audit_service.go) — a budget shorter than the timeout it is meant to
+	// outlast could expire before a single slow-but-legitimate write ever
+	// gets the chance to finish.
+	err = shutdownSequence(ctx, shutdownPlan{
+		ShutdownTimeout: 30 * time.Second,
+		StopServer:      server.Shutdown,
+		Flush:           flusher,
+		FlushTimeout:    20 * time.Second,
+		OnFlushResult: func(waited time.Duration, flushErr error) {
+			if flushErr != nil {
+				zap.L().Error("audit writes abandoned at shutdown — rows were lost",
+					zap.Duration("waited", waited), zap.Error(flushErr))
+			} else {
+				zap.L().Info("audit writes flushed", zap.Duration("waited", waited))
+			}
+		},
+		Drains: drains,
+	})
+	if err != nil {
 		return fmt.Errorf("server shutdown error: %w", err)
 	}
 
-	// Audit writes last, AFTER the server stops accepting requests — otherwise
-	// new ones keep arriving and the wait never settles.
-	//
-	// AuditService.Log writes in a goroutine, so until now SIGTERM dropped
-	// whatever had not landed and said nothing. A log that looks complete and
-	// has holes is worse than one known to be lossy, so if the wait is abandoned
-	// it is reported rather than swallowed.
-	if platformAuditService != nil {
-		flushCtx, flushCancel := context.WithTimeout(ctx, 10*time.Second)
-		start := time.Now()
-		if err := platformAuditService.Flush(flushCtx); err != nil {
-			zap.L().Error("audit writes abandoned at shutdown — rows were lost",
-				zap.Duration("waited", time.Since(start)), zap.Error(err))
+	if redisClient != nil {
+		if err := redisClient.Close(); err != nil {
+			zap.L().Error("redis client close error", zap.Error(err))
 		} else {
-			zap.L().Info("audit writes flushed", zap.Duration("waited", time.Since(start)))
+			zap.L().Info("Redis client closed")
 		}
-		flushCancel()
 	}
 
 	zap.L().Info("Server stopped")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -18,6 +19,29 @@ import (
 
 const dequeueTimeout = 5 * time.Second
 
+// instanceID identifies the process a worker belongs to, so two containers
+// running the same pool name (as two Compose replicas would) still produce
+// distinct worker ids. Hostname is the identity in Compose — each replica
+// gets a distinct container hostname — with a generated UUID fallback when
+// os.Hostname() errors.
+//
+// A package-level var (not a plain function) so tests can stub it to
+// simulate two different instances without starting two processes; see
+// LockManager.SetIntervalsForTest for this package's established style for
+// this kind of seam.
+var instanceID = func() string {
+	host, err := os.Hostname()
+	if err != nil {
+		// A silent fallback here is the same class of defect this plan
+		// exists to remove: an operator grepping logs for a hostname that
+		// never appears, with no record of why.
+		zap.L().Warn("failed to resolve hostname for worker instance id; falling back to a generated id",
+			zap.Error(err))
+		return uuid.NewString()
+	}
+	return host
+}
+
 // WorkerPool manages a pool of workers that process sync jobs from a queue
 type WorkerPool struct {
 	name        string
@@ -30,6 +54,21 @@ type WorkerPool struct {
 	registry    *ProcessorRegistry
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
+
+	// lockLostHook fires when the heartbeat loop discovers that ExtendLockIfOwner
+	// no longer sees us as the owner — i.e. the lock was stolen out from under a
+	// still-running job. Test-only seam; see SetLockLostHookForTest. Production
+	// leaves this nil, and nilCheck before calling it is required.
+	lockLostHook func(jobID uuid.UUID)
+}
+
+// SetLockLostHookForTest registers a callback fired when the heartbeat loop's
+// periodic ExtendLockIfOwner call discovers the lock is no longer ours (i.e.
+// someone else now holds it). Tests only; follows LockManager.SetIntervalsForTest's
+// style for this kind of seam. This task deliberately does not act on the loss
+// beyond reporting it — no cancellation, no fencing (out of scope per spec §5).
+func (wp *WorkerPool) SetLockLostHookForTest(hook func(jobID uuid.UUID)) {
+	wp.lockLostHook = hook
 }
 
 // NewWorkerPool creates a new worker pool
@@ -55,14 +94,28 @@ func NewWorkerPool(
 	}
 }
 
+// workerIDsFor builds the n worker ids for a pool named name, exactly as
+// Start uses them: <instance>-<pool>-worker-<ordinal>. Instance comes first
+// so two containers running a pool of the same name (as two Compose
+// replicas would) still produce distinct ids, while the pool name and
+// ordinal stay intact for existing log fields and operator greps.
+func workerIDsFor(name string, n int) []string {
+	instance := instanceID()
+	ids := make([]string, n)
+	for i := 0; i < n; i++ {
+		ids[i] = fmt.Sprintf("%s-%s-worker-%d", instance, name, i)
+	}
+	return ids
+}
+
 // Start launches all workers in the pool
 func (wp *WorkerPool) Start(ctx context.Context) {
 	ctx, wp.cancel = context.WithCancel(ctx)
 
+	workerIDs := workerIDsFor(wp.name, wp.numWorkers)
 	for i := 0; i < wp.numWorkers; i++ {
 		wp.wg.Add(1)
-		workerID := fmt.Sprintf("%s-worker-%d", wp.name, i)
-		go wp.workerLoop(ctx, workerID)
+		go wp.workerLoop(ctx, workerIDs[i])
 	}
 
 	logging.FromContext(ctx).Info("worker pool started",
@@ -209,8 +262,21 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 		if existingHolder != "" {
 			existingJob, _ := wp.syncJobRepo.FindActiveByAppIDAndType(ctx, payload.AppID, payload.JobType)
 			if existingJob != nil && existingJob.ID != jobID {
-				hasHB, _ := wp.lockManager.HasHeartbeat(ctx, existingJob.ID)
-				if !hasHB {
+				// A HasHeartbeat error must NOT be treated as "no heartbeat" — that
+				// would steal from a live holder, since StealLock only compares the
+				// holder token and the token still matches. This mirrors releaseIfDead
+				// in recovery.go: "a release this call cannot confirm is not a
+				// release." Here the parallel rule is "a steal this call cannot
+				// confirm is dead must not proceed" — on error, assume alive and do
+				// not steal. Keep the two policies in sync if either changes.
+				hasHB, err := wp.lockManager.HasHeartbeat(ctx, existingJob.ID)
+				if err != nil {
+					logging.FromContext(ctx).Error("could not determine existing holder's heartbeat; assuming alive and not stealing",
+						zap.String("worker_id", workerID),
+						zap.String("job_id", jobID.String()),
+						zap.String("existing_job_id", existingJob.ID.String()),
+						zap.Error(err))
+				} else if !hasHB {
 					// Bug 4 fix: Atomic steal instead of separate release+acquire
 					locked, _ = wp.lockManager.StealLock(ctx, payload.AppID, payload.JobType, existingHolder, workerID)
 				}
@@ -228,7 +294,13 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 	// Write initial heartbeat immediately after lock acquisition.
 	// This prevents the steal-lock race: another worker checking HasHeartbeat
 	// between our lock acquisition and the heartbeat goroutine starting.
-	_ = wp.lockManager.Heartbeat(ctx, jobID)
+	if err := wp.lockManager.Heartbeat(ctx, jobID); err != nil {
+		logging.FromContext(ctx).Error("initial heartbeat write failed",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", payload.AppID.String()),
+			zap.Error(err))
+	}
 
 	// Now mark job as started (after lock acquired)
 	if err := wp.syncJobRepo.MarkStarted(ctx, jobID, workerID); err != nil {
@@ -237,7 +309,7 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 			zap.String("job_id", jobID.String()),
 			zap.Error(err))
 		// Release the lock we just acquired
-		_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
+		wp.releaseOwnedLock(ctx, payload.AppID, payload.JobType, workerID, jobID)
 		_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 		return
 	}
@@ -302,7 +374,31 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 			return
 		}
 		// Bug 13 fix: Check if job was cancelled — don't overwrite with "failed"
-		if cancelled, _ := wp.lockManager.IsCancelled(cleanupCtx, jobID); cancelled {
+		//
+		// This is the one cancellation check that must NOT use
+		// CheckCancelled's "continue as not cancelled" policy: "not
+		// cancelled" here selects MarkFailed, which is terminal and never
+		// corrected, so a Redis fault would stamp the processor's error
+		// permanently onto a job the user cancelled. CancelJob writes the
+		// job row's status as well as the Redis flag
+		// (queue_sync_service.go), so an unreadable flag falls back to the
+		// row rather than guessing.
+		cancelled, cerr := wp.lockManager.IsCancelled(cleanupCtx, jobID)
+		if cerr != nil {
+			logging.FromContext(ctx).Error("could not read the cancellation flag after a job failure; falling back to the job row rather than marking it failed on a guess",
+				zap.String("worker_id", workerID),
+				zap.String("job_id", jobID.String()),
+				zap.Error(cerr))
+			job, ferr := wp.syncJobRepo.FindByID(cleanupCtx, jobID)
+			switch {
+			case ferr != nil:
+				logging.FromContext(ctx).Error("could not read the job row either; recording the processor's error, which may misattribute a cancelled job",
+					zap.String("job_id", jobID.String()), zap.Error(ferr))
+			case job != nil && job.Status == entity.SyncJobStatusCancelled:
+				cancelled = true
+			}
+		}
+		if cancelled {
 			// Skipping MarkFailed is right — a cancelled job did not fail. But
 			// writing NOTHING left the row `processing`, and cleanup then
 			// removed the heartbeat, producing exactly the state both recovery
@@ -359,6 +455,18 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	defer hbTicker.Stop()
 	defer lockTicker.Stop()
 
+	// This goroutine runs off a ticker, detached from any HTTP request, so there is
+	// no request_id on ctx to inherit — generate one correlation id for the whole
+	// life of this job's heartbeat loop and attach it to every entry the loop emits,
+	// the same way jobLogger (processors/logging.go) scopes a logger onto ctx.
+	loopID := uuid.NewString()
+	ctx = logging.ContextWithLogger(ctx, logging.FromContext(ctx).With(
+		zap.String("request_id", loopID),
+		zap.String("job_id", jobID.String()),
+		zap.String("app_id", appID.String()),
+		zap.String("worker_id", workerID),
+	))
+
 	// Per-iteration recovery, NOT a recover at the top of this function. A top-level
 	// recover returns, which kills the heartbeat for the rest of the job — and a dead
 	// heartbeat is not merely a stall: periodic recovery gates on HasHeartbeat
@@ -366,12 +474,27 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	// would silently start a SECOND worker on a still-running sync.
 	beat := func() {
 		defer logging.Recover(ctx, "queue-heartbeat-tick")
-		_ = wp.lockManager.Heartbeat(ctx, jobID)
+		if err := wp.lockManager.Heartbeat(ctx, jobID); err != nil {
+			logging.FromContext(ctx).Error("heartbeat write failed", zap.Error(err))
+		}
 	}
 	extend := func() {
 		defer logging.Recover(ctx, "queue-lock-extend")
 		// Bug 12 fix: Ownership-aware lock extension
-		_, _ = wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+		extended, err := wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+		switch {
+		case err != nil:
+			logging.FromContext(ctx).Error("lock extension failed", zap.Error(err))
+		case !extended:
+			// Not an error from Redis — the script ran fine and told us plainly that
+			// someone else now owns this lock. That is the finding: our heartbeat is
+			// still beating on a job whose lock was stolen out from under it. Report
+			// it loudly; do NOT cancel the job here — fencing is out of scope (spec §5).
+			logging.FromContext(ctx).Error("lock lost: no longer the owner")
+			if wp.lockLostHook != nil {
+				wp.lockLostHook(jobID)
+			}
+		}
 	}
 
 	// Initial heartbeat
@@ -389,9 +512,41 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	}
 }
 
+// releaseOwnedLock releases the (appID, syncType) lock and reports BOTH of
+// ReleaseLockIfOwner's failure modes, in the same shape heartbeatLoop's
+// extend() reports them — these used to be discarded as `_, _ =`, which
+// made the loudest signal in this file silent at the one point where it
+// has a consequence that outlives the job:
+//
+//   - err != nil: the lock was NOT released. Nothing can sync this app
+//     until the key's own TTL (lockTTL, 2h) lapses, and the operator sees
+//     only "sync does nothing".
+//   - released == false: the script ran fine and told us plainly that
+//     someone else now owns this lock — the identical condition extend()
+//     already reports at Error. Our work just finished against a claim that
+//     had moved, so another worker may have been running the same job.
+func (wp *WorkerPool) releaseOwnedLock(ctx context.Context, appID uuid.UUID, syncType, workerID string, jobID uuid.UUID) {
+	released, err := wp.lockManager.ReleaseLockIfOwner(ctx, appID, syncType, workerID)
+	switch {
+	case err != nil:
+		logging.FromContext(ctx).Error("lock release failed; no sync can run for this app until the lock's TTL expires",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", appID.String()),
+			zap.String("job_type", syncType),
+			zap.Error(err))
+	case !released:
+		logging.FromContext(ctx).Error("lock lost: no longer the owner at release time",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", appID.String()),
+			zap.String("job_type", syncType))
+	}
+}
+
 func (wp *WorkerPool) cleanup(ctx context.Context, jobID uuid.UUID, payload *SyncJobPayload, workerID string) {
 	// Bug 1 fix: Ownership-aware lock release
-	_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
+	wp.releaseOwnedLock(ctx, payload.AppID, payload.JobType, workerID, jobID)
 	_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 	_ = wp.lockManager.CleanupCancellation(ctx, jobID)
 

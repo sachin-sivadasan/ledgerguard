@@ -2300,3 +2300,119 @@ our own append-only table, with conversion only at the HTTP boundary.
 **Reusable pattern:** when a question arrives framed as a standards question, check what the
 code actually does with the concept first. The standards were real and the framing was wrong —
 the product was not failing to internationalise, it was failing to record a unit.
+
+## Multi-instance phase 1, Task 10 — stale docs and the mutual-exclusion derivation (2026-12-25)
+
+**Original (task brief, condensed):** correct six stale claims (Partner API rate limit,
+ledger-rebuild atomicity) with dated correction lines, update the sync-pipeline and
+webhook-ingress derivations this plan falsified, then write
+`docs/derivations/mutual-exclusion.md` deriving the lock/heartbeat/sweep chain, reviewed by a
+fresh reader before committing.
+
+**Improved:** same scope, with the citation diff run after every derivation edit and every ADD
+individually verified `file:line` against the current code rather than against the brief's own
+line numbers, which had drifted.
+
+**Result, round 1:** six claims corrected (one deviation from the brief's own table — the
+second "rebuild not atomic" doc was `docs/designs/06-sync-pipeline.md:55`, not
+`docs/derivations/sync-pipeline.md:194`, which turned out to be unrelated lock-steal text).
+Three sync-pipeline steps (⑰⑲⑳) and one webhook-ingress step (④) corrected with dated lines.
+Wrote `mutual-exclusion.md`, a 7-step chain, citations later confirmed 100% accurate by the
+fresh-reader review — but the review found the chain's real failure anyway: it verified
+`processJob` was exclusive and concluded *rebuilding* was exclusive, without enumerating the
+resource's other writers. Three defects followed from that one framing error: an entire
+unlocked HTTP rebuild route (`POST /sync/{appID}` → `SyncService`, no lock manager at all), a
+steal path that fails open on an error the sweep fails closed on, and the same job-grain
+mismatch already parked for the sweep, present and unnamed at the steal too.
+
+**Result, round 2:** renumbered the chain to add the instance-unique-worker-id step the first
+draft had skipped, folded all nine review findings in as dated corrections, rewrote the
+centrepiece to lead with the unlocked route rather than a confident "clean no", and repurposed
+(rather than cut) "the reusable core" section to carry the shared-oracle/opposite-error-policy
+lesson the review found. Citation diff re-run: zero references lost across either round.
+
+**Result, round 3 (the fix reviewed again):** a second pass over the round-2 fix confirmed
+eight of nine findings landed correctly and D3 landed "at full strength" — but found four
+residues, every one an artefact of the FIX, not of the original defects: the round-2 edit had
+deleted three true statements along with the false ones they sat beside (the steal's own Lua
+script genuinely is atomic against a second steal; only the liveness check in front of it is
+not), credited `⑦ ReleaseLockIfNoHeartbeat` with an ownership check it does not perform while
+never naming the actual owner-compare release (`ReleaseLockIfOwner`) at all, and cited
+`releaseIfDead` at the wrong function (`recovery.go:319-322`, which is a different function's
+own pre-check — the exact class of defect round 1 found, reproduced by round 2's own fix). All
+four corrected, plus the same wrong citation found and fixed in `verification.md` and
+`TEST_PLAN.md`, which had copied it.
+
+**Reusable pattern:** a derivation that proves one call site is exclusive has proved nothing
+about the resource unless every other path to that resource is also enumerated and checked —
+"guard the scheduler, forget the identical HTTP route" is exactly the shape this plan's own
+`SyncScheduler.Start` refusal should have generalized from and did not. Second pattern, from
+round 3: deleting a false claim is not free — if it sat next to a true one, the fix has to
+replace both with a narrower true statement, not with silence. Silence reads as "nothing to
+say here," which is itself a claim, and it was wrong twice in one round (the steal's atomicity,
+and the chain's foundational step having no stated removal consequence).
+
+## PR #183 doc wave — re-verifying citations after an 11-commit fix wave (2026-12-25)
+
+**Original:** fix `mutual-exclusion.md`'s self-contradiction (it asserted `HasHeartbeat`'s
+discarded error both as a live defect and, elsewhere, as "separately fixed"), fix the
+unconditional-wiring claim at `main.go:328`/`:331-337` (no such `if !cfg.Queue.Enabled` block
+exists there), re-verify every other citation the fix wave's 11 commits had moved, narrow two
+"effective rate limit is 3" overclaims to "defaults to 3" (`SHOPIFY_RATE_LIMIT_RPS` can
+override it), check `DECISIONS.md` ADR-068–074 the same way, and log the `/review-pr` sweep
+that found all of this plus the two coordinator lessons it surfaced.
+
+**Improved:** same scope, treating every pre-existing `file:line` in the touched documents as
+unverified rather than trusting the brief's own corrected numbers, since the brief itself
+warned they had moved again; re-read each cited line's surrounding function to confirm it is
+the construct the sentence is actually about, not merely that the line resolves.
+
+**Result.** `scripts/verify-citations.sh docs/derivations/mutual-exclusion.md` went from 26
+`ok`/9 `SUSPECT`/0 `MISSING` to 44 `ok`/13 `SUSPECT`/0 `MISSING` (more total citations, because
+corrections cite both the old and new line for the record, per this document's own practice).
+Every remaining `SUSPECT` lands on a comment cited deliberately (an explanatory comment, a
+doc-comment-plus-function range, or a historical "here is what the old wrong citation said").
+Substantive findings beyond line drift:
+
+- `HasHeartbeat`'s fail-open error (D1) is genuinely fixed, commit `9fee5bd`
+  ("do not steal a sync lock when HasHeartbeat errors") — the two contradictory sections were
+  resolved by marking the "still live" framing as a dated, superseded snapshot rather than
+  rewriting it away.
+- `ReleaseLockIfNoHeartbeat` was renamed `ReleaseLockIfJobDead` (commit `7d0aa7c`) **and**
+  gained an ownership check it did not have before — it now compares the examined job's
+  `workerID` against the lock's holder before deleting. This closes the sweep's half of the
+  job-grain-vs-lock-grain mismatch that `⑦`'s Detail section and `future.md` had recorded as
+  "parked, needs a key redesign." No key redesign was needed; `entity.SyncJob.WorkerID` already
+  existed. The steal's half of the same mismatch (D2, `⑤`) is untouched and is now the sole
+  surviving instance, not the worse of two — every place that said "⑤ is worse than ⑦" needed
+  rewording to "⑤ is now the only one."
+- The `main.go:328`/`:331-337` claim was wrong in substance, not just line number: there is no
+  `if !cfg.Queue.Enabled` block at the `NewSyncHandler` call site. `cfg.Queue.Enabled` is passed
+  IN as the required `handler.QueueOwnsSync` constructor argument (commit `3151158`), and the
+  refusal happens at request time inside the handler (`refuseIfQueueOwnsSync`), not at
+  construction time. The same substance error was present, independently, in `DECISIONS.md`
+  ADR-073 and fixed there too.
+- `DECISIONS.md` ADR-073's addendum describing an AST guard (`TestSyncHandlerIsWiredWithQueueEnabled`)
+  checking for a `.WithQueueEnabled(...)` call was stale: that setter no longer exists (commit
+  `3151158` made `QueueOwnsSync` a required constructor argument), and the guard test itself was
+  retired — its own updated comment says why ("a guard that only approximates a compiler check
+  is worth deleting once the compiler can do it").
+- Two "effective rate limit is 3" claims (`03-shopify-partner-integration.md:153`,
+  `05-transaction-sync-engine.md:83`) overclaimed: `SHOPIFY_RATE_LIMIT_RPS` (`config.go:297`)
+  can override the `3.0` default. Both narrowed to "defaults to 3."
+- `/review-pr` sweep on the fix wave's diff found 4 Critical + 10 Important findings — not 5
+  Critical, correcting this doc wave's own brief, which overcounted; see
+  `.superpowers/sdd/2026-12-25-multi-instance-phase1/pr-review-fix-report.md` for the
+  commit-by-finding table. Two coordinator-level lessons from that sweep are worth recording
+  as reusable lessons rather than one-off bugs: (a) a citation guard that
+  checks presence (`MISSING`) instead of accuracy (`SUSPECT`, wrong-construct) passed two full
+  review rounds while a dozen citations were resolving to the wrong function — "it resolves" is
+  not "it's right"; (b) a text-slice deletion meant to remove one obsolete test function instead
+  matched and removed three, and nothing caught it, because deleting a test never fails a
+  build or a suite — the absence is silent by construction.
+
+**Not touched, found but out of scope for this wave:** `verification.md`, `TEST_PLAN.md` and
+`future.md` still carry some of the same now-superseded citations and claims (`demo_service.go:144`,
+`main.go:328`, `ReleaseLockIfNoHeartbeat`, `recovery.go:319-322`/`:372-391`) that this wave fixed
+in `mutual-exclusion.md` and `DECISIONS.md`. Flagged for a follow-up pass rather than fixed here,
+to keep this wave's diff reviewable.

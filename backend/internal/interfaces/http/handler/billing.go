@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,14 +15,37 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
 
+// DeliveryClaimer admits each (provider, delivery id) pair exactly once.
+// ClaimDelivery returns true for the first caller to claim a given pair and
+// false for every later one — see
+// PostgresProcessedWebhookRepository.ClaimDelivery.
+//
+// ReleaseDelivery undoes a claim. A claim is committed BEFORE the delivery
+// is processed, so a processing failure would otherwise be permanent: the
+// row is there, so the provider's retry — and any manual replay — is deduped
+// away, and the work never happens. Releasing restores the pre-claim state
+// so that the retry this endpoint then asks for can actually run.
+type DeliveryClaimer interface {
+	ClaimDelivery(ctx context.Context, provider, deliveryID string) (claimed bool, err error)
+	ReleaseDelivery(ctx context.Context, provider, deliveryID string) error
+}
+
 // BillingHandler handles billing-related HTTP endpoints.
 type BillingHandler struct {
 	billingService *appservice.BillingService
+	claimer        DeliveryClaimer
 }
 
 // NewBillingHandler creates a new BillingHandler.
 func NewBillingHandler(billingService *appservice.BillingService) *BillingHandler {
 	return &BillingHandler{billingService: billingService}
+}
+
+// SetDeliveryClaimer wires webhook dedupe. Optional and nil-checked — every
+// existing construction site keeps compiling and behaving as before without
+// calling this.
+func (h *BillingHandler) SetDeliveryClaimer(c DeliveryClaimer) {
+	h.claimer = c
 }
 
 // CreateCheckout handles POST /api/v1/billing/checkout
@@ -86,11 +110,72 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	signature := r.Header.Get("X-Razorpay-Signature")
+	deliveryID := r.Header.Get("X-Razorpay-Event-Id")
 
-	if err := h.billingService.HandleWebhookEvent(r.Context(), body, signature); err != nil {
-		logging.FromContext(r.Context()).Error("webhook processing failed", zap.Error(err))
+	// Fail closed: an unidentifiable delivery cannot be deduped, and
+	// processing it anyway is exactly the replay this guards against.
+	// Still 200 — Razorpay must not retry something we deliberately refused.
+	if deliveryID == "" {
+		logging.FromContext(r.Context()).Error("razorpay webhook has no X-Razorpay-Event-Id; refusing to process")
+		w.WriteHeader(http.StatusOK)
+		return
 	}
 
-	// Always return 200 to prevent Razorpay retries
+	// Signature MUST be verified before the delivery is claimed. This
+	// endpoint is unauthenticated and unrate-limited, so without this
+	// ordering any caller who learns (or guesses) a real delivery id could
+	// insert that (provider, delivery_id) row themselves — pre-claiming it
+	// and suppressing the genuine delivery when it arrives, on top of being
+	// an unbounded unauthenticated write to the table. A rejected signature
+	// writes nothing and is still reported as 200 — it says nothing about
+	// what actually happened, same as every other refusal on this path.
+	if h.billingService == nil || !h.billingService.VerifySignature(body, signature) {
+		logging.FromContext(r.Context()).Error("razorpay webhook signature invalid; refusing to claim or process",
+			zap.String("delivery_id", deliveryID))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	if h.claimer != nil {
+		claimed, err := h.claimer.ClaimDelivery(r.Context(), "razorpay", deliveryID)
+		if err != nil {
+			// A claim ERROR is not a claim refusal: we do not know whether
+			// this delivery was processed, so Razorpay must retry it rather
+			// than being told 200 and never asked again. The two cases this
+			// endpoint deliberately answers with 200 — a duplicate, and a
+			// missing delivery id — are both cases where we KNOW what
+			// happened; this is not one of them.
+			logging.FromContext(r.Context()).Error("failed to claim webhook delivery", zap.String("delivery_id", deliveryID), zap.Error(err))
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if !claimed {
+			logging.FromContext(r.Context()).Info("duplicate razorpay webhook delivery ignored", zap.String("delivery_id", deliveryID))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
+
+	if err := h.billingService.HandleWebhookEvent(r.Context(), body, signature, deliveryID); err != nil {
+		// The claim row was committed before processing began, so leaving it
+		// in place would dedupe away both Razorpay's retry and any manual
+		// replay — a failed subscription.activated would strand a paying user
+		// on plan_tier=free forever behind one log line. Release the claim,
+		// then ask for the retry.
+		logging.FromContext(r.Context()).Error("webhook processing failed; releasing the claim so it can be retried",
+			zap.String("delivery_id", deliveryID), zap.Error(err))
+		if h.claimer != nil {
+			if rerr := h.claimer.ReleaseDelivery(r.Context(), "razorpay", deliveryID); rerr != nil {
+				// Both halves failed. The claim stands, so the retry will be
+				// deduped and this delivery is lost until someone deletes the
+				// row by hand — which is what this line is for.
+				logging.FromContext(r.Context()).Error("failed to release the webhook claim after a processing failure; this delivery will be deduped away on retry and needs a manual replay",
+					zap.String("delivery_id", deliveryID), zap.Error(rerr))
+			}
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
 	w.WriteHeader(http.StatusOK)
 }

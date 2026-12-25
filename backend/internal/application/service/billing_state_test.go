@@ -65,6 +65,16 @@ func (r *billingStateUserRepo) Update(_ context.Context, u *entity.User) error {
 }
 func (r *billingStateUserRepo) Delete(context.Context, uuid.UUID) error { return nil }
 
+func (r *billingStateUserRepo) UpdatePlanTier(_ context.Context, _ uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	old := valueobject.PlanTierFree
+	if r.user != nil {
+		old = r.user.PlanTier
+		r.user.PlanTier = tier
+	}
+	r.tiers = append(r.tiers, tier)
+	return old, nil
+}
+
 func halted(userID uuid.UUID) *entity.BillingSubscription {
 	return &entity.BillingSubscription{
 		ID: uuid.New(), UserID: userID,
@@ -85,7 +95,7 @@ func webhook(t *testing.T, svc *BillingService, event string) {
 			"current_end":   time.Now().Add(30 * 24 * time.Hour).Unix(),
 		}}},
 	})
-	if err := svc.HandleWebhookEvent(context.Background(), body, signFor(body)); err != nil {
+	if err := svc.HandleWebhookEvent(context.Background(), body, signFor(body), "evt_"+event); err != nil {
 		t.Fatalf("%s: %v", event, err)
 	}
 }

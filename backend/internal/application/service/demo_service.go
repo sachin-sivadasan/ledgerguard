@@ -141,6 +141,22 @@ func (s *DemoService) seed(ctx context.Context, appID uuid.UUID, seededAt time.T
 	// The production rebuild derives the subscriptions, their prices, statuses,
 	// charge dates and risk states. Nothing about the demo app is special-cased
 	// downstream because nothing about its data is.
+	//
+	// This is a fourth unlocked RebuildFromTransactions caller (alongside
+	// SyncService's two HTTP-reachable methods and the scheduler), and
+	// DemoHandler.Enable reaches it unconditionally — it is not gated by
+	// cfg.Queue.Enabled the way SyncHandler now is (see refuseIfQueueOwnsSync).
+	// Traced rather than guessed: it is still safe, but not because it is
+	// unreachable. Enable() calls entity.NewApp above, which assigns a fresh
+	// uuid.New() app.ID on every call (app.go:50) — so two concurrent POST
+	// /api/v1/demo requests for the same partner account each rebuild a
+	// DIFFERENT appID. There is no shared appID for them to race on, which is
+	// exactly the precondition this task's hazard (two workers rebuilding ONE
+	// app's ledger) requires. Concurrent calls can still leave the account
+	// with two demo apps — Disable() lists-then-deletes IsDemo rows, so two
+	// Enable() calls can both see zero or one existing demo app and both
+	// create a new one — but that is a bookkeeping duplicate, not ledger
+	// corruption, and it is out of this task's scope (logged to future.md).
 	if _, err := s.ledger.RebuildFromTransactions(ctx, appID, seededAt); err != nil {
 		return fmt.Errorf("failed to rebuild the demo ledger: %w", err)
 	}

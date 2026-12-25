@@ -66,6 +66,14 @@ const (
 	// Webhook actions
 	AuditActionWebhookReceived  AuditAction = "WEBHOOK_RECEIVED"
 	AuditActionWebhookProcessed AuditAction = "WEBHOOK_PROCESSED"
+
+	// AuditActionBillingPlanChanged records a Razorpay delivery moving a
+	// user between paid tiers. The actor is nil — Razorpay, not a person,
+	// and inventing one would be a fabrication (see CLAUDE.md on defaults).
+	// Details carry the delivery id and the two tier names, never the
+	// webhook body: the rule everywhere else in this file is that details
+	// record the SHAPE of a change, not the rows.
+	AuditActionBillingPlanChanged AuditAction = "BILLING_PLAN_CHANGED"
 )
 
 // AuditResourceType represents the type of resource being acted upon

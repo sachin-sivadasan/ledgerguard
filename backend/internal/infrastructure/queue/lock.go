@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 const (
@@ -40,6 +43,10 @@ func heartbeatKey(jobID uuid.UUID) string {
 
 func cancelKey(jobID uuid.UUID) string {
 	return fmt.Sprintf("lg:sync:cancel:%s", jobID.String())
+}
+
+func sweepLeaseKey(name string) string {
+	return fmt.Sprintf("lg:sweep:lease:%s", name)
 }
 
 // AcquireLock attempts to acquire a distributed lock via SETNX
@@ -115,6 +122,94 @@ func (lm *LockManager) ForceReleaseLock(ctx context.Context, appID uuid.UUID, sy
 	return lm.client.Del(ctx, key).Err()
 }
 
+// ReleaseLockIfJobDead deletes the lock for (appID, syncType) only if jobID
+// has no heartbeat AND the lock is still held by that job's worker,
+// checking and deleting in one Redis round trip (Lua atomic). This is the
+// recovery-safe replacement for ForceReleaseLock: a bare check-then-delete
+// across two passes leaves a window where a worker can acquire the lock and
+// start beating between the check and the delete, and the delete then
+// removes a live worker's lock.
+//
+// The holder comparison closes the other half of the same hazard, the one
+// the heartbeat check cannot see. A lock key is (appID, syncType), not
+// (job); so after the examined job's heartbeat lapsed, a DIFFERENT job for
+// the same app and type could already hold that key, and an unconditional
+// DEL removed a live worker's lock while it was mid-rebuild. This was
+// parked once on the claim that Redis holds no holder→job mapping, which
+// was simply wrong: the lock's VALUE is the worker id, entity.SyncJob
+// carries WorkerID, and the sweep has the row in hand.
+//
+// workerID may be empty — a job that never reached MarkStarted recorded
+// none. That case deliberately DELETES NOTHING: a lock we cannot prove we
+// own is not ours to remove, and the stale key (if any) expires on its own
+// lockTTL. jobDead is still reported truthfully, so the caller still
+// re-enqueues the job; it is the delete that is skipped, not the recovery.
+//
+// jobDead reports whether jobID's heartbeat was ABSENT — i.e. whether it is
+// safe for the caller to treat the job as dead and proceed (re-enqueue it,
+// delete its heartbeat key, etc.) — and NOT whether a key was deleted.
+// Those two differ whenever the lock had already expired, was never
+// acquired, or now belongs to someone else: the DEL then removes nothing,
+// but the heartbeat is still genuinely absent and the caller must still be
+// told "safe to proceed". An earlier version returned the raw DEL count,
+// and a caller that started honoring the bool (recovery.go) stopped
+// recovering exactly that case — reading "nothing to delete" as "declined,
+// heartbeat present" and refusing to ever re-enqueue a stale job with no
+// live lock. The name says jobDead, and the result is named, so the two
+// meanings cannot be quietly conflated again.
+func (lm *LockManager) ReleaseLockIfJobDead(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID, workerID string) (jobDead bool, err error) {
+	lKey := lockKey(appID, syncType)
+	hKey := heartbeatKey(jobID)
+	script := redis.NewScript(`
+		if redis.call("EXISTS", KEYS[2]) ~= 0 then
+			return 0
+		end
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			redis.call("DEL", KEYS[1])
+		end
+		return 1
+	`)
+	result, err := script.Run(ctx, lm.client, []string{lKey, hKey}, workerID).Int()
+	if err != nil {
+		return false, fmt.Errorf("failed to conditionally release lock %s: %w", lKey, err)
+	}
+	return result == 1, nil
+}
+
+// AcquireSweepLease attempts to acquire the named crash-recovery sweep lease
+// via SETNX, so that of N instances running the same sweep on the same
+// schedule, exactly one actually performs it. Not acquiring it is the normal
+// outcome for every instance but one, not a fault — callers should not log
+// an error on a false return.
+func (lm *LockManager) AcquireSweepLease(ctx context.Context, name string, holder string, ttl time.Duration) (bool, error) {
+	key := sweepLeaseKey(name)
+	res, err := lm.client.SetArgs(ctx, key, holder, redis.SetArgs{Mode: "NX", TTL: ttl}).Result()
+	if err == redis.Nil {
+		return false, nil // lease already held — not acquired
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to acquire sweep lease %s: %w", key, err)
+	}
+	return res == "OK", nil
+}
+
+// ReleaseSweepLease releases the named sweep lease only if the current value
+// matches holder (Lua atomic compare-and-delete), the same pattern as
+// ReleaseLockIfOwner.
+func (lm *LockManager) ReleaseSweepLease(ctx context.Context, name, holder string) error {
+	key := sweepLeaseKey(name)
+	script := redis.NewScript(`
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			return redis.call("DEL", KEYS[1])
+		end
+		return 0
+	`)
+	if _, err := script.Run(ctx, lm.client, []string{key}, holder).Int(); err != nil {
+		return fmt.Errorf("failed to release sweep lease %s: %w", key, err)
+	}
+	return nil
+}
+
 // GetLockHolder returns the current holder of a lock (empty string if not held)
 func (lm *LockManager) GetLockHolder(ctx context.Context, appID uuid.UUID, syncType string) (string, error) {
 	key := lockKey(appID, syncType)
@@ -163,6 +258,31 @@ func (lm *LockManager) IsCancelled(ctx context.Context, jobID uuid.UUID) (bool, 
 		return false, err
 	}
 	return exists > 0, nil
+}
+
+// CheckCancelled reads the cancellation flag and reports it, logging a read
+// failure instead of letting it pass as "not cancelled" in silence.
+//
+// This is the shared reason every cooperative cancellation check in the
+// processors refers to: IsCancelled returns (false, err) on a Redis fault,
+// and `cancelled, _ :=` turns that into a confident "keep going" — so a
+// user who hit Cancel watches the sync run to completion with nothing
+// logged anywhere. Continuing is still the right ACTION (a cancellation we
+// cannot read is not a cancellation, and aborting real work on a transient
+// Redis blip would be worse), but it must be visible, and the next check in
+// the same processor gets another chance to see the flag.
+//
+// Not for the worker's post-run check (worker.go): there, "not cancelled"
+// selects MarkFailed, which is terminal and never corrected, so that one
+// falls back to the job row instead of proceeding.
+func (lm *LockManager) CheckCancelled(ctx context.Context, jobID uuid.UUID) bool {
+	cancelled, err := lm.IsCancelled(ctx, jobID)
+	if err != nil {
+		logging.FromContext(ctx).Warn("could not read the cancellation flag; continuing as not cancelled",
+			zap.String("job_id", jobID.String()), zap.Error(err))
+		return false
+	}
+	return cancelled
 }
 
 // CleanupCancellation removes the cancellation flag

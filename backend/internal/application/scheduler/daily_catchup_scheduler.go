@@ -14,6 +14,30 @@ import (
 	"go.uber.org/zap"
 )
 
+// schedulerRunName identifies this scheduler's row in scheduler_runs.
+const schedulerRunName = "daily_catchup"
+
+// catchupRunClaimer is the two PostgresSchedulerRunRepository methods this
+// loop uses, as a narrow port so the watermark can be faked in tests with no
+// database. *persistence.PostgresSchedulerRunRepository satisfies it.
+//
+// Both methods are needed, mirroring FXRateScheduler's watermark pattern
+// (fx_rate_scheduler.go): LastRunDate is the READ that gates whether a tick
+// does any work at all — without it the targetHour check is the only gate,
+// and every tick from targetHour onward re-runs the full per-app sweep for
+// the rest of the day. ClaimRun is the WRITE, made only after the per-app
+// loop completes, so one app's DuplicateActiveJobError (or this process
+// dying partway through) cannot leave the day marked done with other apps
+// never attempted.
+type catchupRunClaimer interface {
+	// LastRunDate returns the last date this scheduler completed a run for,
+	// or ok=false if it has never run. Read BEFORE the per-app loop.
+	LastRunDate(ctx context.Context, name string) (lastRunDate time.Time, ok bool, err error)
+	// ClaimRun advances the watermark to runDate, returning whether this
+	// call is the one that advanced it. Called AFTER the per-app loop.
+	ClaimRun(ctx context.Context, name string, runDate time.Time) (claimed bool, err error)
+}
+
 // catchupEnqueuer is the one QueueSyncService method this loop uses, as a port
 // so the loop's app filter can be tested. *service.QueueSyncService satisfies it.
 type catchupEnqueuer interface {
@@ -23,15 +47,25 @@ type catchupEnqueuer interface {
 // DailyCatchupScheduler syncs the last N days of transactions and events
 // to fill gaps caused by missed webhooks or downtime.
 type DailyCatchupScheduler struct {
-	queueSyncSvc  catchupEnqueuer
-	appRepo       repository.AppRepository
-	partnerRepo   repository.PartnerAccountRepository
-	targetHour    int // UTC hour to run (default 3)
+	queueSyncSvc catchupEnqueuer
+	appRepo      repository.AppRepository
+	partnerRepo  repository.PartnerAccountRepository
+	runStore     catchupRunClaimer
+
+	// targetHour is the EARLIEST UTC hour a run is attempted, not a one-shot
+	// window. A down process across the whole of targetHour used to skip the
+	// night with no catch-up at all (the defect this watermark fixes); kept
+	// only so the nightly does not fire at 00:05.
+	targetHour    int
 	lookbackDays  int // days to look back (default 2)
 	checkInterval time.Duration
-	lastRunDate   string // YYYY-MM-DD to avoid double-runs
-	stopCh        chan struct{}
-	doneCh        chan struct{}
+
+	// now is overridden in tests so "today" is deterministic. Production
+	// callers get time.Now().UTC() via NewDailyCatchupScheduler.
+	now func() time.Time
+
+	stopCh chan struct{}
+	doneCh chan struct{}
 }
 
 // NewDailyCatchupScheduler creates a new DailyCatchupScheduler.
@@ -39,14 +73,17 @@ func NewDailyCatchupScheduler(
 	queueSyncSvc catchupEnqueuer,
 	appRepo repository.AppRepository,
 	partnerRepo repository.PartnerAccountRepository,
+	runStore catchupRunClaimer,
 ) *DailyCatchupScheduler {
 	return &DailyCatchupScheduler{
 		queueSyncSvc:  queueSyncSvc,
 		appRepo:       appRepo,
 		partnerRepo:   partnerRepo,
+		runStore:      runStore,
 		targetHour:    3,
 		lookbackDays:  2,
 		checkInterval: 15 * time.Minute,
+		now:           func() time.Time { return time.Now().UTC() },
 		stopCh:        make(chan struct{}),
 		doneCh:        make(chan struct{}),
 	}
@@ -94,21 +131,70 @@ func (s *DailyCatchupScheduler) run(ctx context.Context) {
 }
 
 func (s *DailyCatchupScheduler) check(ctx context.Context) {
-	now := time.Now().UTC()
-	if now.Hour() != s.targetHour {
+	now := s.now()
+
+	// targetHour is only the EARLIEST hour a run is attempted, not a one-shot
+	// window — a process down across the whole of that hour used to skip the
+	// night with no catch-up at all. A tick before it is simply too early;
+	// the watermark read below is what actually decides whether today is done.
+	//
+	// This is a floor only: a night missed ENTIRELY (no tick at or after
+	// targetHour landed before midnight) is never retried once the date
+	// rolls over — the next day's ticks claim the NEW date, not the missed
+	// one. That is accepted behaviour, not a multi-day self-heal.
+	if now.Hour() < s.targetHour {
 		return
 	}
 
-	today := now.Format("2006-01-02")
-	if today == s.lastRunDate {
+	// s.runStore is required for this gate and the claim below; a nil value
+	// is a wiring bug, not something to run unprotected through. Fail loud
+	// (an Error log every tick) rather than silently re-sweeping every app
+	// on every tick forever, which is exactly the regression a missing gate
+	// would otherwise reintroduce.
+	if s.runStore == nil {
+		logging.FromContext(ctx).Error("daily catchup: no scheduler run store configured; refusing to run unguarded")
 		return
 	}
 
-	s.lastRunDate = today
+	runDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	// Read the watermark BEFORE doing any work, mirroring FXRateScheduler's
+	// pattern (fx_rate_scheduler.go: LatestRateDate read before FetchRange).
+	// Without this read, the targetHour check above is the ONLY gate, and
+	// every tick from targetHour through the rest of the day re-runs the
+	// full per-app sweep — a worse regression than the bug this replaced.
+	last, ok, err := s.runStore.LastRunDate(ctx, schedulerRunName)
+	if err != nil {
+		logging.FromContext(ctx).Error("daily catchup: failed to read watermark", zap.Error(err))
+		return
+	}
+	if ok && !last.Before(runDate) {
+		logging.FromContext(ctx).Info("daily catchup: already run for today, skipping", zap.String("run_date", runDate.Format("2006-01-02")))
+		return
+	}
+
 	logging.FromContext(ctx).Info("running daily catchup sync", zap.Int("hour", s.targetHour), zap.Int("lookback_days", s.lookbackDays))
 
 	count := s.enqueueAll(ctx, s.lookbackDays)
 	logging.FromContext(ctx).Info("daily catchup complete", zap.Int("count", count))
+
+	// Claim AFTER the per-app loop completes, not before: claiming first
+	// would mean one app's DuplicateActiveJobError — or this process dying
+	// partway through the loop — could leave the watermark advanced with
+	// other apps never actually enqueued, and nothing would ever retry them
+	// that day. Claiming here means a partial run leaves the watermark
+	// unclaimed, so a LATER tick this same day (still passing the read-gate
+	// above, since the watermark was never advanced) retries the whole
+	// night, including any app that was blocked earlier.
+	claimed, err := s.runStore.ClaimRun(ctx, schedulerRunName, runDate)
+	if err != nil {
+		logging.FromContext(ctx).Error("daily catchup: failed to claim watermark", zap.Error(err))
+		return
+	}
+	if !claimed {
+		logging.FromContext(ctx).Warn("daily catchup: watermark was already claimed by another run for today; this tick's enqueues may be a harmless duplicate race",
+			zap.String("run_date", runDate.Format("2006-01-02")))
+	}
 }
 
 // RunOnce triggers the catchup sync immediately for all apps.
@@ -193,11 +279,14 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 			var dup *service.DuplicateActiveJobError
 			switch {
 			case errors.As(err, &dup):
-				// This app gets NO nightly at all tonight: lastRunDate is set
-				// before this loop, so there is no second attempt. Logged at
-				// Warn, naming the blocking job and how long it has been in the
-				// way, because the usual cause is an orphaned row that nothing
-				// clears while the process stays up (F139).
+				// This app gets no nightly from THIS sweep: the watermark is
+				// only claimed after every app in this loop has been
+				// attempted, so a later tick the same day (before the
+				// watermark read gates it out) still gets a chance to retry
+				// once the blocking job clears. Logged at Warn, naming the
+				// blocking job and how long it has been in the way, because
+				// the usual cause is an orphaned row that nothing clears
+				// while the process stays up (F139).
 				skipped++
 				logging.FromContext(ctx).Warn("catch-up full_sync skipped — app already has an active job; it gets no nightly sync today",
 					zap.String("app_id", app.ID.String()),

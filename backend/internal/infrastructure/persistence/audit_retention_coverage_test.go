@@ -11,17 +11,23 @@ import (
 	"testing"
 )
 
-// Every audit table must have a pruner, and every pruner must be registered.
+// Every table must be either pruned or exempt, with a reason.
 //
-// `audit_log` had neither. `org_audit_log` and `api_audit_log` were both wired
-// into the retention scheduler and the platform log was not, so it grew without
-// bound no matter what AUDIT_RETENTION_DAYS was set to — and that is the table
-// holding the record of cross-tenant data deletions (ADR-064).
+// `audit_log` had neither a pruner nor an exemption, once. `org_audit_log` and
+// `api_audit_log` were both wired into the retention scheduler and the
+// platform log was not, so it grew without bound no matter what
+// AUDIT_RETENTION_DAYS was set to — and that is the table holding the record
+// of cross-tenant data deletions (ADR-064).
 //
-// A discovering guard: it finds the audit tables from the migrations rather
-// than listing them, so a fourth one added later fails here instead of quietly
-// never being pruned. That is the F73 lesson — guards written per known case
-// cannot catch the case nobody named.
+// That guard discovered its subjects by matching `(\w*audit\w*)` against
+// CREATE TABLE, which is a name heuristic: a fourth audit-shaped table would
+// have been caught, but `processed_webhooks` — one row per webhook delivery,
+// forever, with no "audit" in its name — was invisible to it (multi-instance
+// phase 1, Task 9/11). This version widens discovery to EVERY created table
+// and requires each one to be in exactly one of two places: a registered
+// NamedAuditPruner in main.go, or `retentionExempt` with a non-empty reason.
+// A table that is neither is caught here; a table that is somehow both is a
+// contradiction and is also caught here.
 //
 // It reads main.go as a PARSED AST, not as text. The first version matched the
 // string `Name: "audit_log"` and so passed when review commented the whole
@@ -29,33 +35,40 @@ import (
 // exactly like the bug. It also passed when `Prune` was rewired to a no-op
 // closure. Comments are not AST nodes, and a FuncLit is not a method value, so
 // neither survives here.
-func TestEveryAuditTableHasARegisteredPruner(t *testing.T) {
+func TestEveryTableIsEitherPrunedOrExemptWithAReason(t *testing.T) {
 	root := repoRootFromPersistence(t)
-	tables := auditTablesFromMigrations(t, root)
-
+	tables := allTablesFromMigrations(t, root)
 	registered := registeredAuditPruners(t, root)
+
 	for table := range tables {
-		prune, ok := registered[table]
-		if !ok {
-			t.Errorf("%s has no registered audit pruner in main.go.\n"+
-				"It will grow without bound whatever AUDIT_RETENTION_DAYS is set to. "+
-				"Register it as a NamedAuditPruner, or if it is deliberately kept "+
-				"forever, say so where the next reader will look.", table)
-			continue
-		}
-		// A registration whose Prune does not reach a repository's
-		// DeleteOlderThan is a name with nothing behind it.
-		if !strings.HasSuffix(prune, ".DeleteOlderThan") {
-			t.Errorf("%s is registered but its Prune is %q, not a repository's "+
-				"DeleteOlderThan. The name is wired up and nothing is deleted.",
-				table, prune)
+		_, pruned := registered[table]
+		reason, exempt := retentionExempt[table]
+		switch {
+		case pruned && exempt:
+			t.Errorf("%s is both a registered pruner AND in retentionExempt — pick one.", table)
+		case !pruned && !exempt:
+			t.Errorf("%s has no registered audit pruner and no retention exemption.\n"+
+				"If it grows without bound, register a NamedAuditPruner in main.go. If it "+
+				"is deliberately kept forever (or isn't a growth risk — e.g. rows are "+
+				"updated in place), add it to retentionExempt with WHY.", table)
+		case exempt && strings.TrimSpace(reason) == "":
+			t.Errorf("%s is in retentionExempt with an empty reason. The map is an "+
+				"allow-list that must be written out — an empty reason is how it gets "+
+				"used to wave a table through without anyone deciding anything.", table)
+		case pruned:
+			// A registration whose Prune does not reach a repository's
+			// DeleteOlderThan is a name with nothing behind it.
+			if prune := registered[table]; !strings.HasSuffix(prune, ".DeleteOlderThan") {
+				t.Errorf("%s is registered but its Prune is %q, not a repository's "+
+					"DeleteOlderThan. The name is wired up and nothing is deleted.",
+					table, prune)
+			}
 		}
 	}
 }
 
-// auditTablesFromMigrations returns every table with "audit" in its name that
-// the migrations create.
-func auditTablesFromMigrations(t *testing.T, root string) map[string]bool {
+// allTablesFromMigrations returns every table any migration creates.
+func allTablesFromMigrations(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	dir := filepath.Join(root, "backend", "migrations")
 	entries, err := os.ReadDir(dir)
@@ -65,7 +78,7 @@ func auditTablesFromMigrations(t *testing.T, root string) map[string]bool {
 	// \s+ rather than a literal space: a CREATE TABLE wrapped across lines is
 	// legal SQL and would otherwise be silently undiscovered, which this guard
 	// has no way to notice — it can only count what it found.
-	createRe := regexp.MustCompile(`(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w*audit\w*)\s*\(`)
+	createRe := regexp.MustCompile(`(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\(`)
 	tables := map[string]bool{}
 	for _, f := range entries {
 		if !strings.HasSuffix(f.Name(), ".up.sql") {
@@ -80,9 +93,11 @@ func auditTablesFromMigrations(t *testing.T, root string) map[string]bool {
 		}
 	}
 	// A sanity floor, not a correctness check: it catches the pattern degrading
-	// to nothing, not the pattern finding the wrong three.
-	if len(tables) < 3 {
-		t.Fatalf("found %d audit tables in the migrations (%v); expected at least 3, so "+
+	// to nothing, not the pattern finding the wrong set. A vacuous pass (zero
+	// tables found, because the migrations directory moved or the pattern
+	// broke) must fail loudly rather than pass having checked nothing.
+	if len(tables) < 10 {
+		t.Fatalf("found %d tables in the migrations (%v); expected at least 10, so "+
 			"the discovery pattern has drifted and this guard would pass vacuously",
 			len(tables), tables)
 	}

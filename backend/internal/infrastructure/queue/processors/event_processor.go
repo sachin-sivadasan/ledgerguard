@@ -91,7 +91,7 @@ func (p *EventProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 	}
 	lg.Info("fetched app-wide events — storing + computing installs", zap.Int("count", len(events)))
 
-	if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+	if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 		return fmt.Errorf("job cancelled")
 	}
 

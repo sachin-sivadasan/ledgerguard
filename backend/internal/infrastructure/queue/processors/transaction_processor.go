@@ -77,7 +77,7 @@ func (p *TransactionProcessor) Process(ctx context.Context, payload *queue.SyncJ
 	}
 
 	// Check cancellation
-	if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+	if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 		return fmt.Errorf("job cancelled")
 	}
 
@@ -105,7 +105,7 @@ func (p *TransactionProcessor) Process(ctx context.Context, payload *queue.SyncJ
 	})
 
 	// Check cancellation
-	if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+	if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 		return fmt.Errorf("job cancelled")
 	}
 

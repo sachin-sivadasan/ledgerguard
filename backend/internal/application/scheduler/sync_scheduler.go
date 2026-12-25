@@ -2,6 +2,8 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +20,15 @@ type SyncScheduler struct {
 	interval    time.Duration
 	stopCh      chan struct{}
 	doneCh      chan struct{}
+
+	// started reports whether run() ever began (and will therefore ever close
+	// doneCh). Start() unconditionally refuses to start (see its comment) —
+	// today, nothing calls run() at all, so doneCh is never closed. Stop()
+	// used to block on <-doneCh regardless, which is a guaranteed deadlock IF
+	// anything ever calls Stop() without run() having started: the drain list
+	// in main.go now does exactly that, with no timeout, so a caller reaching
+	// Stop() on a never-started scheduler would hang shutdown to SIGKILL.
+	started atomic.Bool
 }
 
 // NewSyncScheduler creates a new SyncScheduler with 12-hour interval
@@ -34,18 +45,33 @@ func NewSyncScheduler(
 	}
 }
 
-// Start begins the scheduler
-func (s *SyncScheduler) Start(ctx context.Context) {
-	go s.run(ctx)
+// Start begins the scheduler.
+//
+// Returns an error naming QUEUE_ENABLED and stating that SyncService has no
+// mutual exclusion. Unlike the other schedulers (audit, catchup, notification,
+// fx_rate), this one is guarded: it must refuse rather than start unsafely,
+// because it drives a pre-queue sync path with no lock manager. The refusal is
+// non-fatal *here* (never called if Queue.Enabled=true in production), but it is
+// fatal *at the boot site* (main.go:362-363), which is correct — booting without the
+// nightly sync is the failure mode this guard exists to close.
+func (s *SyncScheduler) Start(ctx context.Context) error {
+	return fmt.Errorf("refusing to start sync scheduler: set QUEUE_ENABLED=true (default) or accept the risk — SyncService has no mutual exclusion for multi-instance use")
 }
 
-// Stop gracefully stops the scheduler
+// Stop gracefully stops the scheduler. It returns immediately if run() was
+// never started — closing stopCh and waiting on doneCh would otherwise block
+// forever, since nothing is listening on stopCh and nothing will ever close
+// doneCh.
 func (s *SyncScheduler) Stop() {
+	if !s.started.Load() {
+		return
+	}
 	close(s.stopCh)
 	<-s.doneCh
 }
 
 func (s *SyncScheduler) run(ctx context.Context) {
+	s.started.Store(true)
 	defer close(s.doneCh)
 
 	// Per-iteration recovery: a recover at the top of run() would RETURN, silently

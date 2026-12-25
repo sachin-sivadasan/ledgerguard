@@ -107,6 +107,48 @@ func (r *PostgresUserRepository) Create(ctx context.Context, user *entity.User) 
 	return err
 }
 
+// UpdatePlanTier rewrites plan_tier alone and reports the tier it replaced.
+//
+// The read and the write are ONE statement, so there is no network round
+// trip between "read the current tier" and "write the new one" for a
+// second, concurrent delivery to land inside — the column written is always
+// correct, and it is always the only column touched. That is strictly
+// better than wrapping a FindByID-then-Update in SELECT ... FOR UPDATE: this
+// has no lock to hold.
+//
+// What the single statement does NOT guarantee is that the reported
+// "previous" value is the immediately-preceding one. Under READ COMMITTED,
+// the FROM-subquery's SELECT evaluates against the statement's snapshot, but
+// if another transaction concurrently updated this same row and committed
+// first, Postgres re-evaluates the UPDATE against that newer row
+// (EvalPlanQual) while the subquery keeps its original snapshot answer. Two
+// overlapping deliveries for the SAME user can therefore both report the
+// same pre-change old tier as "previous", even though one of them is
+// actually overwriting the other's write. The column this method writes is
+// still exactly right; only the audit trail's old_tier can be stale in that
+// race, which is why it is a secondary, informational field and not
+// anything correctness depends on.
+func (r *PostgresUserRepository) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	query := `
+		UPDATE users AS u
+		SET plan_tier = $2
+		FROM (SELECT plan_tier FROM users WHERE id = $1) AS prev
+		WHERE u.id = $1
+		RETURNING prev.plan_tier
+	`
+
+	var previous string
+	err := r.pool.QueryRow(ctx, query, id, tier.String()).Scan(&previous)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", middleware.ErrUserNotFound
+		}
+		return "", err
+	}
+
+	return valueobject.PlanTier(previous), nil
+}
+
 func (r *PostgresUserRepository) Update(ctx context.Context, user *entity.User) error {
 	query := `
 		UPDATE users

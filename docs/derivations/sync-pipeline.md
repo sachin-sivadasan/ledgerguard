@@ -259,6 +259,16 @@ is the question this document exists for, and the premise it was written from wa
                     re-enqueue. Defensible; unstated.
                   ⚠ A hard crash restarted inside 20 minutes is NOT recovered here — the
                     heartbeat key outlives the process. See Detail.
+                  ⚠ Corrected 2026-12-25: the startup sweep is now lease-gated (Task 4). It
+                    calls withSweepLease(ctx, rs.recoverOnStartup) before doing anything, so
+                    only one instance's startup sweep runs at a time across the fleet, sharing
+                    the single sweepLeaseName lease with ⑳'s periodic sweep. On multi-instance
+                    boot, N-1 instances decline the lease and start their workers having done
+                    no startup recovery themselves — see main.go:973-986 for the degradation
+                    window this leaves (a holder dying mid-sweep). Current citations:
+                    backend/internal/infrastructure/queue/recovery.go:111-114 (RecoverOnStartup
+                    wrapper), :44-78 (withSweepLease), :116-260 (recoverOnStartup impl);
+                    ordering at backend/cmd/server/main.go:987-989.
 
 ⑱ WANT: recovering a full sync does not run its children twice
         └─ need: the parent's own re-dispatch is the only thing that recreates children
@@ -286,6 +296,14 @@ is the question this document exists for, and the premise it was written from wa
                   ⚠ The payload rebuilt here drops RequestID and LookbackDays
                     (recovery.go:134-144, :249-259): a recovered catch-up silently
                     becomes a full-window fetch.
+                  ⚠ Corrected 2026-12-25: the pending-jobs pass now also checks queue
+                    membership before re-enqueueing (Task 4 step 6), not only "no status
+                    write, no ForceReleaseLock". rs.queuedJobIDs(ctx) reads both Redis queue
+                    lists once (recovery.go:425-444) and a pending row still sitting in a
+                    queue list is skipped (recovery.go:205-209, :225-227) — closing the
+                    double-enqueue a restart racing a legitimate backlog could cause (Review
+                    round 1, Important 1). Current citation for the pass itself:
+                    recovery.go:190-255.
 
 ⑳ WANT: a job whose worker died mid-run, with no restart to trigger ⑰, still recovers
         └─ need: a periodic sweep that cannot mistake a slow starter for a dead worker
@@ -299,6 +317,20 @@ is the question this document exists for, and the premise it was written from wa
                   ⚠ The age > lockTTL condition (:210) is why the sweep's floor is two
                     hours, not ten minutes. The grace period (2m) is not the binding
                     constraint and reading it as the recovery latency is wrong.
+                  ⚠ Corrected 2026-12-25: the dead-worker release itself changed (Task 3).
+                    It no longer trusts a separate HasHeartbeat read and then releases
+                    unconditionally — it calls releaseIfDead, which goes through
+                    LockManager.ReleaseLockIfNoHeartbeat, an atomic check-and-release.
+                    Before this helper existed, a decline (heartbeat present, or the check
+                    itself failing) still fell through to DeleteHeartbeat and the
+                    re-enqueue path, erasing a live job's heartbeat and flipping its row
+                    back to pending out from under its still-running worker
+                    (F:task-3-review-1). Now a release this call cannot confirm leaves the
+                    job's lock, heartbeat and status completely untouched. Current
+                    citations: recoverStuckJobsImpl recovery.go:297-357, releaseIfDead
+                    :359-391, recoveryGracePeriod constant :17; the ticker and its
+                    interval are set at main.go:987 (10*time.Minute passed into
+                    NewRecoveryService), not :804 as previously cited.
 
 ㉑ WANT: the sweep never resets a job a worker is in the middle of finishing
         └─ need: the reset is conditional on the row still being processing

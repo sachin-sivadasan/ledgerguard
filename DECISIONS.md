@@ -2258,3 +2258,483 @@ per-screen native marker or a documented statement of scope, and both are produc
   bank statement, and wrong today: INR-only, an Indian holiday calendar misaligned with Shopify
   settlement, and no official API. Revisit if anything here ever becomes accounting-grade — at
   which point the settlement date is also needed, and that is not ingested.
+
+---
+
+## ADR-068: Boot refuses to serve on a migration failure or a schema behind the binary (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`cmd/server/main.go`'s `run()` used to `zap.L().Warn(...)` and continue when
+`migrator.Up()` failed, when the migrator itself failed to construct
+(`NewMigrator`), or — before this task's schema-version guard existed at
+all — when the applied schema was behind the binary. A process that never
+verified its own schema still booted green, serving its first real
+transaction-sync request only to fail on whatever migration shipped most
+recently. This is the exact shape of defect the whole-branch review's own
+"check which paths reach the guard" lesson is about: a guard that exists
+(the AST test pinning `migrator.Up()`/`VerifyVersion`) was built around two
+other bypasses that reached the same failure mode untested.
+
+### Decision
+
+A failed `migrator.Up()`, a failed `NewMigrator`, or a `*SchemaBehindError`
+from `VerifyVersion` all abort boot — `run()` returns the error rather than
+logging and continuing. `schema_boot_guard_test.go`
+(`TestMigrationFailureAbortsBootRatherThanWarning`) pins all three
+structurally, by parsing `main.go` as an AST rather than matching text, so a
+`return` sitting in a comment or a renamed error variable cannot fake a pass.
+
+### What stays a deliberate bypass, now logged
+
+Two paths still never run the guard at all, and that is kept rather than
+changed, because each reverses an earlier, separate decision:
+
+- **No database connection.** `main.go` already chooses to boot without a DB
+  (`"Server will start without database connection"`) so an operator can
+  still reach `/health` and the Revenue API on a host where Postgres is
+  unreachable. There is no schema to check against.
+- **`MigrationsPath` configured empty.** A valid deployment choice (e.g. a
+  read replica that never runs migrations itself).
+
+Neither used to leave any trace. Both now log at `zap.Error` ("schema guard
+did not run: ..."), so an operator reading logs from a host that never
+verified its schema sees something unusual, without reversing either
+pre-existing boot decision. `TestSchemaGuardBypassesAreLoggedAtError` pins
+this, also via AST (not a running-server test — `run()` opens real listeners
+and is impractical to exercise end-to-end for this).
+
+### Consequence
+
+`discoverErrVarForMethodCall` (the test's own AST helper) had a latent bug
+only surfaced by adding `NewMigrator` as a third pinned case: it assumed
+`Rhs[i]` lines up with `Lhs[i]`, which is false for a single call returning
+multiple values (`migrator, err := f()` is one `Rhs` entry feeding two `Lhs`
+slots). Fixed to use the last `Lhs` slot when `len(Rhs) == 1 <
+len(Lhs)` — the Go idiom this codebase and the standard library both follow
+for where the error lands.
+
+---
+
+## ADR-069: The schema-version comparison is `actual >= expected`, not `==` (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+ADR-068's boot guard needs to decide, on every boot, whether the applied
+schema is safe for this binary to run against. The naive comparison is
+equality: the binary expects version N, so refuse unless the applied
+version is exactly N.
+
+### Decision
+
+The comparison (`internal/infrastructure/persistence/schema_version.go`,
+`verifyVersion`) is `actual < expected` → refuse; anything else, including
+`actual > expected`, is accepted. Equivalently: **`actual >= expected`
+passes.**
+
+### Why
+
+A rolling deploy necessarily runs old binaries against a newer schema for
+the duration of the rollout — the migration that adds column N+1 is applied
+to the shared database before every replica has been swapped to the binary
+that reads it. Equality would make every still-rolling-out OLD replica
+refuse to serve the instant the new migration lands, which is the opposite
+of what a rolling deploy is for. `>=` catches the one case this guard
+exists for — **the binary ahead of the schema**, where it would read columns
+that do not exist yet — and tolerates the forward-compatible one — **the
+schema ahead of the binary**, which an old binary that does not know about
+the new column simply ignores.
+
+### Consequence
+
+`ExpectedSchemaVersion` must still be bumped in the same commit as the
+migration that introduces it (existing discipline, enforced by
+`TestExpectedSchemaVersionMatchesTheMigrationsOnDisk`), or the newly-shipped
+binary would itself look "ahead of schema" and refuse everywhere until the
+matching migration runs.
+
+---
+
+## ADR-070: One crash-recovery sweep lease name, not three (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`RecoverOnStartup`, the periodic `recoverStuckJobs`, and
+`recoverOrphanedPending` are three entry points into the same crash-recovery
+machinery. An earlier version gave each its own lease name ("startup",
+"periodic", "pending") so that `recoverStuckJobs` (holding "periodic") could
+call into `recoverOrphanedPending` (holding "pending") without
+self-deadlocking on its own lease.
+
+That made "one sweep at a time" actually mean "one sweep of each KIND at a
+time": container B's `RecoverOnStartup` ("startup" lease) could run
+concurrently with container A's ticker-driven `recoverStuckJobs` →
+`recoverOrphanedPending` ("periodic" + "pending" leases) — three different
+names, so none of the three `AcquireSweepLease` calls ever contended with
+each other across instances. Both passes re-enqueue the same `pending` rows
+off a `queuedJobIDs` snapshot taken before either sweep enqueues anything,
+which is exactly the double-enqueue this sweep exists to prevent.
+
+### Decision
+
+**One lease name, `sweepLeaseName = "recovery-sweep"`**
+(`internal/infrastructure/queue/recovery.go`), shared by every sweep entry
+point across every instance.
+
+### Consequence
+
+`recoverStuckJobsImpl` must NOT call the leased `recoverOrphanedPending`
+wrapper — holding the lease already, it would try to acquire the same name
+again and always decline. It calls `recoverOrphanedPendingImpl` directly.
+This also means a periodic tick mints exactly one correlation id for both
+halves of its work, rather than two unrelated ones that make the log trail
+across both sweeps harder to follow.
+
+---
+
+## ADR-071: The nightly catch-up claims its watermark AFTER the per-app loop, not before (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`DailyCatchupScheduler.check()` reads the watermark (`LastRunDate`) before
+doing any work — mirroring `FXRateScheduler`'s `LatestRateDate` read — and
+only claims it (`ClaimRun`) once the per-app sweep (`enqueueAll`) has
+finished. The original spec (§"watermark write", lines 251–252) called for
+the opposite shape: a conditional `UPDATE ... WHERE last_run_date <
+$today` whose rowcount gates the loop, i.e. claim-then-run, and argued "a
+read-then-write watermark is no safer at N than `lastRunDate`" (the old
+in-memory field this replaced).
+
+**This is a deliberate deviation from the written spec, not a drift from
+it — the spec is corrected below, not the code.**
+
+### Decision
+
+Claim-AFTER-loop, read-before-loop (`daily_catchup_scheduler.go:150-192`):
+
+```
+LastRunDate (read, gates whether to run at all)
+  → enqueueAll (the per-app sweep)
+  → ClaimRun (write, after the loop completes)
+```
+
+### Why claim-then-run was rejected
+
+Claiming first (the spec's proposed shape) means one app's
+`DuplicateActiveJobError`, or this process dying partway through the loop,
+leaves the watermark advanced while other apps were never actually
+enqueued — and nothing would ever retry them that day, because the
+watermark already says "done". Claiming after means a partial run leaves
+the watermark unclaimed, so a LATER tick the same day (still passing the
+read-gate, since the watermark was never advanced) retries the whole night,
+including whatever app was blocked earlier.
+
+### What this shape does and does not buy at N instances
+
+It is true, as the spec's rejected text argued, that a plain read-then-write
+is not race-free at N>1: two instances can both read "not yet run today" and
+both proceed into `enqueueAll` before either calls `ClaimRun`. What this
+design actually buys is **narrower than full mutual exclusion**:
+
+- **It buys correctness of the common case** — a single instance, or N
+  instances on a normal schedule where ticks land minutes apart — because
+  the read-gate stops every tick after the first from re-running the sweep
+  for a day already claimed.
+- **It does NOT buy protection against two instances racing within the same
+  tick window.** `TestCatchupDoesNotRunTwiceInOneDay`
+  (`daily_catchup_watermark_test.go`) exercises three SEQUENTIAL `check()`
+  calls on one scheduler, which cannot model that race, and its comment has
+  been corrected (2026-12-25) to say so plainly rather than imply broader
+  coverage.
+- **The failure mode of the race, if it happens, is a duplicate sweep for
+  one day** — redundant `EnqueueCatchupSync` calls, not data corruption:
+  `DuplicateActiveJobError` and the queue's own lock manager are what make a
+  duplicate enqueue harmless downstream. `check()` already logs this
+  possibility ("this tick's enqueues may be a harmless duplicate race") when
+  `ClaimRun` reports `claimed == false`.
+- Closing the race fully would need the spec's original claim-first,
+  rowcount-gated shape PLUS a way to un-claim on partial failure (e.g. a
+  claimed-but-incomplete marker), which is more mechanism than this task's
+  scope. Recorded in `future.md` as a candidate if N-instance exactness ever
+  becomes a requirement rather than a tolerated harmless duplicate.
+
+### Consequence for the spec
+
+`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+§"watermark write" (lines 251–252) and §"transaction with SELECT ... FOR
+UPDATE" (line 422, see below) are corrected with a dated addendum rather
+than the code being changed to match them — both deviations are right on
+the merits, for the reasons above and in ADR-072.
+
+---
+
+## ADR-072: `updateUserPlanTier` uses a single `UPDATE ... FROM (SELECT ...) RETURNING`, not a transaction with `SELECT ... FOR UPDATE` (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+The spec (line 422) called for `updateUserPlanTier` to move into an explicit
+transaction using `SELECT ... FOR UPDATE` to lock the row before updating
+it — the standard shape for "read a row, decide, then write it" under
+concurrent callers.
+
+### Decision
+
+Delivered instead as a single statement
+(`internal/infrastructure/persistence/user_repository.go:110-145`):
+`UPDATE ... FROM (SELECT ...) ... RETURNING`.
+
+### Why this is better, not just different
+
+A single statement gives Postgres the same row-lock guarantee a
+transaction with `SELECT ... FOR UPDATE` would, for free — there is no
+window between a `SELECT` and a later `UPDATE` for another writer to land
+in, because there is only one round trip and one statement for Postgres to
+serialize. It removes:
+
+- the need to manage an explicit transaction (`BEGIN`/`COMMIT`/`ROLLBACK`)
+  for what is, in the end, one conditional write;
+- a second round trip to the database;
+- the class of bug where the transaction's isolation level or an early
+  `return` forgets to `COMMIT`/`ROLLBACK` on some path.
+
+### Consequence for the spec
+
+Corrected in `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+§line 422 with a dated addendum rather than rewriting `user_repository.go`
+to match the original, inferior shape.
+
+---
+
+## ADR-073: Refuse the legacy HTTP sync route rather than add a lock manager to `SyncService` (2026-12-25)
+
+**Status:** Accepted · **Found by:** the mutual-exclusion derivation review, closed by Task 12
+of `docs/superpowers/sdd/2026-12-25-multi-instance-phase1/`.
+
+### Context
+
+`POST /api/v1/sync/{appID}` and `POST /sync/transactions/{appID}` reach
+`SyncHandler.SyncApp`/`SyncAllApps` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously. `SyncService` holds no lock
+manager at all, and the handler was built unconditionally in `main.go` —
+gated only on its own repository dependencies being present, never on
+`cfg.Queue.Enabled` (there was no `if !cfg.Queue.Enabled` block at that
+call site; corrected 2026-12-25, doc wave — an earlier version of this ADR
+invented one) — so two concurrent requests (or one request racing a queued
+`transaction_sync`) could rebuild one app's ledger at once, with no
+precondition and no race window. Task 8 already made `SyncScheduler` refuse
+to start over this exact property in `SyncService`; the HTTP route to the
+same service was never touched.
+
+Two fixes were possible: give `SyncService` the same `LockManager` the
+queue path uses, or refuse the route while the queue owns syncing.
+
+### Decision
+
+Refuse. `SyncHandler.SyncApp` and `SyncHandler.SyncAllApps` now check a
+`queueEnabled` flag — set from `cfg.Queue.Enabled` in `main.go`, the same
+config `SyncScheduler` already checks — and respond `409 Conflict`, naming
+`POST /api/v1/sync/enqueue/{appID}`, instead of running the rebuild. The
+guard lives in the handler, not the router, so an operator who hits the old
+route gets an explanation instead of a 404 that reads like a deploy fault.
+When the queue is off, the guard does not fire: there is no `/enqueue`
+alternative in that configuration, and `SyncScheduler` already refuses to
+boot, so the legacy route is the only sync path that exists and must keep
+working.
+
+### Why not lock `SyncService`
+
+`SyncService` is the pre-queue sync path, kept specifically for
+`QUEUE_ENABLED=false` deployments. Giving it a lock manager would mean
+maintaining **two** locked sync implementations — the queue's
+(`internal/infrastructure/queue`, with heartbeats, TTLs and a steal path)
+and a second, simpler one bolted onto `SyncService` — for a route whose
+only live callers, once the queue is on, are operators and internal
+cron hitting a path the product no longer needs. Refusing is strictly
+less code and removes the unlocked path instead of giving it a second,
+parallel locking mechanism to keep in sync with the first.
+
+### Verification
+
+`TestLegacySyncRoutesRefuseWhenQueueEnabled`,
+`TestLegacySyncAllAppsRefusesWhenQueueEnabled` and
+`TestLegacySyncRoutesStillWorkWhenQueueDisabled`
+(`backend/internal/interfaces/http/router/unlocked_rebuild_test.go`).
+Mutation-checked: short-circuiting the guard to always return false made
+the two "refuse" tests fail with 401 instead of 409, while the
+"still works when disabled" test correctly kept passing; restored after
+confirming.
+
+### Related finding, same review
+
+`demo_service.go:160` (corrected 2026-12-25, doc wave: was `:144`, a blank
+comment line two lines above the call) is a fourth unlocked `RebuildFromTransactions`
+caller, reachable via `POST /api/v1/demo` with no queue gate. Traced (not
+guessed): `DemoService.Enable` creates the demo app with `entity.NewApp`,
+which assigns a fresh `uuid.New()` ID on every call, so concurrent calls
+for one partner account never target the same appID — the precondition
+this ADR's hazard requires. It does not need this guard. See `future.md`
+for the distinct, lower-stakes bookkeeping issue (duplicate demo apps)
+this tracing surfaced instead.
+
+### Addendum 2026-12-25 (fix round 1 of 5): a fifth route, found by review
+
+The brief for this ADR verified `appHandler.SetSyncTrigger`'s fallback
+condition by reading a line, not evaluating it: the guard was
+`queueSyncService != nil`, not `!cfg.Queue.Enabled`. `queueSyncService` is
+nil whenever `cfg.Queue.Enabled && redisClient != nil && syncJobRepo !=
+nil && …` fails — including "queue enabled, Redis down," which `main.go`
+logs as `Warn`, not fatal. So at one instance, with
+`QUEUE_ENABLED=true` and Redis unavailable, every HTTP route this ADR
+guards answers 409 — and `POST /api/v1/apps/select` →
+`AppHandler.SelectApp` → `SyncTrigger.TriggerSync` → `SyncService.SyncApp`
+→ `RebuildFromTransactions` (a fire-and-forget goroutine,
+`sync_service.go:136-147`) still runs, unlocked, in exactly the deployment
+state the guard believes it is protecting.
+
+**Decision, extending this ADR's own logic:** refuse here too, not lock.
+`cmd/server/sync_trigger.go` extracts the wiring decision into
+`chooseSyncTriggerMode(queueEnabled, haveQueueSyncService,
+haveSyncService)`: wiring the unlocked `SyncService` trigger now requires
+`!cfg.Queue.Enabled`, not merely "the queue trigger wasn't built." When the
+queue is enabled and unavailable, no trigger is wired — no auto-sync on
+app selection, rather than an unlocked one. Pinned by
+`TestChooseSyncTriggerMode` (`cmd/server/sync_trigger_test.go`), table-
+tested and mutation-checked: reverting to the old `queueSyncService == nil`
+check made the critical case (`queueEnabled=true,
+haveQueueSyncService=false, haveSyncService=true` — the Redis-down case)
+fail, want `refused`, got `direct`; restored after confirming.
+
+**The wiring itself was also pinned at the time**, closing a gap the first
+round's own mutation testing did not reach: `SyncHandler.queueEnabled`
+defaulted to `false` on a bare struct, so deleting `main.go`'s
+`.WithQueueEnabled(cfg.Queue.Enabled)` call compiled and left every
+existing test green — the router tests built their own `SyncHandler` and
+called `WithQueueEnabled` directly, never exercising `main.go`'s wiring.
+`TestSyncHandlerIsWiredWithQueueEnabled`
+(`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`)
+parsed `main.go` as an AST (same technique as
+`schema_boot_guard_test.go`), discovered the variable `NewSyncHandler`'s
+result was assigned to, and failed if that variable never called
+`.WithQueueEnabled(...)` anywhere in `run()`. Mutation-checked at the time:
+deleting the wiring line from `main.go` still built; the AST guard failed;
+restored after confirming.
+
+**Superseded 2026-12-25 (doc wave, PR #183, commit `3151158`, "QueueOwnsSync
+is a required argument, not an optional setter").** The `WithQueueEnabled`
+setter no longer exists. `handler.NewSyncHandler` now takes
+`queueOwnsSync QueueOwnsSync` as a required positional constructor argument
+(`internal/interfaces/http/handler/sync.go:41`, `:47`), so a bare
+`*SyncHandler` can no longer exist with the unsafe default — the compiler
+enforces what the AST guard above only approximated. That guard test was
+retired for exactly this reason; its own comment now records why
+(`sync_handler_queue_wiring_guard_test.go:22-26`): "a guard that only
+approximates a compiler check is worth deleting once the compiler can do
+it."
+
+Also corrected: `unlocked_rebuild_test.go`'s original "queue disabled"
+test asserted only `Code != http.StatusConflict`, which a 401 (the actual
+prior result — the handler never got past its own `UserFromContext`
+check), a 404, or a panic-turned-500 would equally satisfy. It now
+authenticates the request (injecting a user via
+`middleware.SetUserContext`, the same context key `AuthMiddleware` sets)
+against a `SyncHandler` wired with a real `SyncService` and fake
+repositories, and asserts the response is 200 with a body that shows the
+sync actually ran — proving the route still *works*, not merely that it
+doesn't 409.
+
+### Addendum, 2026-12-25: queued sync is the only supported mode
+
+Writing out the three places that now branch on `QUEUE_ENABLED` made a
+consequence visible that none of the twelve tasks stated, and it is larger than
+any of them individually: **`QUEUE_ENABLED=false` is no longer a supported
+configuration. The process refuses to boot.**
+
+`cmd/server/main.go` reaches `SyncScheduler.Start` only under
+`if !cfg.Queue.Enabled`, and `Start` unconditionally returns an error (ADR-073's
+own guard), which `run()` returns. So the direct-sync configuration exits at
+startup rather than running degraded.
+
+That is the right outcome — "queue disabled" meant "rebuild ledgers with no
+mutual exclusion", which is the condition this whole branch was written to
+remove — but it had not been decided, only arrived at. Deciding it now:
+
+**The pre-queue `SyncService` path is retired.** It remains in the tree, reachable
+by nothing in a running process:
+
+| Entry point | State |
+|---|---|
+| `SyncScheduler` | refuses to start (ADR-073) |
+| `POST /api/v1/sync/{appID}`, `/sync/transactions/{appID}` | 409 while the queue owns syncing |
+| `POST /api/v1/apps/select` auto-sync | `chooseSyncTriggerMode` wires nothing when the queue is enabled but unreachable |
+| `QUEUE_ENABLED=false` | process exits at boot |
+
+**Consequences to accept:**
+
+- Redis is now a hard dependency for syncing. With it down there is no sync at
+  all, rather than an unlocked one. That is deliberate: a silent unlocked rebuild
+  is worse than a loud absence.
+- The flag on `SyncHandler` stays, and its "allow the legacy route" branch is
+  unreachable in production. It documents intent at the call site and costs
+  nothing; see the note in
+  `internal/interfaces/http/router/unlocked_rebuild_test.go`.
+  **Amended 2026-12-25 (PR #183, I7):** it is now
+  `handler.QueueOwnsSync`, a **required** argument of `NewSyncHandler`, not the
+  `WithQueueEnabled` setter it was. The setter's zero value was the unsafe
+  direction — a bare `*SyncHandler` ALLOWED the legacy route — so forgetting the
+  one wiring line in `main.go` compiled, passed every test, and disabled the
+  guard in production only. An AST guard approximated the compiler there and has
+  been deleted now that the compiler does the job.
+  `TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing` was added at the same
+  time: the 409 itself was asserted **nowhere** — `routerWithQueueEnabled` had no
+  callers at all.
+- `TestLegacySyncRoutesStillWorkWhenQueueDisabled` was **deleted**, not kept. It
+  passed, and it pinned a state the process cannot be in — and a test for an
+  unreachable configuration reads as a supported one to the next person.
+
+**What would reverse this:** giving `SyncService` its own lock manager, which
+ADR-073 declined because it would mean maintaining two locked sync
+implementations. If that is ever done, this addendum comes out with it.
+
+---
+
+## ADR-074: The startup recovery sweep retries on a bounded schedule when it cannot take the lease (2026-12-25)
+
+**Context.** Before the sweep lease (ADR-070), `RecoverOnStartup` always ran. With
+the lease, a process that dies MID-sweep leaves the lease behind for up to
+`sweepLeaseTTL` (5m), and a restart inside that window declines and does nothing.
+A container in a crash loop therefore performs **no startup recovery at all**, and
+the stuck jobs wait for the 10-minute periodic ticker — which the next crash
+interrupts as well.
+
+**Options considered.**
+
+| Option | Why not |
+|---|---|
+| A shorter lease for the startup sweep | Wrong at the other end: the lease must outlast a real sweep (a full `FindByStatus` scan plus per-job re-enqueues). |
+| Accept and document | Leaves the crash-loop case with no recovery for as long as the loop lasts. |
+| **Bounded retry (chosen)** | Covers exactly the window a stale lease can occupy, and nothing more. |
+
+**Decision.** A declined startup sweep retries in the background: at most
+`startupSweepMaxRetries` (10) attempts at `startupSweepRetryInterval` (30s), whose
+product is deliberately `sweepLeaseTTL`. Each attempt is a single `SETNX`. It stops
+at the first sweep that runs, at `Stop()`, and at context cancellation, and it never
+blocks boot. Giving up is logged at Warn and the periodic sweep takes over.
+
+**Consequence to accept:** if the lease was held by a LIVE sweep on another
+instance, a later attempt may run a second sweep just after that one finished. That
+is what the 10-minute ticker would have done anyway, and the sweep is idempotent —
+it acts only on jobs with no heartbeat.
+
+**Not an unbounded wait, by construction.** `TestStartupSweepRetryIsBounded` holds
+the lease forever and requires the give-up log line; `TestStartupSweepRetriesWhenTheLeaseIsUnavailable`
+releases a stale lease and requires the sweep to run.

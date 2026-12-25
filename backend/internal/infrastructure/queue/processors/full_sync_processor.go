@@ -33,9 +33,14 @@ const childPollInterval = 5 * time.Second
 // one wedged app stopped every app's nightly until the process restarted (F140).
 //
 // Two hours is deliberately generous: status_sync alone makes one Partner API
-// call per subscription against a 4 req/s per-org limit, so a large app can
+// call per subscription against a 3 req/s per-org limit, so a large app can
 // legitimately take tens of minutes. This is a stuck-detector, not a
 // performance budget.
+//
+// Corrected 2026-12-25: this comment said 4 req/s. main.go applies
+// config.Shopify.RateLimitRPS (default 3.0, config.go:175) unconditionally via
+// external.WithRequestsPerSecond, overriding the 4 req/s struct default in
+// shopify_partner_client.go:48 — the effective, and documented, limit is 3.
 const childWaitTimeout = 2 * time.Hour
 
 // FullSyncProcessor orchestrates a full sync by creating and monitoring child jobs
@@ -341,12 +346,11 @@ func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.
 			return fmt.Errorf("timed out after %s waiting for children %v", p.childTimeout(), outstanding)
 		}
 
-		if cancelled, err := p.lockManager.IsCancelled(ctx, payload.JobID); err != nil {
-			// Do not read a Redis failure as "not cancelled" in silence; a cancelled
-			// parent would otherwise keep waiting.
-			lg.Warn("could not read the cancellation flag; continuing to wait",
-				zap.String("job_id", payload.JobID.String()), zap.Error(err))
-		} else if cancelled {
+		// CheckCancelled, not IsCancelled: a Redis failure must not read as
+		// "not cancelled" in silence — see LockManager.CheckCancelled for the
+		// reason, which is shared by every cooperative cancellation check in
+		// this package.
+		if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 			return fmt.Errorf("job cancelled")
 		}
 

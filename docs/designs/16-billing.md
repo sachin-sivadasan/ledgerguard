@@ -14,6 +14,20 @@
 
 **FACT — webhook state machine** (`billing.go:78`, `billing_service.go:205-298`): verifies signature, dispatches `subscription.activated/charged/pending/halted/cancelled`; **activated** → status ACTIVE + set period + `user.PlanTier` = STARTER/PRO; **cancelled** → CANCELLED + **immediate** downgrade to FREE; unhandled events logged; handler always returns 200.
 
+**FACT — delivery dedupe, added 2026-12-25 (multi-instance phase 1, Task 9).** Before
+`HandleWebhookEvent` is called, `BillingHandler.HandleWebhook` reads `X-Razorpay-Event-Id` and
+calls `ClaimDelivery(ctx, "razorpay", deliveryID)` against `processed_webhooks` — an
+`INSERT ... ON CONFLICT (provider, delivery_id) DO NOTHING`, so a duplicate delivery (Razorpay
+is at-least-once) loses on the database's own unique-constraint enforcement rather than on
+anything this process decides. An empty event id fails closed: logged at Error, not processed,
+still HTTP 200 (Razorpay must not retry something refused on purpose). `updateUserPlanTier`
+changed from `FindByID` → mutate → `Update` (which rewrites `email`/`role`/`plan_tier`/
+`onboarding_completed_at` together, so two close-together deliveries raced across all four) to
+`UserRepository.UpdatePlanTier`, a single statement that reads the previous tier and writes the
+new one with no round trip between the two. The previous/new tier pair plus the delivery id are
+now written to `audit_log` as `AuditActionBillingPlanChanged`, actor nil (Razorpay is not a
+person) — never the webhook body.
+
 **FACT — plan enforcement** (`organization.go:40-60`, `ai_insight_service.go:57`): members 1/3/10 (FREE/STARTER/PRO), SSO PRO-only, webhooks STARTER+PRO, AI insights PRO-only. Billing initializes only if `cfg.Razorpay.KeyID != ""` (`main.go:654`).
 
 ## Proposed design
@@ -22,7 +36,13 @@
 
 ### Data model
 
-**FACT — `billing_subscriptions`** (migration 000030): id, user_id, razorpay_subscription_id, razorpay_plan_id, razorpay_customer_id, plan, status, amount_cents, currency, current_period_start/end, short_url, timestamps; indexed by user_id, razorpay_subscription_id, status. Status enum: CREATED/ACTIVE/PENDING/HALTED/CANCELLED/COMPLETED. `user.plan_tier` is the derived authorization field. No new migration.
+**FACT — `billing_subscriptions`** (migration 000030): id, user_id, razorpay_subscription_id, razorpay_plan_id, razorpay_customer_id, plan, status, amount_cents, currency, current_period_start/end, short_url, timestamps; indexed by user_id, razorpay_subscription_id, status. Status enum: CREATED/ACTIVE/PENDING/HALTED/CANCELLED/COMPLETED. `user.plan_tier` is the derived authorization field.
+
+**FACT — `processed_webhooks`** (migration 000061): `(provider, delivery_id)` primary key,
+`processed_at`. Provider-generic dedupe table; Razorpay is the only provider that writes to it
+today (see `future.md` for Shopify's five webhook endpoints, which are dark behind
+`cfg.WebhookVerifyEnabled` and do not yet call `ClaimDelivery`). Has a `DeleteOlderThan` pruner
+registered in `main.go` alongside the other `NamedAuditPruner`s.
 
 ### API & events
 
@@ -45,6 +65,8 @@
 | Cancellation | `subscription.cancelled` | **FACT** immediate FREE (tested) | re-subscribe |
 | Unknown event type | default case | **FACT** logged, 200 returned | — |
 | Razorpay unconfigured | `KeyID == ""` | **FACT** billing not initialized (endpoints absent) | set keys |
+| Duplicate delivery (at-least-once retry) | `ClaimDelivery` returns `claimed=false` | **FACT** ignored, logged at Info, 200 returned — plan tier not rewritten a second time (`TestRazorpayWebhookProcessedOnlyOnce`) | — |
+| Missing `X-Razorpay-Event-Id` | `deliveryID == ""` | **FACT** refused before dedupe or processing, logged at Error, 200 returned (`TestRazorpayWebhookWithNoDeliveryIDIsRefused`) | fix the sender / investigate why the header is absent |
 
 ### DIVERGENCE — paths NOT handled well (LISTED, not fixed)
 

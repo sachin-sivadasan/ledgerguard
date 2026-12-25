@@ -80,7 +80,8 @@ SyncAllApps(partnerAccountID)
 | `ENCRYPTION_KEY` | — | Yes | AES-256-GCM key for decrypting stored access tokens |
 | `SYNC_INTERVAL` | 12h | No | Scheduled sync interval for background job |
 
-The Partner API client also respects Shopify's rate limit of 4 requests/second using an internal token bucket.
+The Partner API client also respects Shopify's rate limit, which **defaults** to 3 requests/second using an internal token bucket.
+> Corrected 2026-12-25: an earlier version said 4 requests/second — the struct default in `shopify_partner_client.go:48`. Narrowed again 2026-12-25 (doc wave): "the effective limit is 3" overclaimed — it is only the effective **default**; `SHOPIFY_RATE_LIMIT_RPS` (`config.go:297`) can override it at startup. `main.go` applies `config.go`'s `RateLimitRPS` default of `3.0` unconditionally absent that override.
 
 ## API Surface
 | Method | Endpoint | Auth | Description |
@@ -100,7 +101,8 @@ Both endpoints return JSON with `app_id`, `app_name`, `transaction_count`, and `
 
 ## Gotchas
 - **Enrichment errors are silently ignored.** Subscription status enrichment, shop brand fetching, and review scraping all swallow errors to avoid blocking the core transaction sync. Check application logs for enrichment failures.
-- **Rate limiting:** Shopify Partner API allows 4 requests/second; the client uses a token bucket internally. First sync backfills 12 months of history, which may trigger rate limiting and take 30+ seconds.
+- **Rate limiting:** the effective Shopify Partner API limit is 3 requests/second (see Configuration above); the client uses a token bucket internally. First sync backfills 12 months of history, which may trigger rate limiting and take 30+ seconds.
+  > Corrected 2026-12-25: an earlier version said 4 requests/second; see the Configuration section's correction note.
 - **SyncAllApps skips disabled apps.** Only apps with `TrackingEnabled == true` are synced. Newly added apps must be explicitly enabled.
 - **Access token is encrypted at rest.** The Decryptor interface is called on every sync to decrypt the AES-256-GCM encrypted Shopify access token. If the encryption key rotates, tokens must be re-encrypted.
 - **Review scraping is capped at 2 pages (~20 reviews)** during sync to keep the operation fast. A separate full scrape can be triggered independently.

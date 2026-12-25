@@ -470,7 +470,9 @@ place for things with no state record (panics, 5xx spikes) — a later, smaller 
 
 ### Implementation order
 1. **External black-box check — no code, ~10 min, free.** Healthchecks.io / UptimeRobot /
-   Better Stack hitting `GET /health` (`interfaces/http/router/router.go:102`). Covers the
+   Better Stack hitting `GET /health` (`backend/internal/interfaces/http/router/router.go:144`,
+   corrected 2026-12-25 — line numbers shifted and the bare filename used before was ambiguous
+   against the second `router.go` under `internal/revenue_api/`). Covers the
    one case nothing internal can: the whole box is gone — which is what happened in 2026-09.
    An internal watcher is the thing that dies in that scenario. **Can be set up before the
    host returns**, so it's watching from the moment DNS repoints. Add a **dead-man's-switch**
@@ -853,3 +855,301 @@ Noted while updating `docs/ER_current.puml` for the currency work — the ER dia
 the marker. Closing it is one migration plus a check that no code depends on the default. The
 backfill question is the same as 000056's and gets the same answer: a historical `'USD'` cannot
 be distinguished from the sentinel, so existing rows are not rewritten.
+
+### ~~Recovery releases a lock by the job it names, not by the job that holds it~~ — FIXED 2026-12-25
+
+`LockManager.ReleaseLockIfNoHeartbeat` checked `heartbeatKey(jobID)` — the heartbeat of the job
+the sweep was *examining* — and then deleted `lockKey(appID, syncType)` unconditionally. Those
+are different grains, so two `sync_jobs` rows sharing one lock key, one stale and one genuinely
+live, ended with the live one's lock deleted.
+
+**Fixed in PR #183 (I9/I10).** The function is now
+`LockManager.ReleaseLockIfJobDead(ctx, appID, syncType, jobID, workerID) (jobDead bool, err error)`
+and its Lua compares the lock's value to the examined job's `WorkerID` before the `DEL`. A job
+with no `WorkerID` (never reached `MarkStarted`) deletes nothing: a lock we cannot prove we own
+is not ours to remove, and a genuinely stale key expires on its own `lockTTL`. `jobDead` keeps
+its original meaning — "the heartbeat was absent", not "a key was deleted" — which the rename
+and the named result now make hard to conflate again; that conflation was itself a bug once.
+Pinned by `TestReleaseLockIfJobDeadDoesNotDeleteAnotherJobsLock` and
+`TestReleaseLockIfJobDeadWithNoWorkerIDDeletesNothing`.
+
+**The parking rationale was wrong, and worth recording as such.** It said closing this "needs a
+key redesign — store the job id in the lock value, or key the heartbeat by the lock — because
+Redis holds no holder→job mapping to consult". There was a mapping all along, just not in Redis:
+`entity.SyncJob.WorkerID` (`sync_job.go:51`) records the worker that took the lock, and the sweep
+is holding that row when it calls. The fix was one `GET` in a script that was already running,
+not a redesign. The lesson is the one this file keeps relearning: an item parked on "the data
+does not exist" deserves a second look for where else the data might live.
+
+**Still open, and NOT fixed by this:** the steal path below has the same grain mismatch and a
+worse effect, and fencing is still absent.
+
+### `DeleteHeartbeat`'s error is discarded after a confirmed release
+
+`backend/internal/infrastructure/queue/recovery.go:519` — `_ = rs.lockManager.DeleteHeartbeat(...)`.
+Pre-existing, and left alone by the Task 3 fix that conditioned everything around it on the
+release outcome. A failed delete leaves a heartbeat key for a job recovery has already decided
+is dead, so for up to `heartbeatTTL` (20 minutes, `lock.go:17`) that job reads as alive to every
+`HasHeartbeat` caller — including the worker steal path — and cannot be reclaimed.
+(Corrected 2026-12-25: line numbers moved from `:301`/`:14` — the release call is now inside
+`releaseIfDead`, which also renamed the release function to `ReleaseLockIfJobDead`.)
+
+Noted by the Task 3 re-review as out of scope for that round's findings. The fix is one error
+branch; the reason it is not in phase 1 is only that nothing pinned it and the round was already
+at its scope.
+
+### A sweep wrapper that only tests call
+
+`RecoveryService.recoverOrphanedPending` (`backend/internal/infrastructure/queue/recovery.go:460`)
+wraps `recoverOrphanedPendingImpl` in `withSweepLease`. After Task 4 of the phase-1
+multi-instance work collapsed three lease names into one, `recoverStuckJobsImpl` calls the
+impl directly — because the wrapper would try to take a lease its caller already holds and
+would therefore always decline. That left the wrapper with **no production caller at all**;
+a tree-wide grep finds it only in two test goroutines.
+
+It is inert rather than broken, and it is listed here rather than deleted because the two
+tests that reference it are the ones pinning the wrapper's own decline behaviour, which is
+still the right behaviour if anything ever calls it again.
+
+**Why it is worth recording at all:** this is the shape that has bitten this codebase
+repeatedly — a repository method with no caller, an endpoint with no client, an audit helper
+with no call site, a redaction on a dead path. A function reached only by its own tests reads
+as production wiring to anyone grepping for it. Either wire it or delete it with its tests;
+leaving it is the option that looks like neither decision was made.
+
+### Public `/health` discloses the healthy-path schema version
+
+`backend/internal/interfaces/http/handler/health.go:92` (the `default:` branch of the
+schema switch) still sets `resp.Schema = "migrated (v%d)"` on the 200 path, and `/health`
+is unauthenticated and publicly reachable (mounted outside every auth group at
+`backend/internal/interfaces/http/router/router.go:144`, corrected 2026-12-25 — the bare
+filename used before was ambiguous against the second `router.go` under
+`internal/revenue_api/`, proxied by the shared nginx at `location /`). Task 6 (multi-instance
+phase 1, 2026-12-25) added a 503 "schema behind binary" case for the unhealthy path and
+deliberately kept that new case's public body free of version numbers and the word
+"behind" — but left this pre-existing healthy-path disclosure untouched, as directed by
+the task brief: narrowing it is a separate change with its own monitoring consequences
+(an operator or alert that currently scrapes `schema: "migrated (vN)"` from `/health`
+would need a different source once it's removed).
+
+Not fixed here. If it gets picked up, check what (if anything) reads the version off the
+public healthy-path response before removing it.
+
+### Shopify's webhook endpoints never call ClaimDelivery
+
+Task 9 (multi-instance phase 1, 2026-12-25) added `processed_webhooks` +
+`PostgresProcessedWebhookRepository.ClaimDelivery(ctx, provider, deliveryID)` — deliberately
+provider-generic (the `provider` column holds `"razorpay"` today, but the table and the
+dedupe query carry no Razorpay-specific shape). Only `BillingHandler.HandleWebhook` calls it.
+
+Shopify's five webhook endpoints already capture `X-Shopify-Webhook-Id` and read it nowhere:
+`backend/internal/interfaces/http/handler/webhook.go:61, 92, 117, 142, 167`. They are behind
+`cfg.WebhookVerifyEnabled`, which defaults to `off`
+(`backend/internal/interfaces/http/router/router.go:162`, corrected 2026-12-25 for the same
+bare-filename ambiguity as above, `config.go:496-518`), so
+they are dark in production and a duplicate Shopify delivery is not currently a live risk —
+which is why wiring them was out of scope for Task 9.
+
+Wiring them later is mechanical given `ClaimDelivery`'s existing shape: read
+`X-Shopify-Webhook-Id` at each of those five line numbers, call
+`ClaimDelivery(ctx, "shopify", webhookID)` before processing, fail closed on an absent id the
+same way `billing.go` does. No new migration needed — `processed_webhooks` already has no
+provider-specific columns.
+
+### Five append-only tables with no retention pruner (found by Task 11's widened guard)
+
+Task 11 (multi-instance phase 1, 2026-12-25) widened `TestEveryTableIsEitherPrunedOrExemptWithAReason`
+(`backend/internal/infrastructure/persistence/audit_retention_coverage_test.go`) from matching
+tables named `*audit*` to discovering every table the migrations create. That is exactly the
+change needed to catch the next `processed_webhooks` — a table with no "audit" in its name that
+still grows one row per event, forever. Widening it surfaced five more tables in the same shape,
+none of which have a `NamedAuditPruner` registered in `main.go`. Each is currently listed in
+`retentionExempt` (`backend/internal/infrastructure/persistence/retention_exemptions.go`) so the
+guard passes today, but an exemption entry for an unpruned growth table is a placeholder, not a
+decision — these are findings, not settled design:
+
+- **`fx_rates`** (migration `000058_create_fx_rates.up.sql`) — explicitly append-only by design
+  (ADR-067: "Never UPDATE: a correction is a new row with a later observed_at"), and already has
+  an index (`idx_fx_rates_lookup`) built for range queries, but nothing deletes old rows. Daily
+  ECB rates going back to this table's creation accumulate forever.
+- **`app_events`** (migration `000034_create_app_events_table.up.sql`) — raw external event log
+  (`UNIQUE(app_id, shopify_shop_gid, event_type, occurred_at)`), no pruner.
+- **`subscription_events`** (migration `000023_create_subscription_events_table.up.sql`) —
+  lifecycle-transition log, its own comment says "Tracks all state transitions for churn analysis
+  and auditing" — audit-shaped, but missed by the old name-matching guard precisely because it
+  isn't named `*audit*`. This is the clearest near-miss of the five.
+- **`sync_jobs`** (migration `000033_create_sync_jobs_table.up.sql`) — one row per sync job ever
+  run; rows are updated in place while the job executes but never deleted once it finishes.
+- **`daily_insight`** (migration `000007_create_daily_insight_table.up.sql`) — one new row per
+  app per day forever (`UNIQUE(app_id, date)`), never updated after it's written, no pruner.
+
+Follow-up: for each, either register a `NamedAuditPruner` with a real retention window (the
+`processed_webhooks` / `DeleteOlderThan` pattern from Task 9 is the template) or, if a table
+turns out to need every row forever for a documented reason (the way `transactions` and
+`daily_metrics_snapshot` already are), upgrade its `retentionExempt` reason to say so explicitly
+rather than leaving "no pruner exists yet" as the reason.
+
+## Found by the mutual-exclusion derivation review, 2026-12-25
+
+The phase-1 concurrency plan guarded `processJob` and then concluded that *rebuilding* was
+exclusive. Nobody enumerated the other writers of the thing being protected. These three are
+the result, worst first. All verified against the code.
+
+### An authenticated HTTP route rebuilds the ledger with no lock at all — FIXED 2026-12-25 (Task 12)
+
+`POST /api/v1/sync/{appID}` → `SyncHandler.SyncApp` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously. `SyncService` has **no lock manager** —
+`grep -c 'lockManager\|LockManager\|AcquireLock' backend/internal/application/service/sync_service.go`
+returns **0**. The handler is wired **unconditionally** at `backend/cmd/server/main.go:328`,
+*outside* the `if !cfg.Queue.Enabled` block beneath it, and the route is mounted at
+`backend/internal/interfaces/http/router/router.go:577`.
+
+**No precondition and no race window.** Two concurrent POSTs — or one POST concurrent with a
+queued `transaction_sync` — rebuild the same app's ledger at the same time. This is true at
+ONE instance, so it belongs to phase 1 by the plan's own definition.
+
+**The project already knows.** Task 8 of this plan made `SyncScheduler` refuse to start with
+the message *"SyncService has no mutual exclusion for multi-instance use"*
+(`sync_scheduler.go:48`). The scheduler that calls `SyncService` was guarded; the HTTP route
+to the same service was not. The router's own comment at `:579` says "Queue-based sync routes
+(alongside existing sync — zero breakage)" — the breakage is that both paths are live.
+
+**Fixed by Task 12** (ADR-073): `SyncHandler.SyncApp` and `SyncHandler.SyncAllApps` now refuse
+with 409 (naming `/api/v1/sync/enqueue/{appID}`) whenever `cfg.Queue.Enabled` is true, via a
+`queueEnabled` flag set in `main.go` from the same config the scheduler already checks. The
+guard lives in the handler, not the router, so an operator hitting the old path gets an
+explanation rather than a 404. When the queue is off — and `SyncScheduler` already refuses to
+boot in that case — the route keeps working, since it is the only sync path that exists.
+Pinned by `TestLegacySyncRoutesRefuseWhenQueueEnabled`,
+`TestLegacySyncAllAppsRefusesWhenQueueEnabled` and
+`TestLegacySyncRoutesStillWorkWhenQueueDisabled`
+(`backend/internal/interfaces/http/router/unlocked_rebuild_test.go`), mutation-checked.
+
+`demo_service.go:160` (corrected 2026-12-25 from `:144`, which is a blank `//` line in the
+comment above the call, not the call itself) is a fourth unlocked `RebuildFromTransactions`
+caller, traced (not guessed) as part of Task 12 and found NOT to need this guard:
+`DemoService.Enable` assigns a
+fresh `uuid.New()` `app.ID` on every call (`entity/app.go:50`), so two concurrent
+`POST /api/v1/demo` requests for the same partner account each rebuild a *different* appID —
+there is no shared appID for them to race on, which the sync route's hazard requires. See the
+new entry below for the real, lower-stakes consequence of concurrent calls.
+
+**Fifth route found by review, fixed 2026-12-25 (fix round 1 of 5).** The fix above covered
+four callers and missed a fifth: `appHandler.SetSyncTrigger`'s fallback condition was
+`queueSyncService != nil`, not `!cfg.Queue.Enabled` as the original brief assumed. With
+`QUEUE_ENABLED=true` and Redis unavailable at boot (`main.go` logs this as `Warn`, not
+fatal), `queueSyncService` is nil, so the old code fell back to wiring the unlocked
+`SyncService` as the auto-sync trigger — reachable via `POST /api/v1/apps/select` →
+`AppHandler.SelectApp` → `SyncTrigger.TriggerSync` → `SyncService.SyncApp` →
+`RebuildFromTransactions` (fire-and-forget goroutine, `sync_service.go:136-147`), bypassing
+every one of the four guards above, in exactly the deployment state they believe they are
+protecting.
+
+Fixed by extracting the decision into `chooseSyncTriggerMode` (`cmd/server/sync_trigger.go`):
+wiring the direct trigger now additionally requires `!cfg.Queue.Enabled`. When the queue is
+enabled and its sync service could not be built, nothing is wired — no auto-sync, rather than
+an unlocked one — logged at `Warn`. Pinned by `TestChooseSyncTriggerMode`
+(`cmd/server/sync_trigger_test.go`), mutation-checked (reverting to the old nil-check made the
+Redis-down case return `direct` instead of `refused`).
+
+Also closed in the same round: the wiring itself was unpinned (`SyncHandler.queueEnabled`
+defaults to `false`, so deleting `main.go`'s `.WithQueueEnabled(cfg.Queue.Enabled)` call
+compiles and leaves every other test green) — now caught by an AST guard,
+`TestSyncHandlerIsWiredWithQueueEnabled`
+(`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`), mutation-
+checked the same way `schema_boot_guard_test.go` is. And the original "queue disabled" test
+(`TestLegacySyncRoutesStillWorkWhenQueueDisabled`) asserted only `Code != 409`, which a 401 —
+the actual prior behaviour, since the handler never got past its own user check — also
+satisfied; it now authenticates and asserts the route actually completes a sync (200, real
+`SyncService` run against a fake empty `AppRepository`), not merely that it avoids 409. See
+ADR-073's addendum for the full writeup.
+
+**Superseded 2026-12-25 (PR #183, I7).** `WithQueueEnabled` and the AST guard it needed are
+both gone: `QueueOwnsSync` is now a required argument of `handler.NewSyncHandler` (renamed
+from `queueEnabled`), so the compiler rejects the exact deletion
+`TestSyncHandlerIsWiredWithQueueEnabled` used to catch, and that test (along with the setter)
+was removed as redundant — see the comment at the top of
+`sync_handler_queue_wiring_guard_test.go`. `TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing`
+is the current name of the refusal test this paragraph describes.
+
+### The steal path fails OPEN on a failed liveness check — FIXED 2026-12-25
+
+`worker.go:265` was `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error was discarded,
+so a Redis error read as "no heartbeat" and the steal proceeded against a **live** holder.
+`releaseIfDead` (`recovery.go`) treated the same failure as "leave everything alone". Two
+consulters of one liveness oracle with **opposite error policies**, and nothing recorded that.
+
+**Fixed in the phase-1 whole-branch fix wave**: a `HasHeartbeat` error is now logged at Error
+and treated as "assume alive, do not steal" — the same policy `releaseIfDead` already used.
+Pinned by `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`
+(`internal/infrastructure/queue/worker_steal_heartbeat_error_test.go`), mutation-checked.
+
+Combined with the absence of fencing, one failed heartbeat write was still enough:
+`heartbeatTTL` is 20m against a 10m beat interval (`lock.go:17-18`, corrected 2026-12-25 from
+`:14-15`) — two beats of slack, not
+twenty minutes of certainty — and `Heartbeat`'s error is logged and never retried. **No
+duplicate `sync_jobs` row is required for two workers to rebuild one app.** This residual
+risk (no fencing, a slow/stalled-but-not-erroring heartbeat) is NOT fixed by the above and
+remains open.
+
+### The steal path has the same grain mismatch as the parked sweep residual
+
+`worker.go:261-268` reads the holder (a worker id), then `FindActiveByAppIDAndType` (the
+newest row), then that row's heartbeat — and never checks that the row is the job the holder
+is running. Identical to the sweep residual above, which was
+**fixed** in PR #183 by comparing the lock's value to the examined job's `WorkerID` — the steal
+path can do the same and has not. It is also **worse in effect**: the sweep deletes a lock and
+re-enqueues, while the steal hands the lock to a waiting worker that starts the processor
+immediately.
+
+So the old framing of the sweep residual ("phase 1 narrowed this to a sweep while a duplicate
+active row exists") was too kind to the steal: **the steal was never narrowed and was never
+named**, and it is now the only half still open.
+
+### Smaller, from the same review
+
+- `recoverStuckJobsImpl` only examines a job after `StartedAt` exceeds `lockTTL` (2h), and
+  checks the heartbeat *inside* that branch — so the periodic sweep reclaims nothing sooner
+  than the TTL. Only the boot sweep has no age gate. This is the lock treated as the liveness
+  oracle instead of the heartbeat, and `future.md`'s own "Faster periodic recovery" entry
+  already parks the fix.
+- The sweep lease is a lease, not a mutex: a sweep running longer than `sweepLeaseTTL` (5m)
+  loses it silently and never learns, and its deferred compare-and-delete then no-ops against
+  the new holder. Same unfenced shape as the worker lock, one level up.
+
+### DailyCatchupScheduler's watermark race at N instances (ADR-071)
+
+`check()` reads `LastRunDate` to gate whether to run, then runs the per-app sweep, then calls
+`ClaimRun` after the loop — deliberately claim-after, not claim-first (ADR-071). This closes
+the single-instance and normally-spaced-multi-instance cases, but NOT two instances both
+reading "not yet run today" and both entering the per-app loop before either calls
+`ClaimRun` within the same tick window. The bounded failure mode if that happens is a
+duplicate sweep for one day — `DuplicateActiveJobError` and the queue's lock manager absorb
+it downstream, so this is a tolerated harmless duplicate, not data corruption.
+
+Closing it fully needs the original spec's claim-first, rowcount-gated write PLUS a way to
+un-claim on partial failure (so one app's `DuplicateActiveJobError` or a mid-loop crash
+doesn't strand the rest of that night unretried) — out of scope for phase 1. Revisit if
+N-instance exactness (not just a tolerated duplicate) becomes a real requirement.
+
+### DemoService.Enable can leave two demo apps for one partner account (found tracing Task 12)
+
+`Enable` calls `Disable` (list apps, delete the `IsDemo` ones) and then creates a fresh demo
+app. Two concurrent `POST /api/v1/demo` requests for the same partner account can both run
+`Disable`'s list before either's delete lands, so both see the same (or no) existing demo app
+and both go on to create one. Each call's `RebuildFromTransactions` is safe — see the Task 12
+entry above, it runs against its own fresh `uuid.New()` appID — so this is not the ledger
+race this file otherwise tracks. The consequence is a bookkeeping one: the account ends up
+with two `IsDemo` rows instead of the one `Enable`'s doc comment ("replacing any existing
+one") promises, and `FindDemoApp` returns whichever one `FindByPartnerAccountID` lists first.
+Low value to fix (demo mode is single-user, low-concurrency by nature) — parked, not built.
+
+### `QUEUE_ENABLED=false` no longer boots — decided, not discovered
+
+Recorded 2026-12-25 as an addendum to ADR-073. Listed here too because the
+consequence is operational rather than architectural: **Redis is now a hard
+dependency for syncing.** With Redis down the backend serves normally and does no
+syncing at all, rather than falling back to an unlocked rebuild.
+
+If a future deployment needs to run without Redis, this is the decision to
+revisit — not a bug to fix at the call site.

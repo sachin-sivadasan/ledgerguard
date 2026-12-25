@@ -46,6 +46,10 @@ func (m *mockUserRepository) Update(ctx context.Context, user *entity.User) erro
 	return nil
 }
 
+func (m *mockUserRepository) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	return valueobject.PlanTierFree, nil
+}
+
 type mockOrgProvisioner struct {
 	called     bool
 	gotName    string

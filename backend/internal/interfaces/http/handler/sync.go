@@ -15,23 +15,65 @@ type SyncHandler struct {
 	syncService *service.SyncService
 	partnerRepo repository.PartnerAccountRepository
 	appRepo     repository.AppRepository
+	// queueOwnsSync mirrors cfg.Queue.Enabled. SyncService holds no lock
+	// manager (by design — see ADR-073: locking it would mean maintaining
+	// two locked sync implementations) and RebuildFromTransactions is not
+	// safe to run concurrently for one app. When the queue owns syncing,
+	// this legacy route is refused rather than left reachable: the queue
+	// path (/api/v1/sync/enqueue/{appID}) is the only one with mutual
+	// exclusion. When the queue is off there is no alternative — and
+	// SyncScheduler already refuses to boot in that case — so this route
+	// must keep working.
+	queueOwnsSync QueueOwnsSync
 }
+
+// QueueOwnsSync says whether the queue (and its locked sync path) owns
+// syncing for this deployment. Construct it from cfg.Queue.Enabled.
+//
+// It is a REQUIRED constructor argument of its own named type, and the
+// WithQueueEnabled setter it replaced is gone. The setter's default was the
+// unsafe direction: a bare *SyncHandler has queueEnabled == false, which
+// ALLOWS the legacy unlocked rebuild route, so forgetting the one wiring
+// line in main.go silently disabled the guard in production while every
+// test stayed green. An AST guard approximated the compiler's job there;
+// now the compiler does it, and a reader of any call site can see which
+// way it was answered.
+type QueueOwnsSync bool
 
 func NewSyncHandler(
 	syncService *service.SyncService,
 	partnerRepo repository.PartnerAccountRepository,
 	appRepo repository.AppRepository,
+	queueOwnsSync QueueOwnsSync,
 ) *SyncHandler {
 	return &SyncHandler{
-		syncService: syncService,
-		partnerRepo: partnerRepo,
-		appRepo:     appRepo,
+		syncService:   syncService,
+		partnerRepo:   partnerRepo,
+		appRepo:       appRepo,
+		queueOwnsSync: queueOwnsSync,
 	}
+}
+
+// refuseIfQueueOwnsSync returns true (and writes the 409 response) when this
+// legacy, unlocked rebuild route must not run because the queue already owns
+// syncing for this deployment. Callers must return immediately when this
+// returns true.
+func (h *SyncHandler) refuseIfQueueOwnsSync(w http.ResponseWriter) bool {
+	if !h.queueOwnsSync {
+		return false
+	}
+	writeJSONError(w, http.StatusConflict,
+		"this sync route is disabled while the queue owns syncing; use POST /api/v1/sync/enqueue/{appID} instead")
+	return true
 }
 
 // SyncAllApps triggers sync for all user's apps
 // POST /api/v1/sync
 func (h *SyncHandler) SyncAllApps(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfQueueOwnsSync(w) {
+		return
+	}
+
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
 		writeJSONError(w, http.StatusUnauthorized, "authentication required")
@@ -77,6 +119,10 @@ func (h *SyncHandler) SyncAllApps(w http.ResponseWriter, r *http.Request) {
 // SyncApp triggers sync for a specific app
 // POST /api/v1/sync/{appID}
 func (h *SyncHandler) SyncApp(w http.ResponseWriter, r *http.Request) {
+	if h.refuseIfQueueOwnsSync(w) {
+		return
+	}
+
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
 		writeJSONError(w, http.StatusUnauthorized, "authentication required")

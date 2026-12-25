@@ -104,7 +104,7 @@
 > hold.** Two mechanisms, and only one of them is fixable by writing a better assertion:
 >
 > 1. **The constant lives in `main.go` and the test passes a different one.** Q-024 claims "Redis
->    every 2s, DB every 30s"; those numbers exist only at `cmd/server/main.go:755`, and every test
+>    every 2s, DB every 30s"; those numbers exist only at `cmd/server/main.go:945`, and every test
 >    passes the two intervals *equal* (`0, 0` or `1h, 1h`) — so a bug swapping them would pass.
 >    Q-062 claims "job recovered when TTL expires"; `heartbeatTTL = 20m` is asserted nowhere and
 >    **no test in the repo advances miniredis time**, so TTL expiry is inferred from "key absent",
@@ -1199,7 +1199,7 @@ flutter test --watch
 | Q-021 | Worker acquires lock | SETNX succeeds, heartbeat renews | ✓ |
 | Q-022 | Worker releases lock on completion | DEL lock key | ✓ |
 | Q-023 | Worker handles processing error | Job marked failed with error_message | ✓ |
-| Q-024 | Progress tracker dual-writes | Both stores are written; **the 2s/30s cadence is NOT tested** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: every test passes the two intervals **equal** (`0,0` or `1h,1h`), so swapping them would pass. The real values live only at `main.go:755`. The ✓ was awarded for the dual-write and the row was written about the configuration |
+| Q-024 | Progress tracker dual-writes | Both stores are written; **the 2s/30s cadence is NOT tested** | ✓ mechanism only — *corrected 2026-12-23 (F116)*: every test passes the two intervals **equal** (`0,0` or `1h,1h`), so swapping them would pass. The real values live only at `main.go:945`. The ✓ was awarded for the dual-write and the row was written about the configuration |
 
 #### 11.4 Full Sync Orchestration
 | ID | Scenario | Expected Result | Status |
@@ -1276,8 +1276,8 @@ flutter test --watch
 | ID | Scenario | Expected Result | Status |
 |----|----------|-----------------|--------|
 | Q-100 | Worker on Node A cannot release Node B's lock | Ownership check prevents cross-node release | ✓ |
-| Q-101 | Recovery on Node A cleans stale locks from crashed Node B | ForceReleaseLock removes orphaned locks | ✓ |
-| Q-102 | Cancelled job not overwritten to failed | IsCancelled check prevents misclassification | ✓ |
+| Q-101 | Recovery on Node A cleans stale locks from crashed Node B | `ReleaseLockIfJobDead` removes orphaned locks (corrected 2026-12-25: `ForceReleaseLock` has no production caller any more — recovery goes through `ReleaseLockIfJobDead`, which adds the ownership check Q-100 pins) | ✓ |
+| Q-102 | Cancelled job not overwritten to failed | `CheckCancelled` check prevents misclassification (corrected 2026-12-25 from `IsCancelled` — processors call the logging wrapper, not the raw method) | ✓ |
 
 ---
 
@@ -1785,3 +1785,43 @@ guarantee** — Go's `internal/` rule does not restrain siblings.
   charge predates the floor still 503s a whole earnings report and nothing catches it.
 - **18 of ~21 report endpoints ignore `display_currency`** and nothing asserts that they do so
   consistently, or that the client never sends it to them beyond the three it targets.
+
+## §28 Mutual-exclusion derivation and stale-doc corrections (2026-12-25)
+
+No new test scenarios — this was a documentation task (six stale claims corrected, two
+derivations updated, one new derivation written) plus comment-only changes to
+`full_sync_processor.go` and `recovery_lease_test.go`. `go build ./...`, `go vet ./...` and
+`go test ./...` (full suite) pass unchanged.
+
+The fresh-reader review of `docs/derivations/mutual-exclusion.md` surfaced three real,
+currently **untested** defects in the lock/heartbeat/steal/sweep machinery it documents.
+These are findings, not test scenarios yet — recorded here so the gap is visible rather than
+only living in `future.md`:
+
+- **No test exercises `POST /api/v1/sync/{appID}` racing itself**, or racing a queued
+  `transaction_sync` for the same app. `SyncService` has no lock manager at all
+  (`grep -c 'lockManager\|LockManager\|AcquireLock' sync_service.go` → `0`), so two concurrent
+  calls would both run `RebuildFromTransactions` to completion. A test that fires two
+  goroutines at `SyncHandler.SyncApp` for one app and asserts they do not interleave writes
+  would fail today.
+- ~~No test exercises the steal path's behavior when `HasHeartbeat` errors.~~ **Fixed and
+  tested 2026-12-25 (phase-1 whole-branch fix wave).** The error used to be discarded
+  (`hasHB, _ :=`), so a Redis failure read as "dead" and the steal proceeded against a live
+  holder. The call (now `worker.go:272`) checks its error, logs, and assumes-alive on failure
+  — the same policy `releaseIfDead` (`recovery.go:492-521`) already used. Pinned by
+  `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`
+  (`internal/infrastructure/queue/worker_steal_heartbeat_error_test.go`), mutation-checked.
+  (Corrected in review round 2, before the fix: an earlier version of this line cited
+  `recovery.go:319-322`, `recoverStuckJobsImpl`'s own pre-check rather than `releaseIfDead`
+  itself.)
+- **No test exercises the steal choosing the wrong job's heartbeat** when two `sync_jobs` rows
+  exist for one `(appID, syncType)`. `FindActiveByAppIDAndType` (`worker.go:263`) returns the
+  newest active row; nothing confirms it is the row the lock holder is actually running. **Still
+  open at 2026-12-25** — the sweep side of this same grain mismatch was fixed by
+  `ReleaseLockIfJobDead`'s ownership check, but the steal path (`worker.go:261-264`) was not;
+  see `future.md`'s "steal path has the same grain mismatch" entry. No test exists for this
+  scenario.
+
+None of these are proposed test IDs yet — they need a plan, not a slot in this table — but
+leaving them undocumented here would repeat the exact gap the review found in the derivation
+itself: a guard that covers the common path and omits the other writers.

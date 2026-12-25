@@ -972,8 +972,9 @@ Worker -> Redis: BRPOP :queue:full (blocking)
 Redis --> Worker: jobPayload
 
 Worker -> DB: UPDATE sync_jobs\nSET status='processing'
-Worker -> Redis: SETNX lock (acquire)
-Worker -> Worker: Start heartbeat (10s renew)
+Worker -> Redis: SET NX lock = <instance>-<pool>-worker-N\n(TTL 2h)
+note right of Worker: The lock VALUE is the worker id, and it is\ninstance-unique since 2026-12-25 — hostname-prefixed.\nTwo containers used to both produce "regular-worker-0",\nso an owner-compare matched the OTHER instance's lock.
+Worker -> Worker: Start heartbeat\n(renew every 10m, key TTL 20m)
 
 note right of Worker: Execute domain logic\n(fetch transactions,\nrebuild ledger, etc.)
 
@@ -982,8 +983,30 @@ loop Progress updates
     Worker -> DB: UPDATE completed_items\n(every ~30s)
 end
 
-Worker -> Redis: DEL lock
+Worker -> Redis: ReleaseLockIfOwner (Lua compare-and-delete)
 Worker -> DB: UPDATE sync_jobs\nSET status='completed'
+
+== Crash Recovery (one sweeper at a time) ==
+
+note over Worker, Redis: Added 2026-12-25. Every instance ran this sweep on boot\nand every 10 minutes, with no coordination; and the liveness\ncheck and the lock delete sat in two different passes, so the\nsecond pass could delete a lock a worker had acquired in between.
+
+Worker -> Redis: SET NX lg:sweep:lease:recovery-sweep\nholder=<instance>, TTL 5m
+alt lease not acquired
+    Redis --> Worker: nil
+    note right of Worker: Normal for every instance but one.\nLogged at Info, sweep does not run.
+else lease acquired
+    Worker -> DB: SELECT sync_jobs WHERE status='processing'
+    loop per stale job
+        Worker -> Redis: ReleaseLockIfNoHeartbeat(appID, syncType, jobID)\nLua: EXISTS heartbeat ? no-op : DEL lock
+        alt heartbeat present, or Redis errored
+            note right of Worker: Job is alive, or we cannot prove it is not.\nHeartbeat is NOT deleted and the job is NOT re-enqueued —\ndoing either hands the lock away by a different key.
+        else heartbeat absent
+            Worker -> Redis: DeleteHeartbeat
+            Worker -> DB: MarkPendingIfProcessing + re-enqueue\n(skipped if already in the queue)
+        end
+    end
+    Worker -> Redis: ReleaseSweepLease (compare-and-delete)
+end
 
 == Progress Polling ==
 

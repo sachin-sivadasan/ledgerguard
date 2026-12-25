@@ -46,7 +46,6 @@ Parked for later — no work is scheduled from this file yet.
 |---|---|---|
 | **`ON CONFLICT (shopify_gid)` is still global for transactions** while subscriptions were fixed to `(app_id, shopify_gid)`. ADR-048 exists because this shape silently dropped 88 paying stores | `transaction_repository.go:40,108`; ADR-048 follow-up `DECISIONS.md:1054` | ✅ verified |
 | `FindByShopifyGID(gid)` is app-unscoped (webhook paths may resolve another app's subscription) | `subscription_repository.go:111`; `DECISIONS.md:1053` | ✅ verified |
-| **Ledger rebuild is not atomic** — `DeleteByAppID` then a per-subscription upsert loop outside a transaction, re-run every sync | `docs/designs/06-sync-pipeline.md:55,95`; `ledger_service.go:98-109` | documented |
 | `DELETE FROM shops` in `ResetAppData` wipes a cache shared across every app | `future.md:69`; `admin_repository.go:233` | documented |
 | `CreateOrganization` is two writes with no transaction — runs on every signup; a failure between them orphans an org and the backfill then creates a second one | `future.md:10` | documented |
 
@@ -96,6 +95,7 @@ Parked for later — no work is scheduled from this file yet.
 | Dev 10-subscription cap on event/status sync (`future.md:67`) | Removed by ADR-046 |
 | 12-month sync window cap (`future.md:66`) | Removed by ADR-046 |
 | Revenue API has no tests (#87 S6) | `rate_limiter_test.go`, `rate_limiter_redis_test.go` and service tests exist; Redis-backed limiter shipped |
+| **Ledger rebuild is not atomic** — `DeleteByAppID` then a per-subscription upsert loop outside a transaction (`docs/designs/06-sync-pipeline.md:55,95`; `ledger_service.go:98-109`) | ✅ **Fixed** 2026-12-17 (`a9ad62a`, F10 in `docs/DERIVATION_FINDINGS.md`) — `ReplaceForApp` upserts each subscription and prunes departed ones inside one DB transaction (`subscription_repository.go:114-140`). Corrected 2026-12-25: this row was still listed as open above; it predates the current 9-task concurrency plan. |
 
 **The as-built designs predate the S1–S7 security sprint.** Re-verify any security claim
 in `docs/designs/*` against the code before acting on it.

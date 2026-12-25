@@ -3,9 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 )
 
 type mockDBChecker struct {
@@ -91,7 +94,10 @@ func (m *mockSchemaDBChecker) MigrationStatus(ctx context.Context) (int64, bool,
 }
 
 func TestHealthHandler_SchemaMigrated(t *testing.T) {
-	handler := NewHealthHandler(&mockSchemaDBChecker{healthy: true, version: 40, dirty: false})
+	// Must be at least ExpectedSchemaVersion: a lower version is now the
+	// schema-behind-binary case (health_schema_test.go), not the healthy one.
+	version := persistence.ExpectedSchemaVersion
+	handler := NewHealthHandler(&mockSchemaDBChecker{healthy: true, version: version, dirty: false})
 	rec := httptest.NewRecorder()
 	handler.Health(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
 
@@ -100,8 +106,9 @@ func TestHealthHandler_SchemaMigrated(t *testing.T) {
 	}
 	var resp HealthResponse
 	_ = json.NewDecoder(rec.Body).Decode(&resp)
-	if resp.Status != "ok" || resp.Schema != "migrated (v40)" {
-		t.Errorf("expected ok + 'migrated (v40)', got '%s' / '%s'", resp.Status, resp.Schema)
+	wantSchema := fmt.Sprintf("migrated (v%d)", version)
+	if resp.Status != "ok" || resp.Schema != wantSchema {
+		t.Errorf("expected ok + %q, got '%s' / '%s'", wantSchema, resp.Status, resp.Schema)
 	}
 }
 

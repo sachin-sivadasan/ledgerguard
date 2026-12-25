@@ -95,7 +95,7 @@ func TestDailyCatchupScheduler_SkipsDemoApps(t *testing.T) {
 	demo := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "[DEMO] Sample App", IsDemo: true}
 
 	enqueuer := &stubEnqueuer{}
-	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{real, demo}}, &stubPartnerRepo{account: account})
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{real, demo}}, &stubPartnerRepo{account: account}, nil)
 
 	if got := s.RunOnce(context.Background(), 2); got == 0 {
 		t.Fatal("nothing was enqueued at all; the test would pass for the wrong reason")
@@ -213,7 +213,7 @@ func TestDailyCatchupScheduler_HonoursTrackingEnabled(t *testing.T) {
 	paused := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Paused", TrackingEnabled: false}
 
 	enqueuer := &stubEnqueuer{}
-	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{tracked, paused}}, &stubPartnerRepo{account: account})
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{tracked, paused}}, &stubPartnerRepo{account: account}, nil)
 
 	if got := s.RunOnce(context.Background(), 2); got == 0 {
 		t.Fatal("nothing was enqueued at all; the test would pass for the wrong reason")
@@ -245,7 +245,7 @@ func TestDailyCatchupScheduler_EnqueuesOneOrchestratedFullSync(t *testing.T) {
 	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App", TrackingEnabled: true}
 
 	enqueuer := &stubEnqueuerWithTypes{}
-	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account})
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account}, nil)
 
 	if got := s.RunOnce(context.Background(), 2); got == 0 {
 		t.Fatal("nothing was enqueued at all")

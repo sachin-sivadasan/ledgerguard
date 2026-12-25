@@ -317,3 +317,36 @@ func (lm *LockManager) SetIntervalsForTest(heartbeat, lockExtension time.Duratio
 	lm.heartbeatOverride = heartbeat
 	lm.lockExtendOverride = lockExtension
 }
+
+// RenewSweepLease extends the named sweep lease's TTL only if the current
+// value matches holder (Lua atomic compare-and-PEXPIRE), the same pattern as
+// ExtendLockIfOwner. It reports whether the lease was still ours to extend:
+// false means we no longer hold it and must stop doing the work it guards.
+//
+// This exists because AcquireSweepLease and ReleaseSweepLease cannot renew
+// between them. Acquire is SET NX, so a holder calling it on its own live
+// lease always declines, and a false return cannot be distinguished from
+// "someone else took it". The only composition of the two that extends a TTL
+// is release-then-reacquire, which deliberately deletes the key the lease is
+// made of: in that window a standby's NX succeeds and TWO instances believe
+// they are the active one, which is the entire failure this lease exists to
+// prevent. Phase 1's sweep never needed renewal (a sweep either finishes
+// inside sweepLeaseTTL or is presumed dead), so it was never written; a
+// long-lived scheduler lease does.
+//
+// A missing key returns false, not an error: PEXPIRE on a vanished key is the
+// normal way a holder learns its lease lapsed while it was idle.
+func (lm *LockManager) RenewSweepLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+	key := sweepLeaseKey(name)
+	script := redis.NewScript(`
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+		end
+		return 0
+	`)
+	result, err := script.Run(ctx, lm.client, []string{key}, holder, int(ttl.Milliseconds())).Int()
+	if err != nil {
+		return false, fmt.Errorf("failed to renew sweep lease %s: %w", key, err)
+	}
+	return result == 1, nil
+}

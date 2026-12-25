@@ -90,12 +90,12 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 				zap.String("parent_job_id", job.ParentJobID.String()))
 			// Mark back to failed so it doesn't get re-enqueued again
 			_ = rs.syncJobRepo.MarkFailed(ctx, job.ID, "parent recovered — will be recreated")
-			_ = rs.lockManager.ForceReleaseLock(ctx, job.AppID, job.JobType)
+			_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
 			_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
 			continue
 		}
 
-		_ = rs.lockManager.ForceReleaseLock(ctx, job.AppID, job.JobType)
+		_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
 		_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
 		logging.FromContext(ctx).Info("recovery: re-enqueuing stale job, no heartbeat",
 			zap.String("job_id", job.ID.String()),
@@ -227,7 +227,7 @@ func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
 				continue
 			}
 
-			_ = rs.lockManager.ForceReleaseLock(ctx, job.AppID, job.JobType)
+			_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
 			_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
 			logging.FromContext(ctx).Info("recovery: periodic re-enqueuing dead job",
 				zap.String("job_id", job.ID.String()),

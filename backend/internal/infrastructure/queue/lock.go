@@ -115,6 +115,28 @@ func (lm *LockManager) ForceReleaseLock(ctx context.Context, appID uuid.UUID, sy
 	return lm.client.Del(ctx, key).Err()
 }
 
+// ReleaseLockIfNoHeartbeat deletes the lock for (appID, syncType) only if jobID has no
+// heartbeat, checking and deleting in one Redis round trip (Lua atomic). This is the
+// recovery-safe replacement for ForceReleaseLock: a bare check-then-delete across two
+// passes leaves a window where a worker can acquire the lock and start beating between
+// the check and the delete, and the delete then removes a live worker's lock. Returns
+// whether it deleted.
+func (lm *LockManager) ReleaseLockIfNoHeartbeat(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID) (bool, error) {
+	lKey := lockKey(appID, syncType)
+	hKey := heartbeatKey(jobID)
+	script := redis.NewScript(`
+		if redis.call("EXISTS", KEYS[2]) == 0 then
+			return redis.call("DEL", KEYS[1])
+		end
+		return 0
+	`)
+	result, err := script.Run(ctx, lm.client, []string{lKey, hKey}).Int()
+	if err != nil {
+		return false, fmt.Errorf("failed to conditionally release lock %s: %w", lKey, err)
+	}
+	return result == 1, nil
+}
+
 // GetLockHolder returns the current holder of a lock (empty string if not held)
 func (lm *LockManager) GetLockHolder(ctx context.Context, appID uuid.UUID, syncType string) (string, error) {
 	key := lockKey(appID, syncType)

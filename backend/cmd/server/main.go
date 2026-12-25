@@ -757,7 +757,13 @@ func run() error {
 		deviceHandler = handler.NewDeviceHandler(notificationService)
 		zap.L().Info("Notification service and device handler initialized")
 
-		// Initialize notification scheduler for daily summaries
+		// Initialize notification scheduler for daily summaries.
+		//
+		// CONSTRUCTED on any role, STARTED only on the scheduler role: the
+		// scheduler role's admin-trigger consumer needs the handle to answer a
+		// manual trigger, and constructing it starts nothing. The ticker is
+		// what must not run on N api instances — it sends a push per user per
+		// day, so N instances send N copies.
 		if snapshotRepo != nil && appRepo != nil && partnerRepo != nil {
 			notificationScheduler = scheduler.NewNotificationScheduler(
 				notificationService,
@@ -766,8 +772,10 @@ func run() error {
 				appRepo,
 				partnerRepo,
 			)
-			notificationScheduler.Start(ctx)
-			zap.L().Info("Notification scheduler started (15-minute check interval)")
+			if role.RunsSchedulers() {
+				notificationScheduler.Start(ctx)
+				zap.L().Info("Notification scheduler started (15-minute check interval)")
+			}
 		}
 	}
 
@@ -1031,22 +1039,31 @@ func run() error {
 		// entirely, and run with stale locks until the 10-minute periodic
 		// sweep picks them up. Deliberately not retried or waited on here —
 		// that would trade a rare degraded boot for a guaranteed slow one.
-		recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
-		recoveryService.RecoverOnStartup(ctx)
-		recoveryService.StartPeriodicRecovery(ctx)
+		//
+		// ROLE GATE. Recovery and both worker pools run only where workers
+		// run. cfg.Queue.RunsWorkers (the enclosing if) says this deployment
+		// uses the queue at all; role.RunsWorkers() says THIS process is the
+		// one that drains it. An api instance still needs everything above —
+		// the lock manager, the progress tracker and queueSyncService below —
+		// to ENQUEUE.
+		if role.RunsWorkers() {
+			recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
+			recoveryService.RecoverOnStartup(ctx)
+			recoveryService.StartPeriodicRecovery(ctx)
 
-		// Start worker pools (after recovery clears stale locks)
-		regularWorkerPool = queue.NewWorkerPool(
-			"regular", queue.RegularQueueKey, cfg.Queue.NumWorkers,
-			redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
-		)
-		regularWorkerPool.Start(ctx)
+			// Start worker pools (after recovery clears stale locks)
+			regularWorkerPool = queue.NewWorkerPool(
+				"regular", queue.RegularQueueKey, cfg.Queue.NumWorkers,
+				redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
+			)
+			regularWorkerPool.Start(ctx)
 
-		fullSyncWorkerPool = queue.NewWorkerPool(
-			"full", queue.FullSyncQueueKey, cfg.Queue.FullSyncWorkers,
-			redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
-		)
-		fullSyncWorkerPool.Start(ctx)
+			fullSyncWorkerPool = queue.NewWorkerPool(
+				"full", queue.FullSyncQueueKey, cfg.Queue.FullSyncWorkers,
+				redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
+			)
+			fullSyncWorkerPool.Start(ctx)
+		}
 
 		// Create queue sync service and handler
 		queueSyncService = appservice.NewQueueSyncService(
@@ -1060,10 +1077,17 @@ func run() error {
 		// down across the whole of the target hour used to skip the night
 		// with no catch-up at all (Task 7). db is guaranteed non-nil here:
 		// syncJobRepo (checked above) is only constructed from db.Pool.
+		//
+		// Constructed on any role (the admin-trigger consumer needs the handle),
+		// but the nightly ticker starts only on the scheduler role: N instances
+		// behind a load balancer would otherwise each enqueue the whole
+		// catch-up at 3 AM.
 		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
 		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
-		dailyCatchupScheduler.Start(ctx)
-		zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
+		if role.RunsSchedulers() {
+			dailyCatchupScheduler.Start(ctx)
+			zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
+		}
 
 		zap.L().Info("Queue-based sync system initialized")
 	}
@@ -1075,7 +1099,9 @@ func run() error {
 	// audit_log was missing from both the list and the wiring, and the list made the
 	// omission read as intentional. The registrations are the enumeration; a prose
 	// copy of them only goes stale.
-	if cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
+	// Scheduler role only: a daily prune is one job, and N instances running it
+	// concurrently is N concurrent DELETEs over the same rows.
+	if role.RunsSchedulers() && cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
 		auditRetentionScheduler = scheduler.NewAuditRetentionScheduler(auditRetentionSvc)
 		auditRetentionScheduler.Start(ctx)
@@ -1090,8 +1116,13 @@ func run() error {
 		frankfurterClient := external.NewFrankfurterClient("https://api.frankfurter.dev", &http.Client{Timeout: 30 * time.Second})
 		fxRateRepo := persistence.NewPostgresFXRateRepository(db.Pool)
 		fxRateScheduler = scheduler.NewFXRateScheduler(frankfurterClient, fxRateRepo)
-		fxRateScheduler.Start(ctx)
-		zap.L().Info("fx rate scheduler started")
+		// Scheduler role only. The currencyConverter wired below is a READ of
+		// fx_rates and stays on every role; it is the fetch-and-write loop
+		// that must have exactly one owner.
+		if role.RunsSchedulers() {
+			fxRateScheduler.Start(ctx)
+			zap.L().Info("fx rate scheduler started")
+		}
 
 		// Task 4e: wire the converter into the three response-assembly points
 		// that can answer ?display_currency= (ADR-067) -- the dashboard
@@ -1322,7 +1353,17 @@ func run() error {
 		routerCfg.ChatModulesHandler = chatHandler.HandleListModules
 	}
 
-	r := router.New(routerCfg)
+	// A non-api role still needs a listener. compose probes
+	// `wget http://localhost:8080/health` on every service under
+	// restart: unless-stopped, so a process with no listener is permanently
+	// unhealthy and restarts forever — see router.NewHealthOnly.
+	var r http.Handler
+	if role.ServesOnlyHealth() {
+		r = router.NewHealthOnly(healthHandler, string(role))
+		zap.L().Info("serving /health only", zap.String("role", string(role)))
+	} else {
+		r = router.New(routerCfg)
+	}
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Server.Port,

@@ -445,3 +445,157 @@ func hasMethodCallOnVar(fn *ast.FuncDecl, varName, method string) bool {
 	})
 	return found
 }
+
+// --- Role gating guards (multi-instance phase 2, task 3) ---------------------
+//
+// Splitting one process into api/worker/scheduler roles is entirely a wiring
+// change in run(): every subsystem below is started by a call whose removal
+// from, or re-parenting out of, its role gate COMPILES and leaves the rest of
+// the suite green, because each subsystem is tested at its own constructor and
+// nothing else reads main.go. Four such wiring sites shipped unpinned in phase
+// 1 of this project.
+//
+// The failure mode these pin is not a crash. A ROLE=api instance that still
+// starts the daily catchup scheduler runs N copies of a nightly job behind the
+// load balancer; a ROLE=worker instance that skips recovery runs with stale
+// locks. Both boot cleanly and pass every health check.
+
+// roleGatedSubsystem is one started subsystem and the role predicate that must
+// guard it. The variable names are literal on purpose — they are the subject
+// of the assertion, and a rename should fail this test loudly (t.Fatalf below)
+// rather than let it pass quietly having found nothing.
+type roleGatedSubsystem struct {
+	varName   string // the variable the subsystem is assigned to in run()
+	startCall string // the method whose call actually starts it
+	predicate string // the Role predicate that must appear in the guarding if
+}
+
+// TestEverySubsystemIsGatedOnRole asserts that each background subsystem's
+// start call sits inside an if-statement reading a Role predicate — NOT inside
+// the shared `cfg.Queue.RunsWorkers && redisClient != nil && ...` block that
+// recovery, both worker pools and the catch-up scheduler all used to share.
+// That single gate is the thing this task exists to take apart: it cannot
+// distinguish a worker-role subsystem from a scheduler-role one, so keying any
+// of these on it again silently restores the un-split process.
+func TestEverySubsystemIsGatedOnRole(t *testing.T) {
+	run := mainRunFunc(t)
+
+	// Discover the role variable structurally, so renaming it does not retire
+	// the guard.
+	roleVar := discoverVarAssignedFromCall(t, run, "parseRole")
+
+	subsystems := []roleGatedSubsystem{
+		{"recoveryService", "StartPeriodicRecovery", "RunsWorkers"},
+		{"regularWorkerPool", "Start", "RunsWorkers"},
+		{"fullSyncWorkerPool", "Start", "RunsWorkers"},
+		{"dailyCatchupScheduler", "Start", "RunsSchedulers"},
+		{"notificationScheduler", "Start", "RunsSchedulers"},
+		{"fxRateScheduler", "Start", "RunsSchedulers"},
+		{"auditRetentionScheduler", "Start", "RunsSchedulers"},
+	}
+
+	for _, s := range subsystems {
+		t.Run(s.varName, func(t *testing.T) {
+			ifStmt := findIfStmtGuardingCallOnVar(t, run, s.varName, s.startCall)
+			paths := collectSelectorPaths(ifStmt.Cond)
+			want := roleVar + "." + s.predicate
+			if !containsPath(paths, want) {
+				t.Fatalf("the if-statement guarding %s.%s(...) does not read %s "+
+					"(found %v); without it this subsystem starts on every role, "+
+					"which is the un-split process the role flag exists to end",
+					s.varName, s.startCall, want, paths)
+			}
+		})
+	}
+}
+
+// TestHealthOnlyRouterIsChosenByRole: a non-api role still needs an HTTP
+// listener. deploy/cohost/docker-compose.cohost.yml probes
+// `wget http://localhost:8080/health` and every service is
+// `restart: unless-stopped`, so a listener-less role is permanently unhealthy
+// and restarts forever. Collapsing this back to an unconditional
+// router.New(routerCfg) compiles and passes every router test — and mounts the
+// whole authenticated API on worker and scheduler instances.
+func TestHealthOnlyRouterIsChosenByRole(t *testing.T) {
+	run := mainRunFunc(t)
+	roleVar := discoverVarAssignedFromCall(t, run, "parseRole")
+
+	ifStmt := findIfStmtGuardingCall(t, run, "NewHealthOnly")
+	paths := collectSelectorPaths(ifStmt.Cond)
+	want := roleVar + ".ServesOnlyHealth"
+	if !containsPath(paths, want) {
+		t.Fatalf("the if-statement guarding router.NewHealthOnly(...) does not "+
+			"read %s (found %v)", want, paths)
+	}
+}
+
+// findIfStmtGuardingCallOnVar finds the (only) *ast.IfStmt inside fn whose
+// Body DIRECTLY contains a call `<varName>.<method>(...)`, and returns it.
+//
+// It exists alongside findIfStmtGuardingCall because the method names that
+// start these subsystems are not distinctive — six of them are literally
+// Start — so the receiver is the only thing that identifies the subject. It
+// fails loudly when the call is absent or duplicated: a guard that cannot find
+// its subject must not report success.
+func findIfStmtGuardingCallOnVar(t *testing.T, fn *ast.FuncDecl, varName, method string) *ast.IfStmt {
+	t.Helper()
+
+	var found *ast.IfStmt
+	var count int
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if blockDirectlyContainsCallOnVar(ifStmt.Body, varName, method) {
+			found = ifStmt
+			count++
+		}
+		return true
+	})
+
+	if count == 0 {
+		t.Fatalf("found no if-statement inside run() whose body directly calls "+
+			"%s.%s(...) — the subsystem may have been renamed, removed, or moved "+
+			"out of its role gate, every one of which is worth investigating",
+			varName, method)
+	}
+	if count > 1 {
+		t.Fatalf("found %d if-statements inside run() whose body directly calls "+
+			"%s.%s(...); this guard assumed exactly one and needs updating rather "+
+			"than guessing which one matters", count, varName, method)
+	}
+	return found
+}
+
+// blockDirectlyContainsCallOnVar reports whether one of block's own top-level
+// statements calls `<varName>.<method>(...)`. Like blockDirectlyContainsCall it
+// deliberately does not recurse into nested blocks, so an outer if that merely
+// wraps a narrower one does not count as guarding the call.
+func blockDirectlyContainsCallOnVar(block *ast.BlockStmt, varName, method string) bool {
+	for _, stmt := range block.List {
+		var exprs []ast.Expr
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+			exprs = s.Rhs
+		case *ast.ExprStmt:
+			exprs = []ast.Expr{s.X}
+		default:
+			continue
+		}
+		for _, e := range exprs {
+			call, ok := e.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != method {
+				continue
+			}
+			if recv, ok := sel.X.(*ast.Ident); ok && recv.Name == varName {
+				return true
+			}
+		}
+	}
+	return false
+}

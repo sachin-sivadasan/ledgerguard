@@ -53,11 +53,22 @@ func (r Role) ServesHTTP() bool {
 
 // ServesOnlyHealth reports whether this role serves only the /health endpoint
 // (no authenticated routes).
+//
+// It is the exact complement of ServesHTTP over the four known roles, and that
+// is load-bearing rather than tidy: EVERY role needs a listener.
+// deploy/cohost/docker-compose.cohost.yml:146 probes
+// `wget http://localhost:8080/health` and every service is
+// `restart: unless-stopped`, so a role with no listener at all is permanently
+// unhealthy and restarts forever.
+//
+// RoleWorker returned false here until this task, alongside ServesHTTP() ==
+// false — i.e. the worker role was wired to serve nothing, which is that
+// restart loop. Fixed by answering true for both non-api roles.
 func (r Role) ServesOnlyHealth() bool {
 	switch r {
-	case RoleScheduler:
+	case RoleWorker, RoleScheduler:
 		return true
-	case RoleAPI, RoleWorker, RoleAll:
+	case RoleAPI, RoleAll:
 		return false
 	default:
 		return false

@@ -875,6 +875,7 @@ func run() error {
 	var recoveryService *queue.RecoveryService
 	var dailyCatchupScheduler *scheduler.DailyCatchupScheduler
 	var fxRateScheduler *scheduler.FXRateScheduler
+	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
 
 	if cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
@@ -990,7 +991,8 @@ func run() error {
 	// copy of them only goes stale.
 	if cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
-		scheduler.NewAuditRetentionScheduler(auditRetentionSvc).Start(ctx)
+		auditRetentionScheduler = scheduler.NewAuditRetentionScheduler(auditRetentionSvc)
+		auditRetentionScheduler.Start(ctx)
 		zap.L().Info("audit retention enabled", zap.Int("stores", len(auditPruners)), zap.Int("retention_days", cfg.Audit.RetentionDays))
 	}
 
@@ -1245,63 +1247,80 @@ func run() error {
 
 	zap.L().Info("Shutting down server...")
 
-	// Stop queue worker pools gracefully (before server shutdown)
+	// The audit flush used to run LAST, behind two unbounded wg.Wait() calls
+	// (worker pools) and several Stop()s with no timeout of their own, with
+	// only a 10s budget against Docker's default 10s SIGKILL grace period —
+	// so on a busy box it never ran at all, silently, along with the error
+	// log meant to catch exactly that. shutdownSequence (shutdown.go) now
+	// stops the HTTP server, flushes the audit log on its OWN bounded
+	// budget, and only then runs the unbounded drains, so a slow-draining
+	// pool can no longer starve the flush. Losing audit writes is lost
+	// evidence, not a tidiness problem.
+	var flusher auditFlusher
+	if platformAuditService != nil {
+		flusher = platformAuditService
+	}
+
+	// appendDrain takes the concrete nil-check at the call site, BEFORE the
+	// value is boxed into the drainer interface: a nil *WorkerPool wrapped
+	// in a drainer is a non-nil interface holding a nil pointer, so a nil
+	// check done after boxing would never fire and every drainer.Stop()
+	// call here would panic on a disabled subsystem.
+	var drains []drainer
+	appendDrain := func(stop func(), label string) {
+		drains = append(drains, drainerFunc(func() {
+			stop()
+			zap.L().Info(label + " stopped")
+		}))
+	}
 	if regularWorkerPool != nil {
-		regularWorkerPool.Stop()
-		zap.L().Info("Regular worker pool stopped")
+		appendDrain(regularWorkerPool.Stop, "Regular worker pool")
 	}
 	if fullSyncWorkerPool != nil {
-		fullSyncWorkerPool.Stop()
-		zap.L().Info("Full sync worker pool stopped")
+		appendDrain(fullSyncWorkerPool.Stop, "Full sync worker pool")
 	}
 	if recoveryService != nil {
-		recoveryService.Stop()
-		zap.L().Info("Recovery service stopped")
+		appendDrain(recoveryService.Stop, "Recovery service")
 	}
-
-	// Stop schedulers gracefully
 	if syncScheduler != nil {
-		syncScheduler.Stop()
+		appendDrain(syncScheduler.Stop, "Sync scheduler")
 	}
-
 	if notificationScheduler != nil {
-		notificationScheduler.Stop()
+		appendDrain(notificationScheduler.Stop, "Notification scheduler")
 	}
-
 	if dailyCatchupScheduler != nil {
-		dailyCatchupScheduler.Stop()
-		zap.L().Info("Daily catchup scheduler stopped")
+		appendDrain(dailyCatchupScheduler.Stop, "Daily catchup scheduler")
 	}
-
 	if fxRateScheduler != nil {
-		fxRateScheduler.Stop()
-		zap.L().Info("FX rate scheduler stopped")
+		appendDrain(fxRateScheduler.Stop, "FX rate scheduler")
+	}
+	if auditRetentionScheduler != nil {
+		appendDrain(auditRetentionScheduler.Stop, "Audit retention scheduler")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	// flushTimeout (20s) deliberately exceeds auditWriteTimeout (15s,
+	// audit_service.go) — a budget shorter than the timeout it is meant to
+	// outlast could expire before a single slow-but-legitimate write ever
+	// gets the chance to finish.
+	err = shutdownSequence(ctx, 30*time.Second, server.Shutdown, flusher, 20*time.Second,
+		func(waited time.Duration, flushErr error) {
+			if flushErr != nil {
+				zap.L().Error("audit writes abandoned at shutdown — rows were lost",
+					zap.Duration("waited", waited), zap.Error(flushErr))
+			} else {
+				zap.L().Info("audit writes flushed", zap.Duration("waited", waited))
+			}
+		}, drains)
+	if err != nil {
 		return fmt.Errorf("server shutdown error: %w", err)
 	}
 
-	// Audit writes last, AFTER the server stops accepting requests — otherwise
-	// new ones keep arriving and the wait never settles.
-	//
-	// AuditService.Log writes in a goroutine, so until now SIGTERM dropped
-	// whatever had not landed and said nothing. A log that looks complete and
-	// has holes is worse than one known to be lossy, so if the wait is abandoned
-	// it is reported rather than swallowed.
-	if platformAuditService != nil {
-		flushCtx, flushCancel := context.WithTimeout(ctx, 10*time.Second)
-		start := time.Now()
-		if err := platformAuditService.Flush(flushCtx); err != nil {
-			zap.L().Error("audit writes abandoned at shutdown — rows were lost",
-				zap.Duration("waited", time.Since(start)), zap.Error(err))
+	if redisClient != nil {
+		if err := redisClient.Close(); err != nil {
+			zap.L().Error("redis client close error", zap.Error(err))
 		} else {
-			zap.L().Info("audit writes flushed", zap.Duration("waited", time.Since(start)))
+			zap.L().Info("Redis client closed")
 		}
-		flushCancel()
 	}
 
 	zap.L().Info("Server stopped")

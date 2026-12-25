@@ -11,6 +11,10 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     mem_limit: 512m
+    # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
+    # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
+    # cuts off a shutdown step before it has a chance to finish on its own.
+    stop_grace_period: 120s
     environment:
       POSTGRES_USER: ${DB_USER:-ledgerguard}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
@@ -30,7 +34,10 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 256m
-    command: redis-server --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    # --appendonly yes: AOF persistence so queued/in-flight sync-job state
+    # survives a container restart instead of vanishing with the in-memory
+    # dataset.
+    command: redis-server --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD} --appendonly yes
     volumes:
       - lg_redisdata:/data
     networks:
@@ -40,6 +47,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
+    # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
+    # cuts off a shutdown step before it has a chance to finish on its own.
+    stop_grace_period: 120s
 
   api:
     container_name: ledgerguard-api
@@ -137,6 +148,10 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
+    # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
+    # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
+    # cuts off a shutdown step before it has a chance to finish on its own.
+    stop_grace_period: 120s
 
 networks:
   lg-internal:

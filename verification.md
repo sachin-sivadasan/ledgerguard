@@ -1003,3 +1003,34 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] The trigger still audits: removing `auditOrRefuse` from `publishTrigger` is caught
       by `TestEveryAdminHandlerAudits` naming both trigger handlers.
 - [x] `go test ./...` green from `backend/` before each commit; `go build`/`go vet` clean.
+
+### Review round 1 (2026-12-25)
+
+- [x] **The role gate is asserted by SHAPE, not by presence.** The first guard collected
+      selector paths and checked `role.<Predicate>` was among them, so
+      `if !role.RunsSchedulers()`, `|| true` and `|| db != nil` all passed it — the
+      inverted form runs the FX fetch loop on every api instance and on no scheduler.
+      `requireRoleGate` now demands a conjunction with exactly one bare
+      `role.Predicate()` conjunct, rejects any `||`, and rejects a second mention.
+      Mutations: inversion (fx and health-only), `|| true`, `|| db != nil` and
+      `&& !role.P()` all fail; the legitimate `&& db != nil && x != nil` shape still
+      passes. This is the third guard on this project to have verified presence instead
+      of shape.
+- [x] **Role and predicate lists are derived from source.** `allRoles()` is the single
+      enumeration (consumed by `parseRole`), `TestAllRolesCoversEveryDeclaredRole` parses
+      the `const` block to catch a role missing from it, and the predicates are discovered
+      from `roles.go` and called by reflection. Mutation: a fifth role with both HTTP
+      predicates false is named by `TestEveryRoleHasAListener` when listed and by the
+      coverage guard when not; a new predicate true for worker and false for all is named.
+      The in-test comment claiming this coverage before it existed was corrected.
+- [x] **No admin trigger is ever dropped.** Enqueue is one Lua script that pushes only
+      below the cap; over-cap is refused (`ErrAdminTriggerQueueFull` → 503) and logged at
+      Error with kind, job id and depth. Mutations: a script that never refuses, the old
+      `LPUSH`+`LTRIM`, an `RPOP`-then-push, and mapping queue-full to 502 all fail —
+      `TestPublishAdminTrigger_NeverDiscardsTheNextTriggerToRun` is separate from the
+      refusal test so the tail assertion is not shadowed by it.
+- [x] **A publish failure is recorded, not just logged.** Mutation: removing
+      `recordTriggerFailure` leaves one audit row and fails the test.
+- [x] `roles.go` no longer claims `ServesOnlyHealth` is the exact complement of
+      `ServesHTTP` (false for an unparsed `Role`); it states the invariant it actually
+      has and names `parseRole` as what keeps an unparsed Role out of `run()`.

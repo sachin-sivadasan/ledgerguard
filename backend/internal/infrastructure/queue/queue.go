@@ -24,8 +24,9 @@ const (
 	// AdminTriggerQueueMaxDepth bounds that list. Publishing never blocks on a
 	// consumer (LPUSH returns whether or not one is listening), so a
 	// deployment with no scheduler role running would otherwise grow the list
-	// once per operator click forever. Oldest entries are dropped: a trigger
-	// nobody consumed for N clicks is stale anyway.
+	// once per operator click forever. At the cap a publish is REFUSED, not
+	// made room for: the caller is told 503 at the time rather than 202
+	// followed by a silent drop.
 	AdminTriggerQueueMaxDepth = 100
 )
 

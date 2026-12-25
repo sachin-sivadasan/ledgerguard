@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -87,21 +88,77 @@ func TestPublishAdminTrigger_DoesNotBlockWithoutAConsumer(t *testing.T) {
 	}
 }
 
-// Nobody consuming must not mean unbounded growth either.
-func TestPublishAdminTrigger_QueueIsBounded(t *testing.T) {
+// Nobody consuming must not mean unbounded growth — and must not mean a silent
+// drop either. At the cap the publish is REFUSED: the operator is told at the
+// time instead of being told 202 and having the trigger discarded.
+func TestPublishAdminTrigger_RefusesAtTheCapInsteadOfDropping(t *testing.T) {
 	rdb := testRedis(t)
 	ctx := context.Background()
 
-	for i := 0; i < queue.AdminTriggerQueueMaxDepth+25; i++ {
-		if _, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary, nil); err != nil {
-			t.Fatalf("publish %d: %v", i, err)
+	for i := 0; i < queue.AdminTriggerQueueMaxDepth; i++ {
+		if _, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary,
+			map[string]any{"hour": i % 24}); err != nil {
+			t.Fatalf("publish %d below the cap: %v", i, err)
 		}
+	}
+
+	// One past the cap.
+	id, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary, nil)
+	if err == nil {
+		t.Fatalf("publish at the cap returned job id %q and no error; it must refuse "+
+			"rather than silently make room", id)
+	}
+	if !errors.Is(err, handler.ErrAdminTriggerQueueFull) {
+		t.Fatalf("publish at the cap returned %v, want ErrAdminTriggerQueueFull so "+
+			"the handler can answer 503 rather than 502", err)
+	}
+	if id != "" {
+		t.Errorf("a refused publish returned job id %q; there is no job to follow", id)
 	}
 
 	n, _ := rdb.LLen(ctx, queue.AdminTriggerQueueKey).Result()
 	if n != int64(queue.AdminTriggerQueueMaxDepth) {
-		t.Fatalf("queue depth = %d after %d publishes with no consumer, want it "+
-			"capped at %d", n, queue.AdminTriggerQueueMaxDepth, queue.AdminTriggerQueueMaxDepth)
+		t.Fatalf("queue depth = %d, want it held at %d", n, queue.AdminTriggerQueueMaxDepth)
+	}
+}
+
+// The other half, asserted on its own so it is not shadowed by the refusal
+// check above: whatever an over-cap publish does, it must not discard the entry
+// at the TAIL — the one the consumer will BRPOP next.
+//
+// LPUSH prepends and the consumer pops the tail, so the old `LTRIM 0 max-1`
+// dropped precisely the trigger about to execute, after answering 202 with a
+// job id. This test ignores the publish results on purpose: it is about what
+// happens to the queue, not about what the caller was told.
+func TestPublishAdminTrigger_NeverDiscardsTheNextTriggerToRun(t *testing.T) {
+	rdb := testRedis(t)
+	ctx := context.Background()
+
+	firstJobID, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailyCatchup,
+		map[string]any{"lookback_days": 9})
+	if err != nil {
+		t.Fatalf("first publish: %v", err)
+	}
+	for i := 1; i < queue.AdminTriggerQueueMaxDepth+5; i++ {
+		_, _ = publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary,
+			map[string]any{"hour": i % 24})
+	}
+
+	oldest, err := rdb.LIndex(ctx, queue.AdminTriggerQueueKey, -1).Result()
+	if err != nil {
+		t.Fatalf("read the tail: %v", err)
+	}
+	var tail adminTrigger
+	if err := json.Unmarshal([]byte(oldest), &tail); err != nil {
+		t.Fatalf("tail is not readable: %v", err)
+	}
+	if tail.JobID != firstJobID {
+		t.Fatalf("the entry at the tail is %q (kind %q), want the first published %q; "+
+			"an over-cap publish discarded the trigger that was about to run",
+			tail.JobID, tail.Kind, firstJobID)
+	}
+	if n, _ := rdb.LLen(ctx, queue.AdminTriggerQueueKey).Result(); n != int64(queue.AdminTriggerQueueMaxDepth) {
+		t.Errorf("queue depth = %d, want %d", n, queue.AdminTriggerQueueMaxDepth)
 	}
 }
 

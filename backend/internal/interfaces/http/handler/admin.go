@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -64,6 +65,16 @@ type AdminTriggerPublisher interface {
 	PublishAdminTrigger(ctx context.Context, kind string, params map[string]any) (jobID string, err error)
 }
 
+// ErrAdminTriggerQueueFull is returned by a publisher that refused the trigger
+// because the queue is at its cap — nothing was enqueued and nothing was
+// dropped.
+//
+// Declared here, in the package that must MAP it, rather than next to the
+// publisher: the handler is what turns it into a status code, and it owes the
+// caller a different answer from "the publish broke". A full queue means the
+// scheduler role is not draining, which is a 503 the operator can act on.
+var ErrAdminTriggerQueueFull = errors.New("admin trigger queue is full")
+
 // WithTriggerPublisher supplies the sink for operator-initiated scheduler runs.
 func (h *AdminHandler) WithTriggerPublisher(p AdminTriggerPublisher) *AdminHandler {
 	h.triggers = p
@@ -93,6 +104,21 @@ func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		logging.FromContext(r.Context()).Error("admin trigger publish failed",
 			zap.String("kind", kind), zap.Error(err))
+
+		// The authorizing record above was written for an action that did not
+		// happen. Record the outcome too rather than leaving a trail that says
+		// an operator triggered a job which never existed. Best-effort: this is
+		// a correction to an already-written row, so failing it must not turn a
+		// publish failure into a second, different error for the caller.
+		h.recordTriggerFailure(r, action, kind, params, err)
+
+		if errors.Is(err, ErrAdminTriggerQueueFull) {
+			// 503, not 202: "accepted" would be a lie, and not 502 either —
+			// nothing is broken, the scheduler role is simply not draining.
+			writeJSONError(w, http.StatusServiceUnavailable,
+				"the admin trigger queue is full; no scheduler is consuming it")
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, "failed to publish the trigger")
 		return
 	}
@@ -107,6 +133,28 @@ func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
 		body[k] = v
 	}
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// recordTriggerFailure appends an audit row saying the published action did not
+// publish. Best-effort by design — see its caller.
+func (h *AdminHandler) recordTriggerFailure(r *http.Request, action entity.AuditAction,
+	kind string, params map[string]any, cause error) {
+
+	user := middleware.UserFromContext(r.Context())
+	if user == nil || h.auditor == nil {
+		return // unreachable past auditOrRefuse; not worth depending on that
+	}
+
+	details := map[string]any{"kind": kind, "published": false, "error": cause.Error()}
+	for k, v := range params {
+		details[k] = v
+	}
+	if err := h.auditor.LogSync(r.Context(), &user.ID, action,
+		entity.AuditResourcePlatform, nil, details, r.RemoteAddr, r.UserAgent()); err != nil {
+		logging.FromContext(r.Context()).Error(
+			"admin trigger failure not recorded — the audit log says it was triggered",
+			zap.String("kind", kind), zap.Error(err))
+	}
 }
 
 // WithAuditor supplies the audit sink for the admin surface.

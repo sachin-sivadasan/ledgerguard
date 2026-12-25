@@ -30,7 +30,9 @@ import (
 //   - Publishing does not block on a consumer. LPUSH returns whether or not a
 //     scheduler role is running, which is why the request can answer 202
 //     promptly even on a deployment with no scheduler at all. The list is
-//     bounded (queue.AdminTriggerQueueMaxDepth) precisely because of that.
+//     bounded (queue.AdminTriggerQueueMaxDepth) precisely because of that, and
+//     a publish at the cap is REFUSED (503) rather than made room for — see
+//     adminTriggerPushScript.
 //   - The response carries a job id, not a count. The count was the one thing a
 //     published trigger cannot know, and returning a zero for it would have
 //     been an invented number presented as a result.
@@ -42,6 +44,28 @@ const adminTriggerPublishTimeout = 3 * time.Second
 // adminTriggerBlockTimeout is how long the consumer blocks on BRPOP before
 // looping. It bounds how long Stop() takes to be noticed.
 const adminTriggerBlockTimeout = 5 * time.Second
+
+// adminTriggerPushScript enqueues a trigger only if the queue is below its cap,
+// atomically, and reports which happened.
+//
+// This replaced an LPUSH + LTRIM pair, which was wrong twice over. LTRIM
+// returns OK rather than a count, and nothing read LLEN first, so a drop was
+// completely silent. Worse, LPUSH prepends and the consumer BRPOPs the tail, so
+// `LTRIM 0 max-1` discarded the OLDEST entries — on a backlogged scheduler the
+// entry dropped was the next one due to run, and the operator had already been
+// told 202 with a job id. "Accepted, then silently discarded, starting with the
+// one about to execute" is the worst available behaviour.
+//
+// Refusing at the cap means nothing is ever dropped, so there is nothing to
+// report after the fact: the caller is told at the time, with a 503.
+var adminTriggerPushScript = redis.NewScript(`
+local depth = redis.call('LLEN', KEYS[1])
+if depth >= tonumber(ARGV[2]) then
+  return depth
+end
+redis.call('LPUSH', KEYS[1], ARGV[1])
+return -1
+`)
 
 // adminTrigger is the wire payload. Field names match the queue package's
 // SyncJobPayload conventions (snake_case JSON, an explicit enqueued_at).
@@ -77,14 +101,22 @@ func publishAdminTrigger(ctx context.Context, rdb *redis.Client, kind string,
 	ctx, cancel := context.WithTimeout(ctx, adminTriggerPublishTimeout)
 	defer cancel()
 
-	pipe := rdb.TxPipeline()
-	pipe.LPush(ctx, queue.AdminTriggerQueueKey, data)
-	// Keep the newest N. Without this an operator clicking the trigger on a
-	// deployment with no scheduler role grows the list without bound, and
-	// nothing would ever report it.
-	pipe.LTrim(ctx, queue.AdminTriggerQueueKey, 0, queue.AdminTriggerQueueMaxDepth-1)
-	if _, err := pipe.Exec(ctx); err != nil {
+	depth, err := adminTriggerPushScript.Run(ctx, rdb,
+		[]string{queue.AdminTriggerQueueKey},
+		data, queue.AdminTriggerQueueMaxDepth).Int64()
+	if err != nil {
 		return "", fmt.Errorf("enqueue admin trigger to %s: %w", queue.AdminTriggerQueueKey, err)
+	}
+	if depth >= 0 {
+		// At the cap. Nothing was enqueued and nothing was dropped; say so
+		// loudly here as well as in the response, because a full trigger queue
+		// means the scheduler role is not draining it.
+		logging.FromContext(ctx).Error("admin trigger refused: queue is full",
+			zap.String("kind", kind), zap.String("job_id", trigger.JobID),
+			zap.Int64("depth", depth), zap.Int("max_depth", queue.AdminTriggerQueueMaxDepth),
+			zap.String("likely_cause", "no scheduler role is consuming "+queue.AdminTriggerQueueKey))
+		return "", fmt.Errorf("%w: %d queued, cap %d",
+			handler.ErrAdminTriggerQueueFull, depth, queue.AdminTriggerQueueMaxDepth)
 	}
 
 	return trigger.JobID, nil

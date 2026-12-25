@@ -2772,9 +2772,28 @@ presented as a result.
 **Publishing never waits for a consumer.** `LPUSH` returns whether or not a scheduler
 role is running, which is what lets the request answer promptly on a deployment whose
 scheduler is down — and is also why the list is capped at
-`queue.AdminTriggerQueueMaxDepth` (100, oldest dropped), since otherwise every click on
-a consumer-less deployment would grow it forever. The Redis write is additionally bounded
-at 3s so a wedged Redis cannot hold the request to the server's 15s `WriteTimeout`.
+`queue.AdminTriggerQueueMaxDepth` (100), since otherwise every click on a consumer-less
+deployment would grow it forever. The Redis write is additionally bounded at 3s so a
+wedged Redis cannot hold the request to the server's 15s `WriteTimeout`.
+
+**At the cap a publish is refused with 503, not trimmed to make room.** *(Corrected in
+review, 2026-12-25.)* The first implementation was `LPUSH` + `LTRIM 0 max-1`, which was
+wrong twice: `LTRIM` returns OK rather than a count and nothing read `LLEN` first, so a
+drop was entirely silent; and because `LPUSH` prepends while the consumer `BRPOP`s the
+tail, the entry it discarded was the **oldest — the next one due to execute**. The
+operator had already been told `202` with a job id. Enqueueing is now one Lua script
+(`adminTriggerPushScript`) that pushes only below the cap and reports the depth
+otherwise, so nothing is ever dropped and the caller is told at the time.
+`ErrAdminTriggerQueueFull` → **503**, not 502: nothing is broken, the scheduler role is
+simply not draining, which is a different thing for an operator to act on. 202 would be
+a claim that something was accepted when it was not.
+
+**A failed publish is recorded too.** `auditOrRefuse` runs *before* the publish — it is
+the authorization record, and keeping that order is what preserves the rule that an
+unrecordable action does not run. But it then describes an action that may not have
+happened, so a publish failure appends a second row under the same action with
+`published: false` and the cause. Best-effort: a failed correction is logged loudly and
+does not change the caller's answer.
 
 **Unchanged:** the trigger is still a cross-tenant mutating action and still goes through
 `auditOrRefuse` — an unrecordable trigger does not publish. `TestEveryAdminHandlerAudits`

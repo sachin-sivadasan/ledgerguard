@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -176,5 +177,60 @@ func TestAdminTriggers_RejectBadParamsBeforePublishing(t *testing.T) {
 		if len(pub.kinds) != 0 {
 			t.Errorf("%s: published a trigger for invalid input", tc.target)
 		}
+	}
+}
+
+// A full queue is 503, not 502 and emphatically not 202. Nothing is broken —
+// the scheduler role is simply not draining — and "accepted" would be a lie
+// about a trigger that was refused.
+func TestAdminTriggers_FullQueueIs503(t *testing.T) {
+	pub := &capturingPublisher{err: fmt.Errorf("%w: 100 queued, cap 100", ErrAdminTriggerQueueFull)}
+	h := NewAdminHandler(&mockAdminRepository{}).
+		WithAuditor(&recordingAuditor{}).
+		WithTriggerPublisher(pub)
+
+	rec := httptest.NewRecorder()
+	h.TriggerDailySummary(rec, adminReq(t, http.MethodPost, "/", testAdmin()))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 when the trigger queue is full: %s",
+			rec.Code, rec.Body.String())
+	}
+}
+
+// The audit row written to authorize the trigger describes an action that then
+// did not happen. A trail saying an operator triggered a job that never existed
+// is a false record, so the failure is recorded too.
+func TestAdminTriggers_PublishFailureIsAlsoRecorded(t *testing.T) {
+	auditor := &recordingAuditor{}
+	pub := &capturingPublisher{err: errors.New("redis is gone")}
+	h := NewAdminHandler(&mockAdminRepository{}).
+		WithAuditor(auditor).
+		WithTriggerPublisher(pub)
+
+	rec := httptest.NewRecorder()
+	h.TriggerDailyCatchup(rec, adminReq(t, http.MethodPost, "/?lookback_days=4", testAdmin()))
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	if len(auditor.rows) != 2 {
+		t.Fatalf("a failed publish wrote %d audit rows, want 2 (the authorization "+
+			"and the outcome); one row alone says the trigger happened", len(auditor.rows))
+	}
+
+	outcome := auditor.rows[1]
+	if published, ok := outcome.details["published"].(bool); !ok || published {
+		t.Errorf("the second row does not record published=false: %v", outcome.details)
+	}
+	if outcome.details["error"] == nil {
+		t.Errorf("the second row does not name the cause: %v", outcome.details)
+	}
+	if outcome.details["lookback_days"] == nil {
+		t.Errorf("the second row dropped the parameters: %v", outcome.details)
+	}
+	if outcome.action != auditor.rows[0].action {
+		t.Errorf("the outcome row uses action %v, want the same action as the "+
+			"authorization row %v", outcome.action, auditor.rows[0].action)
 	}
 }

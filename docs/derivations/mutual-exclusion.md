@@ -425,6 +425,45 @@ path — no longer "unconditionally," but conditioned on the duplicate-active-
 row precondition D2 and ⑦'s residual both require, which phase 1 narrowed
 without eliminating.
 
+**Corrected again 2026-12-25 (Task 12, fix round 1 of 5 — a fifth route, and
+an overreach in the correction above).** The brief for the correction above
+verified a line (`appHandler.SetSyncTrigger`'s fallback) and not the
+condition guarding it, which was `queueSyncService != nil` — nil-ness, not
+`!cfg.Queue.Enabled`. `queueSyncService` is built only when
+`cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && …`
+(`main.go`), and "queue enabled but Redis unavailable" is a `Warn`, not
+fatal. So at one instance, `QUEUE_ENABLED=true`, Redis down: every route
+this document guards refuses with 409 — and
+`POST /api/v1/apps/select` → `AppHandler.SelectApp` →
+`SyncTrigger.TriggerSync` → `SyncService.SyncApp` → `RebuildFromTransactions`
+(fire-and-forget goroutine, `sync_service.go:136-147`) still runs, in
+exactly the deployment state the guard believes it is protecting. A fifth
+caller, found by the same reviewer who verified this fix.
+
+Fixed by extracting the wiring decision into `chooseSyncTriggerMode`
+(`cmd/server/sync_trigger.go`): wiring the direct `SyncService` trigger now
+additionally requires `!cfg.Queue.Enabled`, not just `queueSyncService ==
+nil`. When the queue is enabled and `queueSyncService` could not be built,
+no trigger is wired at all — no auto-sync, rather than an unlocked one —
+logged at Warn. Pinned by `TestChooseSyncTriggerMode`
+(`cmd/server/sync_trigger_test.go`) and an AST guard,
+`TestSyncHandlerIsWiredWithQueueEnabled`
+(`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`),
+that fails if `main.go` stops calling `.WithQueueEnabled(...)` on the
+`SyncHandler` it builds — the same unwired-guard shape this fix's own
+mutation testing surfaced in the first round (`queueEnabled` defaults to
+`false`, so deleting that one line disables the 409 guard everywhere the
+real server runs while every other test, including the first round's own
+mutation check, stays green, because none of them construct `SyncHandler`
+the way `main.go` does).
+
+The sentence above reading "the question no longer arises outside the
+queue at all" also overreached: `demo_service.go:144` is still an unlocked
+`RebuildFromTransactions` call outside the queue. It is safe, but only for
+the narrow, scoped reason already given two paragraphs up (a fresh
+`uuid.New()` appID per call) — not because no unlocked path exists there.
+Narrowed accordingly.
+
 ## Detail
 
 <details><summary>④ — fencing is explicitly out of scope</summary>

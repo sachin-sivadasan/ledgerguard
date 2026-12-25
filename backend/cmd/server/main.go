@@ -1188,14 +1188,26 @@ func run() error {
 		zap.L().Info("Internal key middleware initialized")
 	}
 
-	// Wire auto-sync trigger on app selection
+	// Wire auto-sync trigger on app selection. See chooseSyncTriggerMode for
+	// the decision table — in particular, this must NOT fall back to the
+	// unlocked SyncService when cfg.Queue.Enabled is true but Redis was
+	// unavailable at boot (queueSyncService == nil in that case, logged
+	// above as a Warn, not fatal): that fallback was a fifth unguarded
+	// RebuildFromTransactions caller, reachable via POST /api/v1/apps/select
+	// -> AppHandler.SelectApp -> SyncTrigger.TriggerSync, that ADR-073's
+	// SyncHandler guard never touches (fixed as part of the same task).
 	if appHandler != nil {
-		if queueSyncService != nil {
+		switch chooseSyncTriggerMode(cfg.Queue.Enabled, queueSyncService != nil, syncService != nil) {
+		case syncTriggerModeQueue:
 			appHandler.SetSyncTrigger(queueSyncService)
 			zap.L().Info("Auto-sync trigger wired (queue mode)")
-		} else if syncService != nil {
+		case syncTriggerModeDirect:
 			appHandler.SetSyncTrigger(syncService)
 			zap.L().Info("Auto-sync trigger wired (direct mode)")
+		case syncTriggerModeRefused:
+			zap.L().Warn("Auto-sync trigger not wired: queue enabled but queue sync service unavailable (Redis down?); refusing to fall back to the unlocked direct-sync path (ADR-073)")
+		case syncTriggerModeNone:
+			// No sync service of either kind exists; nothing to wire.
 		}
 	}
 

@@ -1021,6 +1021,36 @@ fresh `uuid.New()` `app.ID` on every call (`entity/app.go:50`), so two concurren
 there is no shared appID for them to race on, which the sync route's hazard requires. See the
 new entry below for the real, lower-stakes consequence of concurrent calls.
 
+**Fifth route found by review, fixed 2026-12-25 (fix round 1 of 5).** The fix above covered
+four callers and missed a fifth: `appHandler.SetSyncTrigger`'s fallback condition was
+`queueSyncService != nil`, not `!cfg.Queue.Enabled` as the original brief assumed. With
+`QUEUE_ENABLED=true` and Redis unavailable at boot (`main.go` logs this as `Warn`, not
+fatal), `queueSyncService` is nil, so the old code fell back to wiring the unlocked
+`SyncService` as the auto-sync trigger — reachable via `POST /api/v1/apps/select` →
+`AppHandler.SelectApp` → `SyncTrigger.TriggerSync` → `SyncService.SyncApp` →
+`RebuildFromTransactions` (fire-and-forget goroutine, `sync_service.go:136-147`), bypassing
+every one of the four guards above, in exactly the deployment state they believe they are
+protecting.
+
+Fixed by extracting the decision into `chooseSyncTriggerMode` (`cmd/server/sync_trigger.go`):
+wiring the direct trigger now additionally requires `!cfg.Queue.Enabled`. When the queue is
+enabled and its sync service could not be built, nothing is wired — no auto-sync, rather than
+an unlocked one — logged at `Warn`. Pinned by `TestChooseSyncTriggerMode`
+(`cmd/server/sync_trigger_test.go`), mutation-checked (reverting to the old nil-check made the
+Redis-down case return `direct` instead of `refused`).
+
+Also closed in the same round: the wiring itself was unpinned (`SyncHandler.queueEnabled`
+defaults to `false`, so deleting `main.go`'s `.WithQueueEnabled(cfg.Queue.Enabled)` call
+compiles and leaves every other test green) — now caught by an AST guard,
+`TestSyncHandlerIsWiredWithQueueEnabled`
+(`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`), mutation-
+checked the same way `schema_boot_guard_test.go` is. And the original "queue disabled" test
+(`TestLegacySyncRoutesStillWorkWhenQueueDisabled`) asserted only `Code != 409`, which a 401 —
+the actual prior behaviour, since the handler never got past its own user check — also
+satisfied; it now authenticates and asserts the route actually completes a sync (200, real
+`SyncService` run against a fake empty `AppRepository`), not merely that it avoids 409. See
+ADR-073's addendum for the full writeup.
+
 ### The steal path fails OPEN on a failed liveness check — FIXED 2026-12-25
 
 `worker.go:265` was `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error was discarded,

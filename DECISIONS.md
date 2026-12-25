@@ -2581,3 +2581,57 @@ for one partner account never target the same appID — the precondition
 this ADR's hazard requires. It does not need this guard. See `future.md`
 for the distinct, lower-stakes bookkeeping issue (duplicate demo apps)
 this tracing surfaced instead.
+
+### Addendum 2026-12-25 (fix round 1 of 5): a fifth route, found by review
+
+The brief for this ADR verified `appHandler.SetSyncTrigger`'s fallback
+condition by reading a line, not evaluating it: the guard was
+`queueSyncService != nil`, not `!cfg.Queue.Enabled`. `queueSyncService` is
+nil whenever `cfg.Queue.Enabled && redisClient != nil && syncJobRepo !=
+nil && …` fails — including "queue enabled, Redis down," which `main.go`
+logs as `Warn`, not fatal. So at one instance, with
+`QUEUE_ENABLED=true` and Redis unavailable, every HTTP route this ADR
+guards answers 409 — and `POST /api/v1/apps/select` →
+`AppHandler.SelectApp` → `SyncTrigger.TriggerSync` → `SyncService.SyncApp`
+→ `RebuildFromTransactions` (a fire-and-forget goroutine,
+`sync_service.go:136-147`) still runs, unlocked, in exactly the deployment
+state the guard believes it is protecting.
+
+**Decision, extending this ADR's own logic:** refuse here too, not lock.
+`cmd/server/sync_trigger.go` extracts the wiring decision into
+`chooseSyncTriggerMode(queueEnabled, haveQueueSyncService,
+haveSyncService)`: wiring the unlocked `SyncService` trigger now requires
+`!cfg.Queue.Enabled`, not merely "the queue trigger wasn't built." When the
+queue is enabled and unavailable, no trigger is wired — no auto-sync on
+app selection, rather than an unlocked one. Pinned by
+`TestChooseSyncTriggerMode` (`cmd/server/sync_trigger_test.go`), table-
+tested and mutation-checked: reverting to the old `queueSyncService == nil`
+check made the critical case (`queueEnabled=true,
+haveQueueSyncService=false, haveSyncService=true` — the Redis-down case)
+fail, want `refused`, got `direct`; restored after confirming.
+
+**The wiring itself is also now pinned**, closing a gap the first round's
+own mutation testing did not reach: `SyncHandler.queueEnabled` defaults to
+`false` on a bare struct, so deleting `main.go`'s
+`.WithQueueEnabled(cfg.Queue.Enabled)` call compiles and leaves every
+existing test green — the router tests build their own `SyncHandler` and
+call `WithQueueEnabled` directly, never exercising `main.go`'s wiring.
+`TestSyncHandlerIsWiredWithQueueEnabled`
+(`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`)
+parses `main.go` as an AST (same technique as
+`schema_boot_guard_test.go`), discovers the variable `NewSyncHandler`'s
+result was assigned to, and fails if that variable never calls
+`.WithQueueEnabled(...)` anywhere in `run()`. Mutation-checked: deleting
+the wiring line from `main.go` still builds; the AST guard fails; restored
+after confirming.
+
+Also corrected: `unlocked_rebuild_test.go`'s original "queue disabled"
+test asserted only `Code != http.StatusConflict`, which a 401 (the actual
+prior result — the handler never got past its own `UserFromContext`
+check), a 404, or a panic-turned-500 would equally satisfy. It now
+authenticates the request (injecting a user via
+`middleware.SetUserContext`, the same context key `AuthMiddleware` sets)
+against a `SyncHandler` wired with a real `SyncService` and fake
+repositories, and asserts the response is 200 with a body that shows the
+sync actually ran — proving the route still *works*, not merely that it
+doesn't 409.

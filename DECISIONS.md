@@ -2678,3 +2678,37 @@ by nothing in a running process:
 **What would reverse this:** giving `SyncService` its own lock manager, which
 ADR-073 declined because it would mean maintaining two locked sync
 implementations. If that is ever done, this addendum comes out with it.
+
+---
+
+## ADR-074: The startup recovery sweep retries on a bounded schedule when it cannot take the lease (2026-12-25)
+
+**Context.** Before the sweep lease (ADR-070), `RecoverOnStartup` always ran. With
+the lease, a process that dies MID-sweep leaves the lease behind for up to
+`sweepLeaseTTL` (5m), and a restart inside that window declines and does nothing.
+A container in a crash loop therefore performs **no startup recovery at all**, and
+the stuck jobs wait for the 10-minute periodic ticker — which the next crash
+interrupts as well.
+
+**Options considered.**
+
+| Option | Why not |
+|---|---|
+| A shorter lease for the startup sweep | Wrong at the other end: the lease must outlast a real sweep (a full `FindByStatus` scan plus per-job re-enqueues). |
+| Accept and document | Leaves the crash-loop case with no recovery for as long as the loop lasts. |
+| **Bounded retry (chosen)** | Covers exactly the window a stale lease can occupy, and nothing more. |
+
+**Decision.** A declined startup sweep retries in the background: at most
+`startupSweepMaxRetries` (10) attempts at `startupSweepRetryInterval` (30s), whose
+product is deliberately `sweepLeaseTTL`. Each attempt is a single `SETNX`. It stops
+at the first sweep that runs, at `Stop()`, and at context cancellation, and it never
+blocks boot. Giving up is logged at Warn and the periodic sweep takes over.
+
+**Consequence to accept:** if the lease was held by a LIVE sweep on another
+instance, a later attempt may run a second sweep just after that one finished. That
+is what the 10-minute ticker would have done anyway, and the sweep is idempotent —
+it acts only on jobs with no heartbeat.
+
+**Not an unbounded wait, by construction.** `TestStartupSweepRetryIsBounded` holds
+the lease forever and requires the give-up log line; `TestStartupSweepRetriesWhenTheLeaseIsUnavailable`
+releases a stale lease and requires the sweep to run.

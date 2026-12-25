@@ -454,3 +454,85 @@ func TestAnOverrunSweepCannotReleaseTheNextSweepsLease(t *testing.T) {
 		t.Fatal("sweep lease holder is empty")
 	}
 }
+
+// TestStartupSweepRetriesWhenTheLeaseIsUnavailable is the crash-loop case.
+// Before the sweep lease existed, startup recovery ALWAYS ran. With it, a
+// process that dies mid-sweep leaves the lease behind for up to
+// sweepLeaseTTL (5m) and a restart inside that window declines and does
+// nothing at all — so a container restarting every few seconds recovers
+// nothing, and the stuck jobs wait for a 10-minute ticker that the next
+// crash interrupts too.
+func TestStartupSweepRetriesWhenTheLeaseIsUnavailable(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+
+	var sweeps int32
+	repo := &countingRepo{extendedMockRepo: newExtendedMockRepo(), sweeps: &sweeps}
+	rs := NewRecoveryService(repo, client, lm, 10*time.Minute)
+	rs.SetStartupRetryForTest(10*time.Millisecond, 50)
+	defer rs.Stop()
+
+	// The lease a dead process left behind.
+	deadHolder := instanceID() + "-" + uuid.NewString()
+	if acquired, err := lm.AcquireSweepLease(ctx, sweepLeaseName, deadHolder, sweepLeaseTTL); err != nil || !acquired {
+		t.Fatalf("setup: acquired=%v err=%v", acquired, err)
+	}
+
+	rs.RecoverOnStartup(ctx)
+	if got := atomic.LoadInt32(&sweeps); got != 0 {
+		t.Fatalf("the startup sweep ran while the lease was held: %d runs", got)
+	}
+
+	// The stale lease lapses. Nothing else re-triggers startup recovery.
+	if err := lm.ReleaseSweepLease(ctx, sweepLeaseName, deadHolder); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt32(&sweeps) >= 1 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the startup sweep never retried after the stale lease lapsed; a crash-looping " +
+		"instance performs no startup recovery at all")
+}
+
+// ...and the retry is BOUNDED. A lease that is never released must not keep
+// a goroutine retrying forever: the attempts run out, the giving-up is
+// logged, and the periodic sweep takes it from there.
+func TestStartupSweepRetryIsBounded(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+
+	var sweeps int32
+	repo := &countingRepo{extendedMockRepo: newExtendedMockRepo(), sweeps: &sweeps}
+	rs := NewRecoveryService(repo, client, lm, 10*time.Minute)
+	rs.SetStartupRetryForTest(time.Millisecond, 3)
+	defer rs.Stop()
+
+	if acquired, err := lm.AcquireSweepLease(ctx, sweepLeaseName, "another-instance", sweepLeaseTTL); err != nil || !acquired {
+		t.Fatalf("setup: acquired=%v err=%v", acquired, err)
+	}
+
+	logger, logs := observerLogger()
+	rs.RecoverOnStartup(logging.ContextWithLogger(ctx, logger))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if logs.FilterMessageSnippet("startup sweep never got the lease").Len() == 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	if n := logs.FilterMessageSnippet("startup sweep never got the lease").Len(); n != 1 {
+		t.Fatalf("got %d give-up log entries, want 1 — the retry is not bounded", n)
+	}
+	if got := atomic.LoadInt32(&sweeps); got != 0 {
+		t.Errorf("sweeps = %d, want 0 — the lease was never released", got)
+	}
+}

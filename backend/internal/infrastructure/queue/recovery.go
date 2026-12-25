@@ -50,7 +50,9 @@ const sweepLeaseName = "recovery-sweep"
 // acquired, releasing it on exit. Not acquiring the lease is the normal
 // outcome for every instance but one running the same sweep concurrently —
 // it is logged at Info, never Error, and fn does not run.
-func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx context.Context)) {
+// It reports whether fn actually ran, so a caller that must not simply give
+// up (RecoverOnStartup) can retry on a bounded schedule.
+func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx context.Context)) (ran bool) {
 	// The holder is per-SWEEP, not per-instance. With a bare instanceID()
 	// (the hostname) a sweep that outran sweepLeaseTTL would lose the lease,
 	// the same host's NEXT sweep would acquire it, and the first sweep's
@@ -70,11 +72,11 @@ func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx conte
 	acquired, err := rs.lockManager.AcquireSweepLease(ctx, sweepLeaseName, holder, sweepLeaseTTL)
 	if err != nil {
 		logging.FromContext(ctx).Error("recovery: sweep lease acquisition failed", zap.Error(err))
-		return
+		return false
 	}
 	if !acquired {
 		logging.FromContext(ctx).Info("recovery: another instance holds the sweep lease; skipping")
-		return
+		return false
 	}
 	defer func() {
 		if err := rs.lockManager.ReleaseSweepLease(ctx, sweepLeaseName, holder); err != nil {
@@ -83,6 +85,7 @@ func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx conte
 	}()
 
 	fn(ctx)
+	return true
 }
 
 // pendingOrphanAfter is how old a `pending` row must be before the periodic
@@ -98,6 +101,19 @@ type RecoveryService struct {
 	lockManager *LockManager
 	interval    time.Duration
 	stopCh      chan struct{}
+
+	// startupRetryInterval/startupRetryMax bound RecoverOnStartup's retry.
+	// Fields rather than the constants directly so a test can shrink the
+	// schedule, exactly as LockManager.SetIntervalsForTest does.
+	startupRetryInterval time.Duration
+	startupRetryMax      int
+}
+
+// SetStartupRetryForTest shrinks RecoverOnStartup's bounded retry schedule
+// so a test does not have to wait 30-second real-time intervals.
+func (rs *RecoveryService) SetStartupRetryForTest(interval time.Duration, maxRetries int) {
+	rs.startupRetryInterval = interval
+	rs.startupRetryMax = maxRetries
 }
 
 // NewRecoveryService creates a new recovery service
@@ -113,12 +129,72 @@ func NewRecoveryService(
 		lockManager: lockManager,
 		interval:    interval,
 		stopCh:      make(chan struct{}),
+
+		startupRetryInterval: startupSweepRetryInterval,
+		startupRetryMax:      startupSweepMaxRetries,
 	}
 }
 
-// RecoverOnStartup re-enqueues stuck jobs on server startup
+// startupSweepRetryInterval / startupSweepMaxRetries bound the retry
+// RecoverOnStartup performs when it cannot take the sweep lease. Their
+// product (5 minutes) is sweepLeaseTTL on purpose: that is the longest a
+// lease left behind by a process that died MID-sweep can outlive it, and
+// covering exactly that window is the whole point.
+const (
+	startupSweepRetryInterval = 30 * time.Second
+	startupSweepMaxRetries    = 10
+)
+
+// RecoverOnStartup re-enqueues stuck jobs on server startup, retrying on a
+// bounded schedule if the sweep lease is unavailable.
+//
+// The retry exists because of the crash-loop case. Before the lease, startup
+// recovery ALWAYS ran; now a process that dies mid-sweep leaves the lease
+// behind for up to sweepLeaseTTL, and a restart inside that window declines
+// and does nothing — a container restarting every few seconds therefore
+// never recovers anything, and the stuck jobs wait for the 10-minute ticker
+// that the next crash also interrupts.
+//
+// Of the three options (a shorter lease for the startup sweep, a bounded
+// retry, accept-and-document) this is the bounded retry:
+//
+//   - a shorter startup lease is wrong at the other end — the lease must
+//     outlast a real sweep, and a sweep is a full FindByStatus scan plus
+//     per-job re-enqueues;
+//   - accept-and-document leaves the crash-loop case with no recovery at
+//     all for as long as the loop lasts.
+//
+// The retry is deliberately NOT an unbounded wait: at most
+// startupSweepMaxRetries attempts, each one a single SETNX, stopping at the
+// first sweep that runs and at Stop()/ctx cancellation. It runs in the
+// background so boot is never blocked by it. If the lease was held by a
+// LIVE sweep on another instance, a later attempt may run a second sweep
+// after that one finished — which is exactly what the 10-minute ticker
+// would do anyway, and the sweep is idempotent (it acts only on jobs with
+// no heartbeat).
 func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
-	rs.withSweepLease(ctx, rs.recoverOnStartup)
+	if rs.withSweepLease(ctx, rs.recoverOnStartup) {
+		return
+	}
+
+	go func() {
+		defer logging.Recover(ctx, "queue-startup-recovery-retry")
+		for attempt := 1; attempt <= rs.startupRetryMax; attempt++ {
+			select {
+			case <-time.After(rs.startupRetryInterval):
+			case <-rs.stopCh:
+				return
+			case <-ctx.Done():
+				return
+			}
+			if rs.withSweepLease(ctx, rs.recoverOnStartup) {
+				return
+			}
+		}
+		logging.FromContext(ctx).Warn("recovery: startup sweep never got the lease; leaving it to the periodic sweep",
+			zap.Int("attempts", rs.startupRetryMax),
+			zap.Duration("waited", rs.startupRetryInterval*time.Duration(rs.startupRetryMax)))
+	}()
 }
 
 func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {

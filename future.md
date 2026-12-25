@@ -1153,3 +1153,32 @@ syncing at all, rather than falling back to an unlocked rebuild.
 
 If a future deployment needs to run without Redis, this is the decision to
 revisit — not a bug to fix at the call site.
+
+### A flaky guard on mutual exclusion, and the flake is the test being wrong
+
+`TestOnlyOneOrphanedPendingSweepRunsAtATime`
+(`backend/internal/infrastructure/queue/recovery_lease_test.go`) launches two
+`recoverOrphanedPending` goroutines and asserts `sweeps == 1` after both have finished.
+
+**The lease does not promise that.** `AcquireSweepLease` is `SET NX` plus a compare-and-delete
+release, so it guarantees mutual exclusion **while held** — not a cap on how many sweeps occur
+in a window. If goroutine 1 acquires, runs (fast, against an empty repo) and releases before
+goroutine 2 reaches its `SET NX`, then goroutine 2 legitimately acquires and sweeps. Two
+sequential sweeps is **correct behaviour** and the test reports it as a failure.
+
+So the occasional red under parallel load is the assertion meeting reality, not a defect in
+the lease. Observed once during phase 2 work; passes 3/3 alone and 6×3 in parallel when
+re-run, which is exactly the signature that teaches people to re-run it.
+
+**Why this matters more than a normal flake.** It is a guard on mutual exclusion. A flaky
+guard in that position gets re-run until green as a habit, and then a real mutual-exclusion
+regression gets re-run away with it.
+
+**The fix is to assert what the lease actually guarantees:** that the two sweeps never
+*overlap*. Have the fake sweep signal entry, block until both goroutines have attempted
+acquisition, and assert the second attempt was refused while the first still held — or count
+concurrent entries rather than total runs.
+
+Not fixed during the phase-2 plan: it is a test-only defect in already-merged phase-1 code,
+and changing it from a phase-2 branch mixes concerns. The diagnosis above is the whole job;
+the edit is a few lines.

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -642,4 +643,94 @@ func keysOf(m map[string]interface{}) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// nginxConfPath is four levels up from this package to the repo root, then
+// into deploy/cohost/ — same shape as composeFilePath above.
+const nginxConfPath = "../../../../deploy/cohost/nginx-ledgerguard.conf"
+
+// proxyPassLineRE discovers every `proxy_pass ...;` directive in the nginx
+// config, instead of checking one known line number. A guard pinned to
+// ":31" stops meaning anything the moment a comment is added above it (as
+// Task 12 itself did), and would also miss a second proxy_pass added later
+// in some other location block.
+var proxyPassLineRE = regexp.MustCompile(`proxy_pass\s+([^;]+);`)
+
+// loadNginxConf reads the cohost nginx config and returns every
+// proxy_pass directive's target found in it (trimmed, pre-semicolon).
+// Fails loudly — not vacuously — if the file has no proxy_pass at all,
+// since a config meant to proxy to the backend with none would be a
+// silent pass for every guard built on top of this helper.
+func loadNginxConf(t *testing.T) (raw string, proxyPassTargets []string) {
+	t.Helper()
+
+	data, err := os.ReadFile(nginxConfPath)
+	if err != nil {
+		t.Fatalf("failed to read nginx config at %q: %v", nginxConfPath, err)
+	}
+	raw = string(data)
+
+	// Strip full-line `#` comments before scanning for proxy_pass: this
+	// file documents the exact defect/fix in prose right above the
+	// directive, and that prose contains the literal text "proxy_pass
+	// http://ledgerguard-api:8080;" as an example — matching inside
+	// comments would misreport the commentary itself as a bare-literal
+	// directive.
+	var codeOnly strings.Builder
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		codeOnly.WriteString(line)
+		codeOnly.WriteByte('\n')
+	}
+
+	raw = codeOnly.String()
+
+	matches := proxyPassLineRE.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		t.Fatalf("no proxy_pass directive found in %q — guard would silently pass vacuously", nginxConfPath)
+	}
+	for _, m := range matches {
+		proxyPassTargets = append(proxyPassTargets, strings.TrimSpace(m[1]))
+	}
+	return raw, proxyPassTargets
+}
+
+// TestNginxConfHasResolverForDynamicProxyPass guards against nginx's
+// bare-literal proxy_pass trap: `proxy_pass http://ledgerguard-api:8080;`
+// with no `resolver` directive is resolved ONCE at config load and cached
+// for the life of the worker process. Docker's embedded DNS round-robins
+// ledgerguard-api across however many replicas are scaled up, but a
+// cached-forever resolution means nginx keeps sending every request to
+// whichever single IP it resolved first — load balancing that looks
+// configured and is not, and a dangling IP if that first container is the
+// one a rolling deploy replaces.
+//
+// Every proxy_pass target is checked, not just one: a target built from a
+// variable (e.g. `http://$lg_api:8080...`) is the only way nginx
+// re-resolves per request, and that only happens with a `resolver`
+// directive in scope. A bare host:port literal anywhere is the defect this
+// guard exists to catch, named by the target itself in the failure.
+func TestNginxConfHasResolverForDynamicProxyPass(t *testing.T) {
+	raw, targets := loadNginxConf(t)
+
+	hasResolver := regexp.MustCompile(`(?m)^\s*resolver\s+\S+`).MatchString(raw)
+	if !hasResolver {
+		t.Errorf("nginx config %q has no `resolver` directive; a variable proxy_pass target "+
+			"needs one to re-resolve per request — without it nginx falls back to resolving "+
+			"at config load like a bare literal would", nginxConfPath)
+	}
+
+	// A bare literal target has no nginx variable in it at all (no `$`).
+	// nginx resolves that literal once, at config load, and never again —
+	// resolver or no resolver, since resolver only affects variable
+	// lookups.
+	for _, target := range targets {
+		if !strings.Contains(target, "$") {
+			t.Errorf("proxy_pass target %q in %q is a bare literal with no nginx variable; "+
+				"nginx resolves it once at config load and caches that IP forever, so "+
+				"Docker's DNS round-robin across scaled replicas is never seen", target, nginxConfPath)
+		}
+	}
 }

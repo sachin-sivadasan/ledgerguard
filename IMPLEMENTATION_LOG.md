@@ -6241,3 +6241,62 @@ passing subtests (BASE `fb6281e`: 1690; +4 new top-level tests, no new `t.Run` s
 **Out of scope** (filed to `future.md`): making `childWaitTimeout` read
 `SHOPIFY_RATE_LIMIT_RPS`/fleet size from config at runtime instead of being a hand-derived
 constant.
+
+## 2026-12-26 — Task 12: nginx sees more than one instance (multi-instance phase 2/3)
+
+**⚠ UNAPPLIED.** `deploy/cohost/nginx-ledgerguard.conf` is appended, manually, to
+checkoutmate's **production** nginx on the shared Hetzner VPS — a different product's live
+ingress. This task only writes and commits the change for review. No SSH, no `docker exec`,
+no `nginx -t`/`nginx -s reload` against anything real was run. The operator applies it per
+`deploy/cohost/README.md` §4, which now says a reload is required and what to check
+afterward.
+
+**The defect:** `:31` was `proxy_pass http://ledgerguard-api:8080;` — a bare literal with no
+`resolver`. nginx resolves a bare upstream literal once, at config load, and caches it for
+the life of the worker process. Docker's embedded DNS round-robins `ledgerguard-api` once
+Compose scales it to N containers, but nginx never asks again — it keeps sending every
+request to whichever single IP it resolved first. Load balancing that reads as configured
+and is not; if that first container is the one a rolling deploy replaces, nginx proxies to
+a dead address.
+
+**The fix:**
+- `resolver 127.0.0.11 valid=10s;` added inside the `server { listen 443 ssl; ... }` block —
+  `127.0.0.11` is Docker's embedded DNS, reachable because this nginx itself runs as a
+  container on the same Docker network as `ledgerguard-api`.
+- `proxy_pass` now targets a variable (`set $lg_api ledgerguard-api; proxy_pass
+  http://$lg_api:8080$request_uri;`), which is what forces nginx to re-resolve per request
+  (bounded by `valid=10s`) instead of caching the first lookup forever. A variable target
+  with no `resolver` in scope degrades silently back to the old behavior, which is why the
+  guard below checks both together.
+- **The URI trap:** a bare, no-URI `proxy_pass` passes the client's original request URI
+  through automatically; nginx cannot do that same rewrite once the target is a variable
+  (the URI isn't resolvable at config-parse time), so the fix appends `$request_uri`
+  explicitly to reproduce the literal form's behavior — raw, un-normalized,
+  un-percent-decoded, query string included. `$uri` was rejected as an alternative: it is
+  the normalized, percent-decoded path with no query string, which would silently drop
+  every `?...` and risk altering an encoded path segment — a real regression for routes like
+  `/api/v1/sync/enqueue/{appID}` (UUID path segment) and
+  `/api/v1/apps/{appID}/metrics/trend?...` (query string). All other `proxy_pass`/
+  `proxy_set_header`/`proxy_read_timeout`/`gzip` directives are unchanged.
+
+**The guard:** `backend/internal/infrastructure/config/deploy_guard_test.go` adds
+`TestNginxConfHasResolverForDynamicProxyPass`. It discovers every `proxy_pass` directive in
+`deploy/cohost/nginx-ledgerguard.conf` via regex (after stripping `#`-comment lines, since
+this file's own commentary quotes the bare-literal example text verbatim and would
+otherwise self-match), `t.Fatalf`s if none are found (no vacuous pass), asserts a `resolver`
+directive exists, and flags by name any `proxy_pass` target containing no `$` variable.
+Mutations run and reverted (`git status --porcelain` clean before committing):
+(a) `proxy_pass` reverted to the bare literal → failed, naming
+`"http://ledgerguard-api:8080"` as the bare target; (b) the `resolver` line deleted →
+failed, naming the missing `resolver` directive. See `task-12-report.md` for verbatim
+output.
+
+**Step 4 limitation** (filed to `future.md`): open-source nginx has no `health_check`
+directive (NGINX Plus only), so DNS round-robin alone cannot remove an up-but-broken
+replica from rotation.
+
+**Full suite.** `go build ./... && go vet ./... && go test ./... -count=1` green. 1695
+passing subtests (BASE `396cc98`: 1694; +1 new top-level test, no new `t.Run` subtests).
+
+Full report:
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-report.md`.

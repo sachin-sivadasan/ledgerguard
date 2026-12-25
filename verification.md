@@ -1527,3 +1527,37 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       - [x] No attribution/session trailers added to any file or commit message.
       - [x] `DECISIONS.md` (ADR-080), `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`,
             `verification.md`, `prompts.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 12: nginx sees more than one instance (multi-instance phase 2/3, 2026-12-26)
+
+- [x] Step 1: failing guard written first —
+      `TestNginxConfHasResolverForDynamicProxyPass` in `deploy_guard_test.go`, discovering
+      `proxy_pass` directives in `deploy/cohost/nginx-ledgerguard.conf` rather than checking
+      one known line; `t.Fatalf`s if it finds none.
+- [x] Step 2: confirmed it failed against the pre-fix config (bare literal, no resolver).
+- [x] Step 3: added `resolver 127.0.0.11 valid=10s;` and converted `proxy_pass` to a
+      variable target with `$request_uri` appended explicitly — URI-handling analysis (both
+      forms, and why `$uri` was rejected) recorded in `IMPLEMENTATION_LOG.md` and
+      `task-12-report.md`.
+- [x] Step 4: open-source nginx has no `health_check` (NGINX Plus only) — recorded as a
+      named limitation in `future.md`, not a vague note.
+- [x] Step 5: verify, mutate, commit.
+      - [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1695 passing
+            subtests (BASE `396cc98`: 1694).
+      - [x] stdlib-only assertions; no testify. No new dependency.
+      - [x] **Change is UNAPPLIED.** No SSH, no `docker exec`, no `nginx -t`/`nginx -s
+            reload` run against anything real. No local `nginx` binary exists on this
+            machine (`command -v nginx` empty, no Homebrew keg) — local syntax validation
+            was not possible and is reported as such rather than skipped silently.
+      - [x] Mutation (a) `proxy_pass` reverted to the bare literal `http://ledgerguard-api:8080;`
+            → `TestNginxConfHasResolverForDynamicProxyPass` failed, naming
+            `proxy_pass target "http://ledgerguard-api:8080" ... is a bare literal with no
+            nginx variable`.
+      - [x] Mutation (b) `resolver 127.0.0.11 valid=10s;` deleted →
+            `TestNginxConfHasResolverForDynamicProxyPass` failed, naming
+            `nginx config ... has no \`resolver\` directive`.
+      - [x] Both reverted; `git status --porcelain` clean before committing (confirmed only
+            the two intended files modified).
+      - [x] No attribution/session trailers added to any file or commit message.
+      - [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `prompts.md`, `future.md`,
+            `deploy/cohost/README.md` updated per CLAUDE.md's pre-commit checklist.

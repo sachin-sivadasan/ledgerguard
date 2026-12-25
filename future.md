@@ -1282,3 +1282,38 @@ the actual deployed instance count at runtime — if any of those change, the co
 stale exactly the way the OLD 2h value did (its own comment named the same risk). Making it
 a value computed from config at startup (threaded through `NewFullSyncProcessor`) would
 close that gap but is a larger change than task 11's scope; deferred here.
+
+## nginx DNS round-robin has no health check — a bad replica keeps taking traffic (2026-12-26, task 12)
+
+Task 12 fixed `deploy/cohost/nginx-ledgerguard.conf` so `proxy_pass` re-resolves
+`ledgerguard-api` through Docker's embedded DNS (`resolver 127.0.0.11 valid=10s;` + a
+variable target) instead of caching the first IP forever. That buys load distribution
+across however many replicas Compose scales up, nothing more.
+
+**Named limitation: open-source nginx has no `health_check` directive** — that exists only
+in NGINX Plus. DNS round-robin alone cannot remove an individual replica from rotation
+based on its actual health; it only reflects which container names currently resolve.
+Concretely this means:
+- A replica that is up (container running, DNS entry present) but **broken** —
+  deadlocked, out of DB connections, panicking on every request — keeps receiving
+  roughly `1/N` of all requests (N = replica count) until something removes its DNS
+  record entirely (the container stops or is killed), not until it starts failing.
+- During a rolling deploy, a container the orchestrator has started replacing but not yet
+  torn down can still appear in DNS and take its share of traffic mid-replacement.
+- `/health`-polling from outside this nginx (e.g. Compose's own `healthcheck:` blocks)
+  does nothing for this: the *proxy* layer has no mechanism to act on that signal, Plus
+  or not, with this config.
+
+**Alternatives, not implemented, for whoever scales this beyond two co-hosted instances:**
+1. **Upgrade to NGINX Plus** for its `health_check` directive — simplest if cost is
+   acceptable, since the config shape barely changes.
+2. **Put a real load balancer in front** (HAProxy, Traefik, or a cloud LB) that does
+   active health checks and owns the upstream pool; nginx here would then proxy to one
+   fixed healthy address instead of doing service discovery itself. Bigger change — moves
+   the "who's healthy" decision out of this shared-VPS nginx entirely.
+3. **Lean on Compose's own healthcheck + restart policy** to pull a broken container down
+   fast (shrinking the window a bad replica is reachable) rather than trying to make nginx
+   detect it — cheaper than (1)/(2) but still probabilistic, not a real fix.
+Deferred because it is out of scope for task 12 (make DNS round-robin work at all) and
+because the co-hosted POC's current scale (N=2-3) makes the exposure window small; revisit
+before scaling further or before this ever serves traffic nginx Plus-less and unattended.

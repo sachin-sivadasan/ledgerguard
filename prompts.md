@@ -2623,3 +2623,33 @@ and revert three mutations against named tests, verbatim. Update `TEST_PLAN.md`,
 
 See `DECISIONS.md` ADR-080, `TEST_PLAN.md` "Task 11", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-11-report.md` for the full report.
+
+## 2026-12-26 — Task 12: nginx sees more than one instance (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 12 from
+`task-12-brief.md`. `deploy/cohost/nginx-ledgerguard.conf` is checkoutmate's production
+ingress on the shared VPS; write and commit the fix for review but do not apply it — no
+SSH, no `docker exec`, no `nginx -t`/`nginx -s reload` against anything real. `:31`'s bare
+`proxy_pass http://ledgerguard-api:8080;` is resolved once at config load and cached
+forever, so Docker's DNS round-robin across scaled replicas is never seen. Add `resolver
+127.0.0.11 valid=10s;` and a variable `proxy_pass`, verify the URI-handling trap
+(`$request_uri` vs `$uri`) against documented nginx behavior before writing it, and extend
+`deploy_guard_test.go` to discover `proxy_pass` directives and assert a resolver exists and
+no target is a bare literal. Note the open-source `health_check` limitation in `future.md`.
+Report full diff, URI analysis, mutations, and what could/could not be validated locally.
+
+**Improved prompt:** Same scope, made explicit: (1) treat "unapplied" as a hard constraint,
+not a reminder — state it plainly in every doc touched, and give the operator the exact
+apply commands; (2) attempt local `nginx -t` validation against a throwaway prefix only if
+an `nginx` binary happens to exist on this machine, and say plainly if it does not rather
+than skipping the question; (3) the guard must discover `proxy_pass` lines via regex rather
+than checking the known `:31`, and must not self-match this file's own prose describing the
+bare-literal example (strip `#` comment lines before scanning); (4) run both required
+mutations, capture the exact subtest name and verbatim failure message for each, and revert
+before confirming `git status --porcelain` clean; (5) update
+`IMPLEMENTATION_LOG.md`/`verification.md`/`prompts.md`/`future.md`/`deploy/cohost/README.md`
+with the apply procedure and post-reload checks, since the operator needs those, not just a
+commit.
+
+See `IMPLEMENTATION_LOG.md` "Task 12", `verification.md` "Task 12", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-report.md` for the full report.

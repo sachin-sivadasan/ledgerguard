@@ -91,6 +91,40 @@ docker compose -f /opt/checkoutmate/docker-compose.prod.yml run --rm --entrypoin
 docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload
 ```
 
+**4d. (multi-instance / Task 12) A reload is required any time `nginx-ledgerguard.conf`
+changes, not just on first install.** As of 2026-12-26 the `location /` block inside the
+`listen 443 ssl` server resolves `ledgerguard-api` through a `resolver 127.0.0.11
+valid=10s;` directive and a variable `proxy_pass` (`set $lg_api ledgerguard-api; proxy_pass
+http://$lg_api:8080$request_uri;`) instead of a bare `http://ledgerguard-api:8080;`
+literal — a bare literal is resolved once at config load and cached forever, so scaling
+`ledgerguard-api` to more than one container with `docker compose --scale` would otherwise
+never be load-balanced: nginx would keep sending every request to whichever single IP it
+resolved first, dangling if that container is later replaced.
+
+If `nginx-ledgerguard.conf`'s already-appended block in
+`/opt/checkoutmate/deploy/nginx.conf` needs updating to pick this up (re-copy the changed
+`server { listen 443 ssl; ... }` block over the one already there), re-run the same
+test-then-reload pair used above:
+```bash
+docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload
+```
+**After reloading, check:**
+- `nginx -t` printed `syntax is ok` / `test is successful` — if it didn't, the reload did
+  not happen (nginx refuses `-s reload` on an invalid config and keeps running the old one,
+  so checkoutmate stays up, but LedgerGuard's change was not picked up either).
+- `curl -s https://api.ledgerspear.com/health` still returns
+  `{"status":"ok","database":"connected"}` immediately after the reload.
+- With more than one `ledgerguard-api` replica running (`docker compose ... ps
+  ledgerguard-api`), repeated requests are actually reaching more than one container —
+  e.g. `for i in $(seq 1 10); do curl -s https://api.ledgerspear.com/health -o /dev/null -w
+  '%{remote_ip}\n'; done` won't show which *backend* served it, so instead tail each
+  replica's logs (`docker compose -f deploy/cohost/docker-compose.cohost.yml logs -f
+  ledgerguard-api`) while sending a few requests and confirm more than one container
+  emits request lines.
+- Checkoutmate itself is unaffected — hit whatever health/smoke endpoint checkoutmate
+  exposes before and after the reload, since this reload restarts the **entire** shared
+  nginx process, not just LedgerGuard's server block.
+
 ### 5. Verify end-to-end
 ```bash
 curl -s https://api.ledgerspear.com/health     # {"status":"ok","database":"connected"}

@@ -493,6 +493,79 @@ count actually changes — not per-commit.
 
 ---
 
+### 4.15 Derivations
+
+`docs/derivations/` holds the project's dependency arguments — *why is this piece here*,
+and backwards, *what breaks if you remove it*. This work produced three chains that do not
+exist there, and the absence of two of them is traceable to specific defects found above.
+
+**MUST HAVE — `process-topology.md`.** The argument for three roles. This is the chain the
+whole design rests on, and it currently exists only in a design doc and a chat message:
+
+```
+① WANT: the operator runs more than one copy of the backend
+        └─ need: every piece of work happens exactly once across all copies
+           ⟹ ADD: nothing yet — this is the obligation the rest of the chain discharges
+
+② WANT: a sync job runs once even though N copies could pick it up
+        └─ need: an arbiter that hands each unit of work to exactly one consumer
+           ⟹ ADD: the Redis list + BRPOP consumer
+              internal/infrastructure/queue/worker.go:83-129
+
+③ WANT: the nightly fires once even though N copies hold the same clock
+        └─ need: a scheduler is a PRODUCER — nothing downstream can arbitrate a tick
+                 that was never meant to exist, so exclusivity must happen before it
+           ⟹ ADD: a Redis lease per scheduler (§4.3 — NOT BUILT)
+
+④ WANT: both of the above in one deployable
+        └─ need: ② scales freely and ③ must not — one process cannot hold both rules
+           ⟹ ADD: the ROLE split, api | worker | scheduler (§4.1 — NOT BUILT)
+
+CONSUMER: the operator, who scales each role on its own axis and can reason about
+          what a second container of each would duplicate.
+```
+
+Step ③ is the load-bearing one and the reason the split is not arbitrary: **a consumer can
+be made safe after the fact, a producer cannot.** Write it with the cites filled in and the
+unbuilt steps marked, per the derivations skill.
+
+**MUST HAVE — `mutual-exclusion.md`.** What guarantees that two workers never rebuild one
+app's ledger at the same time — the lock, its TTL, the heartbeat, the steal, the recovery
+sweep, and the ownership token — as one chain, with what each ADD defends against and what
+breaks if it is removed.
+
+This is the derivation whose absence produced §4.11. `sync-pipeline.md` describes "locks and
+heartbeats" as part of one subsystem's story; nothing anywhere states the *exclusivity
+argument* end to end. Had it existed, the step whose ADD is `ForceReleaseLock` would have had
+to say what it defends — and the answer, "it unconditionally deletes a key it has not
+checked, two passes after the check", does not survive being written down. Revision 1
+instead asserted "correct" in a table row.
+
+**GOOD TO HAVE — `rate-limit-budget.md`.** How a Partner API call gets permission to leave
+the process: the configured rate, where it is overridden (`main.go:233` silently replaces the
+struct default), the per-org bucket, the burst coupling, the local-only 429 backoff, and the
+`childWaitTimeout` that is budgeted against all of it (`full_sync_processor.go:36-39`).
+
+Also traceable to a specific defect: the number appears in six places (two config, one struct
+literal, two developer docs, one code comment), **two of which are wrong** (§4.14a), and the
+timeout derived from it is never connected to it in any document. Revision 1 of this design
+read the wrong one. A chain ending in a `CONSUMER:` line that names `childWaitTimeout` makes
+§4.2.7's trap visible before it is built rather than after.
+
+**Per the derivations skill, each is reviewed by a fresh reader before it is published** —
+every derivation written for this repo so far has had a real defect found that way, and two
+of the three above exist precisely because revision 1 of this document asserted conclusions
+it had not derived.
+
+**Phasing.** `mutual-exclusion.md` goes in phase 1, alongside §4.11 — it is how the fix gets
+argued. `process-topology.md` goes in phase 2 with the split. `rate-limit-budget.md` goes in
+phase 3 with §4.2, and its §4.14a corrections land in phase 1 regardless.
+
+Index each in `docs/derivations/README.md` with the commit verified against, matching the
+existing table.
+
+---
+
 ## 5. What this does NOT deliver
 
 - **No availability improvement.** Postgres, Redis, nginx and the VPS are each single
@@ -561,17 +634,19 @@ In order, because the first two are prerequisites:
 8. §4.12 webhook dedupe + billing transaction *(schema change)*
 9. §4.14(a) the six stale documents — a wrong doc is what produced revision 1's wrong
    rate figure, so this is a defect, not housekeeping
+10. §4.15 `mutual-exclusion.md` — the derivation whose absence produced §4.11
 
 Per CLAUDE.md §5 these are separate commits, not one phase-sized change.
 
 **Phase 2 — role split.** §4.1, §4.3 leases, §4.4 `sent_notifications`, §4.8 one-shot
 migration job, §4.10 including the connection budget. End state:
 `api × 1`, `worker × 1`, `scheduler × N`. Topology is now N-capable.
-Closes with §4.14(b) for phase 2 and the `run diagram audit` pass.
+Closes with §4.14(b) for phase 2, §4.15 `process-topology.md`, and the
+`run diagram audit` pass.
 
 **Phase 3 — scale out.** §4.2 distributed rate limiter *(with §4.2.7's timeout
 re-derivation)*, nginx resolver work, then scale `api` and `worker` when something
-measured says to. §4.14(b) for phase 3.
+measured says to. §4.14(b) and §4.15 `rate-limit-budget.md` for phase 3.
 
 ---
 
@@ -645,6 +720,9 @@ the tree. Material changes:
 - **§4.14 added** on request — the specific documents this work made stale (six, with
   line numbers) and the per-phase doc/diagram updates. Two of the stale ones are why
   revision 1 quoted 4 req/s.
+- **§4.15 added** on request — three derivations, two of them must-have. The absence of
+  `mutual-exclusion.md` is traceable to §4.11 and the absence of `rate-limit-budget.md` to
+  the 4-vs-3 error, so they are filed as defects with a cause, not as documentation wishes.
 - Line-number corrections throughout: `main.go:946`/`:952`, `:979`/`:989`;
   `health.go:91`; `worker.go:231`/`:369`; `lock.go:63-68`/`:79-84`/`:96-103`;
   `shopify_partner_client.go:118`; `compose:45`.

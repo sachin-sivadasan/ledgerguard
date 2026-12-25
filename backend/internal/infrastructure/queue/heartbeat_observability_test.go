@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -46,7 +47,9 @@ func TestLockExtensionFailureIsObserved(t *testing.T) {
 	lost := make(chan uuid.UUID, 4)
 	wp.SetLockLostHookForTest(func(id uuid.UUID) { lost <- id })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	core, logs := observer.New(zap.ErrorLevel)
+	ctx := logging.ContextWithLogger(context.Background(), zap.New(core))
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go wp.heartbeatLoop(ctx, jobID, appID, syncType, "self-worker")
 
@@ -59,6 +62,83 @@ func TestLockExtensionFailureIsObserved(t *testing.T) {
 		t.Fatal("timed out waiting for the lock-lost hook to fire")
 	}
 	cancel() // stop the loop promptly so it doesn't keep firing after we assert
+
+	// The hook firing is not itself the observability fix — spec phase-1
+	// item 3 is about the LOGGING. Deleting the "lock lost: no longer the
+	// owner" Error call entirely would leave this test green on the hook
+	// alone, so assert the log entry explicitly too.
+	entries := logs.FilterLevelExact(zap.ErrorLevel).FilterMessageSnippet("lock lost")
+	if entries.Len() < 1 {
+		t.Fatalf("got %d error log entries containing %q, want at least 1: %+v",
+			entries.Len(), "lock lost", logs.All())
+	}
+	fields := entries.All()[0].ContextMap()
+	if fields["job_id"] != jobID.String() {
+		t.Errorf("job_id = %v, want %v", fields["job_id"], jobID.String())
+	}
+}
+
+// TestLockExtensionErrorIsLogged covers the sibling branch extend() has:
+// ExtendLockIfOwner itself failing (a Redis error), as opposed to running
+// fine and reporting a clean ownership loss (TestLockExtensionFailureIsObserved
+// above). Before this test, that branch ("lock extension failed") was pinned
+// by nothing at all — deleting it changed no test's outcome.
+func TestLockExtensionErrorIsLogged(t *testing.T) {
+	mr, client := setupMiniredis(t)
+
+	repo := newWorkerMockRepo()
+	lm := NewLockManager(client)
+	// Park the heartbeat ticker (1h) so only the lock-extension tick (fast)
+	// can fire during this test.
+	lm.SetIntervalsForTest(time.Hour, 20*time.Millisecond)
+	pt := NewProgressTracker(client, repo, 0, 0)
+	registry := NewProcessorRegistry()
+	wp := NewWorkerPool("test", RegularQueueKey, 1, client, repo, lm, pt, registry)
+
+	jobID := uuid.New()
+	appID := uuid.New()
+	syncType := "transaction_sync"
+
+	core, logs := observer.New(zap.ErrorLevel)
+	ctx := logging.ContextWithLogger(context.Background(), zap.New(core))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Fault-inject only the Lua EVAL/EVALSHA path ExtendLockIfOwner's
+	// script.Run uses, leaving the rest of Redis (including the initial
+	// beat()'s plain SET) working normally. Closing the whole connection
+	// (as TestHeartbeatErrorIsLogged does) made this test flaky: go-redis's
+	// own dial retries/backoff on a fully-closed connection ate a
+	// nondeterministic amount of the wait, sometimes consuming it before the
+	// 20ms lock-extension ticker got a turn.
+	mr.Server().SetPreHook(func(c *server.Peer, cmd string, args ...string) bool {
+		switch cmd {
+		case "EVAL", "EVALSHA":
+			c.WriteError("simulated redis error")
+			return true
+		}
+		return false
+	})
+
+	done := make(chan struct{})
+	go func() {
+		wp.heartbeatLoop(ctx, jobID, appID, syncType, "self-worker")
+		close(done)
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-done
+
+	entries := logs.FilterLevelExact(zap.ErrorLevel).FilterMessageSnippet("lock extension failed")
+	if entries.Len() < 1 {
+		t.Fatalf("got %d error log entries containing %q, want at least 1: %+v",
+			entries.Len(), "lock extension failed", logs.All())
+	}
+	fields := entries.All()[0].ContextMap()
+	if fields["job_id"] != jobID.String() {
+		t.Errorf("job_id = %v, want %v", fields["job_id"], jobID.String())
+	}
 }
 
 // TestHeartbeatErrorIsLogged: miniredis closed mid-flight makes the loop's

@@ -853,3 +853,40 @@ Noted while updating `docs/ER_current.puml` for the currency work — the ER dia
 the marker. Closing it is one migration plus a check that no code depends on the default. The
 backfill question is the same as 000056's and gets the same answer: a historical `'USD'` cannot
 be distinguished from the sentinel, so existing rows are not rewritten.
+
+### Recovery releases a lock by the job it names, not by the job that holds it
+
+`LockManager.ReleaseLockIfNoHeartbeat` (`backend/internal/infrastructure/queue/lock.go:134`)
+checks `heartbeatKey(jobID)` — the heartbeat of the job the sweep is *examining* — and then
+deletes `lockKey(appID, syncType)`. Those are different grains. Two `sync_jobs` rows sharing
+one `(appID, syncType)` lock key, one stale and one genuinely live, still end with the live
+one's lock deleted.
+
+**Reachable**, because `FindActiveByAppIDAndType` is a check-then-insert with no unique index
+on `sync_jobs` (see §4.5 of `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`),
+so two active rows for one app and type can exist.
+
+**Parked deliberately, 2026-12-25.** Closing it is not a code change at the call site: heartbeats
+are keyed by job id and the lock's *value* is a worker id, so Redis holds no holder→job mapping
+to consult. It needs a key redesign — store the job id in the lock value, or key the heartbeat
+by the lock — which carries the same weight as the fencing work the design doc defers for the
+same reason.
+
+**Honest scope of what phase 1 achieved here:** the window narrowed from "any recovery sweep can
+delete a live worker's lock" to "a sweep can do so only while a duplicate active job row exists
+for that app and type". It narrowed; it did not close.
+
+Found by the Task 3 implementer while running a mutation it was not asked to run, and confirmed
+by two independent reviewers.
+
+### `DeleteHeartbeat`'s error is discarded after a confirmed release
+
+`backend/internal/infrastructure/queue/recovery.go:301` — `_ = rs.lockManager.DeleteHeartbeat(...)`.
+Pre-existing, and left alone by the Task 3 fix that conditioned everything around it on the
+release outcome. A failed delete leaves a heartbeat key for a job recovery has already decided
+is dead, so for up to `heartbeatTTL` (20 minutes, `lock.go:14`) that job reads as alive to every
+`HasHeartbeat` caller — including the worker steal path — and cannot be reclaimed.
+
+Noted by the Task 3 re-review as out of scope for that round's findings. The fix is one error
+branch; the reason it is not in phase 1 is only that nothing pinned it and the round was already
+at its scope.

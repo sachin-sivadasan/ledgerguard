@@ -2525,12 +2525,15 @@ of `docs/superpowers/sdd/2026-12-25-multi-instance-phase1/`.
 `POST /api/v1/sync/{appID}` and `POST /sync/transactions/{appID}` reach
 `SyncHandler.SyncApp`/`SyncAllApps` → `SyncService.SyncApp` →
 `RebuildFromTransactions`, synchronously. `SyncService` holds no lock
-manager at all, and the handler was wired unconditionally in `main.go`,
-outside the `if !cfg.Queue.Enabled` block beneath it — so two concurrent
-requests (or one request racing a queued `transaction_sync`) could rebuild
-one app's ledger at once, with no precondition and no race window. Task 8
-already made `SyncScheduler` refuse to start over this exact property in
-`SyncService`; the HTTP route to the same service was never touched.
+manager at all, and the handler was built unconditionally in `main.go` —
+gated only on its own repository dependencies being present, never on
+`cfg.Queue.Enabled` (there was no `if !cfg.Queue.Enabled` block at that
+call site; corrected 2026-12-25, doc wave — an earlier version of this ADR
+invented one) — so two concurrent requests (or one request racing a queued
+`transaction_sync`) could rebuild one app's ledger at once, with no
+precondition and no race window. Task 8 already made `SyncScheduler` refuse
+to start over this exact property in `SyncService`; the HTTP route to the
+same service was never touched.
 
 Two fixes were possible: give `SyncService` the same `LockManager` the
 queue path uses, or refuse the route while the queue owns syncing.
@@ -2573,7 +2576,8 @@ confirming.
 
 ### Related finding, same review
 
-`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions`
+`demo_service.go:160` (corrected 2026-12-25, doc wave: was `:144`, a blank
+comment line two lines above the call) is a fourth unlocked `RebuildFromTransactions`
 caller, reachable via `POST /api/v1/demo` with no queue gate. Traced (not
 guessed): `DemoService.Enable` creates the demo app with `entity.NewApp`,
 which assigns a fresh `uuid.New()` ID on every call, so concurrent calls
@@ -2610,20 +2614,32 @@ check made the critical case (`queueEnabled=true,
 haveQueueSyncService=false, haveSyncService=true` — the Redis-down case)
 fail, want `refused`, got `direct`; restored after confirming.
 
-**The wiring itself is also now pinned**, closing a gap the first round's
-own mutation testing did not reach: `SyncHandler.queueEnabled` defaults to
-`false` on a bare struct, so deleting `main.go`'s
-`.WithQueueEnabled(cfg.Queue.Enabled)` call compiles and leaves every
-existing test green — the router tests build their own `SyncHandler` and
-call `WithQueueEnabled` directly, never exercising `main.go`'s wiring.
+**The wiring itself was also pinned at the time**, closing a gap the first
+round's own mutation testing did not reach: `SyncHandler.queueEnabled`
+defaulted to `false` on a bare struct, so deleting `main.go`'s
+`.WithQueueEnabled(cfg.Queue.Enabled)` call compiled and left every
+existing test green — the router tests built their own `SyncHandler` and
+called `WithQueueEnabled` directly, never exercising `main.go`'s wiring.
 `TestSyncHandlerIsWiredWithQueueEnabled`
 (`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`)
-parses `main.go` as an AST (same technique as
-`schema_boot_guard_test.go`), discovers the variable `NewSyncHandler`'s
-result was assigned to, and fails if that variable never calls
-`.WithQueueEnabled(...)` anywhere in `run()`. Mutation-checked: deleting
-the wiring line from `main.go` still builds; the AST guard fails; restored
-after confirming.
+parsed `main.go` as an AST (same technique as
+`schema_boot_guard_test.go`), discovered the variable `NewSyncHandler`'s
+result was assigned to, and failed if that variable never called
+`.WithQueueEnabled(...)` anywhere in `run()`. Mutation-checked at the time:
+deleting the wiring line from `main.go` still built; the AST guard failed;
+restored after confirming.
+
+**Superseded 2026-12-25 (doc wave, PR #183, commit `3151158`, "QueueOwnsSync
+is a required argument, not an optional setter").** The `WithQueueEnabled`
+setter no longer exists. `handler.NewSyncHandler` now takes
+`queueOwnsSync QueueOwnsSync` as a required positional constructor argument
+(`internal/interfaces/http/handler/sync.go:41`, `:47`), so a bare
+`*SyncHandler` can no longer exist with the unsafe default — the compiler
+enforces what the AST guard above only approximated. That guard test was
+retired for exactly this reason; its own comment now records why
+(`sync_handler_queue_wiring_guard_test.go:22-26`): "a guard that only
+approximates a compiler check is worth deleting once the compiler can do
+it."
 
 Also corrected: `unlocked_rebuild_test.go`'s original "queue disabled"
 test asserted only `Code != http.StatusConflict`, which a 401 (the actual

@@ -5466,3 +5466,83 @@ it. The fix for an over-broad claim is a narrower TRUE claim, not silence where 
 to be — silence reads as "nothing to say here," which is its own kind of wrong when the
 original sentence (the chain's length is self-justifying; the foundational step has a removal
 consequence) was carrying real information.
+
+### PR #183 doc wave — re-verifying every citation after an 11-commit fix wave
+
+A code-fix wave (`9cba155`..`7d0aa7c`, 11 commits) closed 4 CRITICAL + 10 IMPORTANT findings
+from a `/review-pr` sweep of this plan's own diff
+(`.superpowers/sdd/2026-12-25-multi-instance-phase1/pr-review-fix-report.md`) — including two
+of `mutual-exclusion.md`'s own open defects, D1 (`HasHeartbeat`'s discarded error, fixed
+`9fee5bd`) and half of D2 (`ReleaseLockIfNoHeartbeat`'s grain mismatch, fixed and renamed
+`ReleaseLockIfJobDead` in `7d0aa7c`). That moved nearly every line number this derivation and
+`DECISIONS.md` ADR-073 cited, and left the derivation asserting both "D1 is a live defect"
+(step ⑤) and "D1 is separately fixed" (the Task-12 section) in the same file.
+
+**Fixed, `docs/derivations/mutual-exclusion.md`:**
+- The self-contradiction: step ⑤'s "live defect" framing is now marked as a dated, superseded
+  snapshot pointing at the fix (commit `9fee5bd`), rather than silently rewritten.
+- `ReleaseLockIfNoHeartbeat` renamed to `ReleaseLockIfJobDead` everywhere it is mentioned
+  (every old-name mention kept where it documents history, corrected where it stated current
+  behaviour).
+- The now-asymmetric D2 finding: ⑦'s half of the job-grain-vs-lock-grain mismatch is closed
+  (the sweep now compares the lock's holder against the examined job's `WorkerID` before
+  deleting — `lock.go:167`); ⑤'s half (the steal) is not, and is now the sole surviving
+  instance, not "the worse of two." Every sentence that compared the two needed rewording.
+- The `main.go:328`/`:331-337` claim ("wired unconditionally... outside the
+  `if !cfg.Queue.Enabled` block") was wrong in substance: no such block exists at the
+  `NewSyncHandler` call site (`main.go:355-356`). `cfg.Queue.Enabled` is passed in as the
+  required `handler.QueueOwnsSync` constructor argument (`3151158`); the refusal is a
+  request-time check inside the handler, not a construction-time conditional.
+- Every other wrong-construct citation the fix wave's line shuffling produced: `lock.go:64-78`
+  → `:67-81` (`ReleaseLockIfOwner`), `worker.go:265`/`:268` → `:272`/`:281` (`HasHeartbeat`/
+  `StealLock`), `worker.go:299`/`:480` → `:549` via `releaseOwnedLock`/`cleanup()`,
+  `recovery.go:359-391`/`:372-391` → `:479-521` (`releaseIfDead`), `recovery.go:319-322` → the
+  correct `recoverStuckJobsImpl` pre-check at `:433-440`, `recovery.go:314` → `:427`
+  (`recoveryGracePeriod` check), `recovery.go:298-302` → `:411-415`
+  (`recoverOrphanedPendingImpl` call site), `lock.go:45-47` → `:48-50` (`sweepLeaseKey`, was
+  `cancelKey`), `lock.go:41-43` → `:44-46` (`cancelKey`, was `heartbeatKey`), `lock.go:223-237`
+  → `:253-261` (`IsCancelled`), `worker.go:450-459` → `:492` (the fencing comment), and the
+  spec citation `:589-602` → `:625-639` (§5's actual "No fencing" bullet).
+- A substance error beyond line drift: the CONSUMER paragraph said all seven processors call
+  `LockManager.IsCancelled` directly — they call `CheckCancelled` (which wraps it and logs a
+  read failure instead of silently continuing), confirmed by grepping all seven processor
+  files.
+- `sync_scheduler.go:48` (the refusal string citation) pointed at the doc comment, not the
+  `fmt.Errorf` call at `:58` — also fixed in the Go source's own self-referential comment
+  (`"fatal at the boot site (main.go:321)"` → `main.go:362-363`, the real `syncScheduler.Start`
+  call site that returns the error fatally).
+- `demo_service.go:144` (cited 5 times across this file and `DECISIONS.md`) is a blank comment
+  line; the real `RebuildFromTransactions` call is `:160`. Fixed in all five places.
+
+**Fixed, `DECISIONS.md` ADR-073:** the same "unconditional wiring" substance error, the same
+`demo_service.go:144`→`:160` fix, and a stale addendum describing an AST guard
+(`TestSyncHandlerIsWiredWithQueueEnabled`) that checked for a `.WithQueueEnabled(...)` setter
+call — that setter no longer exists (`3151158` made `QueueOwnsSync` a required constructor
+argument) and the guard test was retired, which its own updated comment now explains.
+
+**Fixed, developer docs:** `03-shopify-partner-integration.md:153` and
+`05-transaction-sync-engine.md:83` both said the effective Partner API rate limit "is 3" —
+narrowed to "defaults to 3," since `SHOPIFY_RATE_LIMIT_RPS` (`config.go:297`) can override it.
+
+**Verification:** `scripts/verify-citations.sh docs/derivations/mutual-exclusion.md` went from
+26 `ok`/9 `SUSPECT`/0 `MISSING` to 44 `ok`/13 `SUSPECT`/0 `MISSING`; every remaining `SUSPECT`
+is a deliberate citation of a comment (an explanation, a doc-comment-plus-function range, or a
+historical record of what an old, now-corrected citation used to say). `go build ./...` and
+`go test ./...` pass unchanged — only prose and one Go comment were touched.
+
+**Not touched, flagged for follow-up:** `verification.md`, `TEST_PLAN.md` and `future.md` still
+carry some of the same superseded citations (`demo_service.go:144`, `main.go:328`,
+`ReleaseLockIfNoHeartbeat`, `recovery.go:319-322`/`:372-391`) this wave fixed elsewhere — left
+alone to keep this wave's diff scoped and reviewable.
+
+**Two coordinator lessons from the `/review-pr` sweep that produced the fix wave this doc wave
+is reconciling against, worth keeping independent of this specific incident:**
+1. A citation guard that checks only presence (`MISSING`: does the file:line exist) rather than
+   accuracy (`SUSPECT`: is it the right construct) passed two full review rounds of this very
+   derivation while roughly a dozen citations silently resolved to the wrong function, field, or
+   comment. "The citation resolves" and "the citation is right" are different claims, and only
+   the second one is the point of citing a line at all.
+2. A text-slice deletion intended to remove one obsolete test function instead matched and
+   removed three, and nothing in CI caught it: deleting tests never fails a build or a test run
+   — the absence is silent by construction, so a deletion has to be verified by counting what's
+   left, not by watching `go test` stay green.

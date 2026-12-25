@@ -52,7 +52,7 @@ func NewSyncScheduler(
 // fx_rate), this one is guarded: it must refuse rather than start unsafely,
 // because it drives a pre-queue sync path with no lock manager. The refusal is
 // non-fatal *here* (never called if Queue.Enabled=true in production), but it is
-// fatal *at the boot site* (main.go:321), which is correct — booting without the
+// fatal *at the boot site* (main.go:362-363), which is correct — booting without the
 // nightly sync is the failure mode this guard exists to close.
 func (s *SyncScheduler) Start(ctx context.Context) error {
 	return fmt.Errorf("refusing to start sync scheduler: set QUEUE_ENABLED=true (default) or accept the risk — SyncService has no mutual exclusion for multi-instance use")

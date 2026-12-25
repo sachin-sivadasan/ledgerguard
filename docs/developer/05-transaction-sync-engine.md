@@ -80,8 +80,8 @@ SyncAllApps(partnerAccountID)
 | `ENCRYPTION_KEY` | — | Yes | AES-256-GCM key for decrypting stored access tokens |
 | `SYNC_INTERVAL` | 12h | No | Scheduled sync interval for background job |
 
-The Partner API client also respects Shopify's rate limit of 3 requests/second using an internal token bucket.
-> Corrected 2026-12-25: an earlier version said 4 requests/second — the struct default in `shopify_partner_client.go:48`. `main.go` applies `config.go`'s `RateLimitRPS` default of `3.0` unconditionally, so the effective limit is 3.
+The Partner API client also respects Shopify's rate limit, which **defaults** to 3 requests/second using an internal token bucket.
+> Corrected 2026-12-25: an earlier version said 4 requests/second — the struct default in `shopify_partner_client.go:48`. Narrowed again 2026-12-25 (doc wave): "the effective limit is 3" overclaimed — it is only the effective **default**; `SHOPIFY_RATE_LIMIT_RPS` (`config.go:297`) can override it at startup. `main.go` applies `config.go`'s `RateLimitRPS` default of `3.0` unconditionally absent that override.
 
 ## API Surface
 | Method | Endpoint | Auth | Description |

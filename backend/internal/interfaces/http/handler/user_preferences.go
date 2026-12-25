@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -407,7 +408,15 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 		return
 	}
 
-	err := h.upsertSyncWorkspace(r.Context(), user.ID, req.AutoSync, req.SyncFrequency, req.WorkspaceName, req.Currency, req.Timezone)
+	// Normalised at the WRITE, not only at the reads. Both read paths already
+	// normalise (C2, fix round 2), so junk here never reached a conversion --
+	// but a direct API client could still STORE an unsupported currency, and
+	// the echo below would hand it straight back as if it had been accepted.
+	// An unsupported value becomes "" (native), the same rule as
+	// ?display_currency=.
+	currency := normalizeDisplayCurrency(strings.TrimSpace(req.Currency))
+
+	err := h.upsertSyncWorkspace(r.Context(), user.ID, req.AutoSync, req.SyncFrequency, req.WorkspaceName, currency, req.Timezone)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to save settings")
 		return
@@ -419,7 +428,7 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 		"auto_sync":      req.AutoSync,
 		"sync_frequency": req.SyncFrequency,
 		"workspace_name": req.WorkspaceName,
-		"currency":       req.Currency,
+		"currency":       currency,
 		"timezone":       req.Timezone,
 	})
 }

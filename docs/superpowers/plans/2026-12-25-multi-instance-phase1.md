@@ -303,7 +303,7 @@ Message: `fix(queue): one sweep at a time, and stop re-enqueuing queued jobs`.
 **Files:**
 - Modify: `deploy/cohost/docker-compose.cohost.yml:33` (redis command), `:49`/`:12`/`:31` (add `stop_grace_period`)
 - Modify: `cmd/server/main.go:1230-1295` (shutdown order)
-- Test: `internal/infrastructure/config/deploy_guard_test.go` (in `backend/`, so `go test ./...` reaches it; the compose file is read at `../../../deploy/cohost/docker-compose.cohost.yml`)
+- Test: `internal/infrastructure/config/deploy_guard_test.go` (in `backend/`, so `go test ./...` reaches it; the compose file is read at `../../../../deploy/cohost/docker-compose.cohost.yml` — four levels, verified: three resolves to `backend/` and the file is at repo root)
 
 **Interfaces:**
 - Produces: nothing other tasks consume.

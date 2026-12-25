@@ -85,16 +85,39 @@ func run() error {
 	if err != nil {
 		zap.L().Warn("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")
+		// ADR-068: the schema guard below never runs on this path — there is
+		// no DB to run it against. That is not a silent bypass of the guard;
+		// it is a documented consequence of the (separate, earlier) decision
+		// to let the server boot without a database at all. Said plainly so
+		// a reader does not mistake "no DB" for "schema verified."
+		zap.L().Error("schema guard did not run: no database connection, so the schema was never checked against this binary")
 		db = nil
 	} else {
 		defer db.Close()
 		zap.L().Info("Connected to PostgreSQL")
 
 		// Run database migrations
+		if cfg.Database.MigrationsPath == "" {
+			// ADR-068: same bypass as the no-DB branch above, for the
+			// opposite reason — DB is reachable, but no migrations path was
+			// configured, so the migrator (and VerifyVersion) never run.
+			zap.L().Error("schema guard did not run: MigrationsPath is empty, so the schema was never checked against this binary")
+		}
 		if cfg.Database.MigrationsPath != "" {
-			migrator, err := persistence.NewMigrator(cfg.Database.DSN(), cfg.Database.MigrationsPath)
-			if err != nil {
-				zap.L().Warn("failed to initialize migrator", zap.Error(err))
+			// migratorErr deliberately does NOT reuse the function-scoped `err`
+			// name: run() shadows/reuses `err` for several non-fatal checks
+			// elsewhere (Firebase, etc.), and the AST boot guard
+			// (schema_boot_guard_test.go) matches `if <name> != nil` by
+			// variable name — a shared name would make it also inspect those
+			// unrelated, intentionally-non-fatal branches.
+			migrator, migratorErr := persistence.NewMigrator(cfg.Database.DSN(), cfg.Database.MigrationsPath)
+			if migratorErr != nil {
+				// Same policy as migrator.Up()/VerifyVersion below: a migrator
+				// that cannot even be constructed means the schema guard did
+				// not run, which is the exact defect this guard exists to
+				// close. Warn-and-continue let the process boot green having
+				// never checked its own schema.
+				return fmt.Errorf("failed to initialize migrator: %w", migratorErr)
 			} else {
 				migrateErr := migrator.Up()
 				var verifyErr error

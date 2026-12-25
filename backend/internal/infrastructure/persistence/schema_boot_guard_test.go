@@ -55,6 +55,7 @@ func TestMigrationFailureAbortsBootRatherThanWarning(t *testing.T) {
 	}{
 		{label: "migrator.Up()", method: "Up"},
 		{label: "(*Migrator).VerifyVersion", method: "VerifyVersion"},
+		{label: "persistence.NewMigrator", method: "NewMigrator"},
 	}
 
 	for _, c := range cases {
@@ -120,10 +121,20 @@ func discoverErrVarForMethodCall(t *testing.T, fn *ast.FuncDecl, method string) 
 			if !ok || sel.Sel.Name != method {
 				continue
 			}
-			if i >= len(assign.Lhs) {
+			// lhsIdx is the Lhs slot holding this call's error result. When
+			// len(Rhs) == len(Lhs), each Rhs lines up 1:1 with its Lhs (i
+			// works directly). But a single call returning multiple values
+			// (e.g. `x, err := f()`) is ONE Rhs entry feeding several Lhs
+			// entries — by Go idiom the error is the LAST return value, i.e.
+			// the last Lhs slot.
+			lhsIdx := i
+			if len(assign.Rhs) == 1 && len(assign.Lhs) > 1 {
+				lhsIdx = len(assign.Lhs) - 1
+			}
+			if lhsIdx >= len(assign.Lhs) {
 				continue
 			}
-			ident, ok := assign.Lhs[i].(*ast.Ident)
+			ident, ok := assign.Lhs[lhsIdx].(*ast.Ident)
 			if !ok {
 				continue
 			}
@@ -216,6 +227,162 @@ func isLoggingExprStmt(stmt ast.Stmt) bool {
 	found := false
 	ast.Inspect(call.Fun, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok && (id.Name == "zap" || id.Name == "logging") {
+			found = true
+		}
+		return true
+	})
+	return found
+}
+
+// TestSchemaGuardBypassesAreLoggedAtError pins NON-BLOCKING finding 2 from the
+// whole-branch review: the schema guard (migrator.Up + VerifyVersion) never
+// runs at all when either (a) the database connection failed, or (b)
+// MigrationsPath is configured empty. Both are legitimate, pre-existing
+// operational paths (the server deliberately boots without a DB, and an
+// unconfigured migrations path is a valid deployment choice) — this task
+// does not change that boot behaviour. What it fixes is that NEITHER bypass
+// used to leave any trace: an operator reading logs from a host that never
+// verified its schema would see nothing unusual.
+//
+// The chosen policy is "log at Error, keep booting" rather than "refuse to
+// boot" in either case, because refusing to boot without a DB connection (or
+// without a migrations path) would reverse an already-deliberate decision
+// made elsewhere in run() ("Server will start without database connection").
+// This guard only pins that each bypass is now loud.
+func TestSchemaGuardBypassesAreLoggedAtError(t *testing.T) {
+	root := repoRootFromPersistence(t)
+	path := filepath.Join(root, "backend", "cmd", "server", "main.go")
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse main.go: %v", err)
+	}
+
+	run := findFunc(file, "run")
+	if run == nil {
+		t.Fatal("found no top-level func run() in main.go")
+	}
+
+	// Case 1: the `if err != nil { ... }` branch following the
+	// persistence.NewPostgresDB(...) call (the "no DB connection" bypass).
+	dbConnectIf := findIfFollowingCallAssign(run, "NewPostgresDB")
+	if dbConnectIf == nil {
+		t.Fatal("found no if-statement guarding the error from persistence.NewPostgresDB(...) " +
+			"inside run() — discovery has drifted or the call was removed/restructured")
+	}
+	if !blockHasErrorLog(dbConnectIf.Body) {
+		t.Error("the branch taken when the database connection fails does not log at Error " +
+			"level — the schema guard silently never runs on this path and nothing says so")
+	}
+
+	// Case 2: the `if cfg.Database.MigrationsPath == "" { ... }` branch.
+	emptyPathIf := findIfOnEmptyMigrationsPath(run)
+	if emptyPathIf == nil {
+		t.Fatal("found no `if ... MigrationsPath == \"\"` branch inside run() — discovery has " +
+			"drifted or the check was removed/restructured")
+	}
+	if !blockHasErrorLog(emptyPathIf.Body) {
+		t.Error("the branch taken when MigrationsPath is empty does not log at Error level — " +
+			"the schema guard silently never runs on this path and nothing says so")
+	}
+}
+
+// findIfFollowingCallAssign finds the AssignStmt whose RHS calls a function
+// or method named method, then returns the very next statement in the same
+// block if it is an *ast.IfStmt (the idiomatic `x, err := f(); if err != nil`
+// pairing this codebase uses throughout run()).
+func findIfFollowingCallAssign(fn *ast.FuncDecl, method string) *ast.IfStmt {
+	var found *ast.IfStmt
+	ast.Inspect(fn, func(n ast.Node) bool {
+		block, ok := n.(*ast.BlockStmt)
+		if !ok {
+			return true
+		}
+		for i, stmt := range block.List {
+			assign, ok := stmt.(*ast.AssignStmt)
+			if !ok {
+				continue
+			}
+			callsMethod := false
+			for _, rhs := range assign.Rhs {
+				call, ok := rhs.(*ast.CallExpr)
+				if !ok {
+					continue
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == method {
+					callsMethod = true
+				}
+			}
+			if !callsMethod {
+				continue
+			}
+			if i+1 < len(block.List) {
+				if ifStmt, ok := block.List[i+1].(*ast.IfStmt); ok {
+					found = ifStmt
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// findIfOnEmptyMigrationsPath finds the `if <expr>.MigrationsPath == ""`
+// statement inside fn, regardless of the receiver expression's exact shape.
+func findIfOnEmptyMigrationsPath(fn *ast.FuncDecl) *ast.IfStmt {
+	var found *ast.IfStmt
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
+		if !ok || bin.Op != token.EQL {
+			return true
+		}
+		sel, ok := bin.X.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "MigrationsPath" {
+			return true
+		}
+		lit, ok := bin.Y.(*ast.BasicLit)
+		if !ok || lit.Value != `""` {
+			return true
+		}
+		found = ifStmt
+		return true
+	})
+	return found
+}
+
+// blockHasErrorLog reports whether block contains an expression statement
+// calling some chain ending in .Error(...) — e.g. zap.L().Error(...) or
+// logging.FromContext(ctx).Error(...) — anywhere at its top level or nested
+// if/else branches (not descending into func literals).
+func blockHasErrorLog(block *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(block, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		// Only a top-level EXPRESSION STATEMENT counts as "the log call" —
+		// not any nested CallExpr. zap.L().Warn("...", zap.Error(err)) also
+		// contains a CallExpr whose Fun selector is named "Error" (the
+		// zapcore.Field constructor zap.Error, an ARGUMENT, not a log call),
+		// and a naive ast.Inspect over every CallExpr would wrongly treat a
+		// plain Warn call carrying a wrapped error as if it were an Error-level
+		// log line.
+		exprStmt, ok := n.(*ast.ExprStmt)
+		if !ok {
+			return true
+		}
+		call, ok := exprStmt.X.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if ok && sel.Sel.Name == "Error" {
 			found = true
 		}
 		return true

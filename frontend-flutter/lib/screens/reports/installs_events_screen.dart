@@ -46,8 +46,10 @@ class _InstallsEventsScreenState extends State<InstallsEventsScreen>
       _error = null;
     });
     try {
-      final page =
-          await installs.fetchEventsPage(limit: _pageSize, offset: _offset);
+      final page = await installs.fetchEventsPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -108,8 +110,9 @@ class _InstallsEventsScreenState extends State<InstallsEventsScreen>
     final total = report.eventsTotal;
     final rows = report.events;
     final theme = Theme.of(context);
-    final secondary =
-        theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: LgColors.textSecondary,
+    );
     final to = _offset + rows.length;
 
     return LgPaginatedTable(

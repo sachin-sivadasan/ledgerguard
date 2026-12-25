@@ -109,20 +109,31 @@ class ReportsScreen extends StatelessWidget {
         'Active paying merchants',
         route: '/reports/active-customers',
       ),
-      _ReportEntry('Customer Insights', 'Segment by revenue, risk and plan',
-          route: '/reports/customer-insights'),
+      _ReportEntry(
+        'Customer Insights',
+        'Segment by revenue, risk and plan',
+        route: '/reports/customer-insights',
+      ),
     ]),
     _ReportCategory('Guard', Icons.verified_user_outlined, [
-      _ReportEntry('Fee Audit', 'Verify Shopify fee calculations',
-          route: '/reports/fee-audit'),
+      _ReportEntry(
+        'Fee Audit',
+        'Verify Shopify fee calculations',
+        route: '/reports/fee-audit',
+      ),
       _ReportEntry('Payout Accuracy', 'Reconcile expected vs actual payouts'),
-      _ReportEntry('Ledger Reconciliation', 'Cross-check the rebuilt ledger',
-          route: '/reports/ledger-reconciliation'),
+      _ReportEntry(
+        'Ledger Reconciliation',
+        'Cross-check the rebuilt ledger',
+        route: '/reports/ledger-reconciliation',
+      ),
     ]),
     _ReportCategory('Mobile', Icons.smartphone_outlined, [
-      _ReportEntry('Mobile Ratings & Reviews',
-          'App Store + Google Play ratings',
-          route: '/reports/mobile-reviews'),
+      _ReportEntry(
+        'Mobile Ratings & Reviews',
+        'App Store + Google Play ratings',
+        route: '/reports/mobile-reviews',
+      ),
     ]),
   ];
 

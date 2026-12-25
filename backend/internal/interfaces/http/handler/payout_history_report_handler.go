@@ -209,7 +209,7 @@ func buildPayoutHistoryReport(ctx context.Context, txs []*entity.Transaction) pa
 	}
 
 	return payoutHistoryReport{
-		Currency:       earningsCurrency(txs), // default USD + first non-empty (shared helper)
+		Currency:       earningsCurrency(txs), // first non-empty, else "" -- never USD (shared helper)
 		TotalPaidCents: totalPaidCents,
 		PayoutCount:    payoutCount,
 		AvgPayoutCents: avgPayoutCents,

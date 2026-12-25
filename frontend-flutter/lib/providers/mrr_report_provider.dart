@@ -2,9 +2,16 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import '../core/date_range.dart';
 import '../services/mrr_report_service.dart';
+import 'settings_provider.dart';
 
 class MrrReportProvider extends ChangeNotifier {
   final MrrReportService _service;
+
+  // Optional, like other provider-to-provider wiring here — nil in tests
+  // that don't need the currency preference. Listened to so a changed
+  // preference refreshes the report without an app restart.
+  final SettingsProvider? _settings;
+  String? _lastAppliedCurrency;
 
   bool _isLoading = false;
   String? _error;
@@ -15,7 +22,20 @@ class MrrReportProvider extends ChangeNotifier {
 
   MrrReport? _report;
 
-  MrrReportProvider(this._service);
+  MrrReportProvider(this._service, [this._settings]) {
+    _lastAppliedCurrency = _settings?.currency ?? '';
+    _settings?.addListener(_onSettingsChanged);
+  }
+
+  void _onSettingsChanged() {
+    final currency = _settings?.currency ?? '';
+    if (currency == _lastAppliedCurrency) return;
+    _lastAppliedCurrency = currency;
+    final appId = _selectedAppId;
+    if (appId != null) {
+      loadReport(appId);
+    }
+  }
 
   bool get isLoading => _isLoading;
   String? get error => _error;
@@ -55,7 +75,10 @@ class MrrReportProvider extends ChangeNotifier {
     final range = resolveDateRange(_dateRange, DateTime.now());
     try {
       _report = await _service.fetchReport(appId,
-          from: range.from, to: range.to, cancelToken: token);
+          from: range.from,
+          to: range.to,
+          displayCurrency: _settings?.currency ?? '',
+          cancelToken: token);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
         // A newer load superseded this one and will manage loading state.
@@ -66,6 +89,10 @@ class MrrReportProvider extends ChangeNotifier {
       } else if (e.response?.statusCode == 503) {
         _isServiceUnavailable = true;
         _error = 'Service temporarily unavailable.';
+        // See DashboardProvider's loadMetrics for why (fix round 2, I3): a
+        // stale successful report must not remain readable once the screen
+        // is supposed to be gated on isServiceUnavailable.
+        _report = null;
       } else {
         _error = e.message ?? e.toString();
       }
@@ -86,7 +113,13 @@ class MrrReportProvider extends ChangeNotifier {
     final appId = _selectedAppId;
     if (appId == null) return Future.value(null);
     final range = resolveDateRange(_dateRange, DateTime.now());
-    return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
+    return _service.fetchCsvBytes(appId,
+        from: range.from, to: range.to, displayCurrency: _settings?.currency ?? '');
   }
 
+  @override
+  void dispose() {
+    _settings?.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
 }

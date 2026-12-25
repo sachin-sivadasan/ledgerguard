@@ -63,7 +63,7 @@ class PayoutScheduleReport {
             .toList() ??
         [];
     return PayoutScheduleReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       upcomingPayoutCents: (json['upcomingPayoutCents'] as num?)?.toInt() ?? 0,
       pendingCents: (json['pendingCents'] as num?)?.toInt() ?? 0,
       nextPayoutDate: json['nextPayoutDate'] as String? ?? '',
@@ -74,7 +74,7 @@ class PayoutScheduleReport {
   }
 
   static PayoutScheduleReport empty() => PayoutScheduleReport(
-        currency: 'USD',
+        currency: '',
         upcomingPayoutCents: 0,
         pendingCents: 0,
         nextPayoutDate: '',

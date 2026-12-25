@@ -5285,3 +5285,97 @@ is logged, not reattempted, because the local sign-out has already happened by t
 Protects the unattended device. **Not** token theft — a stolen token never goes idle; that is
 covered by the one-hour token lifetime and the revoke. Firebase as a second policy source was
 considered and rejected (`future.md`).
+
+---
+
+## 2026-12-25 — Currency display: the whole-branch fix wave
+
+Plan: `docs/superpowers/plans/2026-12-25-currency-display.md`. The twenty commits that built
+the feature were each reviewed in isolation and each came out clean. The three defects below
+lived in the **seams** between tasks — every one of them was created by one commit and made
+visible or harmful by another.
+
+### C1 — the dashboard's default response named no currency at all
+
+`GetMetricsByPeriod` declared `currency` as `omitempty` and set it only when converting. Three
+commits later, Flutter was switched to call `/metrics` always. So natively — **the default for
+every user** — the response carried no currency, Dart fell back to `''`, and
+`formatMoneyCentsWhole` rendered the whole dashboard's money with no symbol. Worse than the
+hardcoded `$` the branch had just removed, and neither commit was wrong on its own.
+
+Compounding it, migration 000057 had added `daily_metrics_snapshot.currency` two commits
+earlier and **nothing read it**. Both metrics handlers re-inferred the unit from the
+subscriptions, and five shipped comments asserted the column did not exist — referring to a
+migration that was commit 2 of the same branch.
+
+`entity.MetricsSummary` now carries `Currency`, filled from the same snapshot row the
+point-in-time figures come from. `currency` is emitted unconditionally; `rate_date`/`source`
+stay conditional because they describe a conversion that may not have happened. The
+subscriptions are now only the **mixed-currency detector** (one column cannot express a mixed
+set) and the fallback for rows written before 000057, which the engine labelled by the same
+rule — not a second, disagreeing source of truth.
+
+### C2 — the synced pairs and the offered currencies were two lists
+
+Synced: `USD/INR`, `EUR/INR`, `USD/EUR`. Offered: native, USD, INR. `Converter` does a direct
+pair lookup with **no inversion**, so this had drifted in both directions: `USD/EUR` was
+fetched on every tick and read by nothing, and `EUR→USD` was never fetched at all — a
+EUR-settled partner choosing USD got a permanent 503 presented as "Service temporarily
+unavailable. Retrying…".
+
+`currency.DisplayCurrencies` and `currency.SettlementCurrencies` are now the one definition and
+`SyncPairs()` is their cross product minus identity. Identity is excluded because `Converter`
+short-circuits it without a rate — which is how `USD/EUR` came to exist in the first place.
+
+**The tests are the fix, more than the pair list is.** Three of them fail the moment the sets
+stop agreeing, whichever one moves — including one that parses the Flutter dropdown's source,
+because that is the third copy of the list and the one a user actually picks from, and Go
+cannot import it.
+
+Inversion in the converter was considered and rejected: it still needs the pair enumerated in
+one direction, so it moves the divergence rather than removing it.
+
+### C3 — the forecast card labelled native figures with the converted currency
+
+`dashboard_screen.dart` formatted the forecast with `dp.currency` — the display currency of the
+KPI cards. The forecast endpoint is deliberately excluded from conversion (ADR-067 §7), so with
+INR selected a native-USD forecast rendered as ₹. The MRR trend chart below it had the same
+shape: unconverted data under converted headline cards.
+
+**Marked, not hidden.** A display preference must not change *which* data you can see — the
+same rule that rejected routing the dashboard to `/metrics/latest` when converting. The
+forecast and trend endpoints now report their own native `currency` (from the latest snapshot
+in the series), the forecast card formats with it, and both cards title themselves "— native"
+with an explicit note while a conversion is active. Natively nothing is marked, because there
+is nothing to distinguish.
+
+### I3 — the DATE column showed the record-insert date
+
+`buildEarningsCharges` rendered `tx.CreatedAt`. The ledger rebuilds from scratch on every sync,
+so every DATE clustered at sync time — while the RATE DATE column this branch added **beside
+it** comes from `tx.TransactionDate` and spans years. Two adjacent columns on the same row,
+visibly contradicting each other. The bug was years old; the branch is what made it
+unignorable.
+
+Now `TransactionDate` with a `CreatedAt` fallback, and the sort keys on the same field. The
+fixture's four dates order the rows one way by `CreatedAt` and the other way by
+`TransactionDate`, so the test separates the displayed value from the sort key.
+
+### Comments that stated the inverse of the code
+
+Five doc comments said the report helpers default to `"USD"` directly above bodies returning
+`""`. `report_currency.go` claimed to *replace* three helpers it actually *wraps* — which
+matters if you go looking for them. Three places still named `DistinctCurrencies`, renamed to
+`CurrencyBreakdown`. Six denied `daily_metrics_snapshot.currency` exists.
+
+One guard got stronger as a side effect: moving the display-currency list out of
+`currency_display.go` left that file with no currency literal, so its exemption in
+`TestNoHandlerFabricatesACurrency` was removed — the second IOU that guard has been able to
+collect rather than carry.
+
+### Recorded, not fixed
+
+`future.md` gained four items: the preference is global but three surfaces honour it; F27 now
+503s converted and silently 200s native over the same dataset; conversion cannot reach before
+2024-01-01 so one pre-2024 charge 503s a whole earnings report; and a settlement currency
+outside the hand-maintained list refuses with nothing telling the operator to extend it.

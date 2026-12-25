@@ -164,9 +164,16 @@ void main() async {
 
   // Create providers (kept as local vars for coordinator wiring)
   final appsProvider = AppsProvider(appService, userPreferencesService);
+
+  // Created ahead of the providers below (rather than inline via `create:`,
+  // as it was before) so Dashboard/MRR/Earnings can hold a reference and
+  // reload when the display-currency preference changes.
+  final settingsProvider = SettingsProvider(userPreferencesService);
+
   final dashboardProvider = DashboardProvider(
     metricsService,
     userPreferencesService,
+    settingsProvider,
   );
   final subscriptionProvider = SubscriptionProvider(subscriptionService);
   final storeProvider = StoreProvider(storeService, subscriptionService);
@@ -185,7 +192,7 @@ void main() async {
   final payoutHistoryProvider = PayoutHistoryProvider(payoutHistoryService);
   final installsProvider = InstallsProvider(installsService);
   final netNewSubsProvider = NetNewSubsProvider(netNewSubsService);
-  final mrrReportProvider = MrrReportProvider(mrrReportService);
+  final mrrReportProvider = MrrReportProvider(mrrReportService, settingsProvider);
   final activeCustomersProvider = ActiveCustomersProvider(
     activeCustomersService,
   );
@@ -202,7 +209,8 @@ void main() async {
   final reviewsProvider = ReviewsProvider(reviewsService);
   final analyticsProvider = AnalyticsProvider(metricsService, earningsService);
   final earningsProvider = EarningsProvider(earningsService);
-  final earningsReportProvider = EarningsReportProvider(earningsReportService);
+  final earningsReportProvider =
+      EarningsReportProvider(earningsReportService, settingsProvider);
   final insightsProvider = InsightsProvider(insightsService);
   final webhookProvider = WebhookProvider();
 
@@ -261,9 +269,7 @@ void main() async {
         ChangeNotifierProvider(
           create: (_) => SyncStatusProvider(syncStatusService),
         ),
-        ChangeNotifierProvider(
-          create: (_) => SettingsProvider(userPreferencesService),
-        ),
+        ChangeNotifierProvider.value(value: settingsProvider),
         ChangeNotifierProvider(
           create: (_) => OrganizationProvider(
             organizationService,

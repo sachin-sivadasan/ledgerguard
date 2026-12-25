@@ -159,11 +159,8 @@ func planRenewalRate(safeCount, total int) float64 {
 // making it equal the last trend point; 0 when there is no snapshot in range.
 func buildRetentionReport(ctx context.Context, subs []*entity.Subscription, plans []retentionPlan, latest *entity.DailyMetricsSnapshot) retentionReport {
 	var retainedMrrCents int64
-	currency := "USD"
+	currency := reportCurrencyFromSubs(subs)
 	for _, s := range subs {
-		if currency == "USD" && s.Currency != "" {
-			currency = s.Currency
-		}
 		if s.RiskState == valueobject.RiskStateSafe {
 			retainedMrrCents += s.MRRCents()
 		}

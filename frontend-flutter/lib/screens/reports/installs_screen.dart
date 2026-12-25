@@ -194,9 +194,9 @@ class _InstallsScreenState extends State<InstallsScreen> with DataLoadingMixin {
             const SizedBox(height: LgSpacing.s400),
             Text(
               'From RELATIONSHIP_INSTALLED / RELATIONSHIP_UNINSTALLED events. Net = installs − uninstalls.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],
@@ -354,11 +354,15 @@ class _LifecycleRow extends StatelessWidget {
       children: [
         Text(
           'Install lifecycle',
-          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
         ),
         Text(
           'All-time snapshot across every store — independent of the date range above.',
-          style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: LgColors.textSecondary,
+          ),
         ),
         const SizedBox(height: LgSpacing.s400),
         if (LgBreakpoints.isMobile(context))
@@ -402,7 +406,9 @@ class _ConversionCard extends StatelessWidget {
       children: [
         Text(
           'Install → Paid conversion',
-          style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: LgColors.textSecondary,
+          ),
         ),
         const SizedBox(height: LgSpacing.s200),
         Row(
@@ -420,7 +426,9 @@ class _ConversionCard extends StatelessWidget {
             Flexible(
               child: Text(
                 '${conv.paid} of ${conv.installs} installs became paying',
-                style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: LgColors.textSecondary,
+                ),
               ),
             ),
           ],
@@ -443,7 +451,12 @@ class _ConversionCard extends StatelessWidget {
                 Align(alignment: Alignment.centerLeft, child: funnelButton),
               ],
             )
-          : Row(children: [Expanded(child: headline), funnelButton]),
+          : Row(
+              children: [
+                Expanded(child: headline),
+                funnelButton,
+              ],
+            ),
     );
   }
 }

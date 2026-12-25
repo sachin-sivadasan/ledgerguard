@@ -75,7 +75,7 @@ class ReconReport {
   });
 
   factory ReconReport.fromJson(Map<String, dynamic> json) => ReconReport(
-        currency: json['currency'] as String? ?? 'USD',
+        currency: json['currency'] as String? ?? '',
         totalGrossCents: (json['total_gross_cents'] as num?)?.toInt() ?? 0,
         totalNetCents: (json['total_net_cents'] as num?)?.toInt() ?? 0,
         totalRevenueShareCents:
@@ -94,7 +94,7 @@ class ReconReport {
       );
 
   static ReconReport empty() => const ReconReport(
-        currency: 'USD',
+        currency: '',
         totalGrossCents: 0,
         totalNetCents: 0,
         totalRevenueShareCents: 0,

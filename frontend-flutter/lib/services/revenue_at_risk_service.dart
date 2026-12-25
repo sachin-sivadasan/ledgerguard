@@ -102,7 +102,7 @@ class RevenueAtRiskReport {
             .toList() ??
         [];
     return RevenueAtRiskReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       totalAtRiskCents: (json['totalAtRiskCents'] as num?)?.toInt() ?? 0,
       recoverableCents: (json['recoverableCents'] as num?)?.toInt() ?? 0,
       oneCycleCents: (byState['oneCycleCents'] as num?)?.toInt() ?? 0,
@@ -122,7 +122,7 @@ class RevenueAtRiskReport {
   }
 
   static RevenueAtRiskReport empty() => RevenueAtRiskReport(
-        currency: 'USD',
+        currency: '',
         totalAtRiskCents: 0,
         recoverableCents: 0,
         oneCycleCents: 0,

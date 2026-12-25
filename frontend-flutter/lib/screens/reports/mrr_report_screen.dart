@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../core/format/money.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
 import '../../providers/apps_provider.dart';
@@ -176,6 +177,15 @@ class _MrrReportScreenState extends State<MrrReportScreen>
             if (hasData) const SizedBox(height: LgSpacing.s300),
           ],
           if (hasData) _HeroRow(report: report, currency: currency),
+          if (hasData && formatRateDateLabel(report.rateDate).isNotEmpty) ...[
+            const SizedBox(height: LgSpacing.s200),
+            Text(
+              formatRateDateLabel(report.rateDate),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+            ),
+          ],
           const SizedBox(height: LgSpacing.s600),
           if (!hasData)
             const LgEmptyState(

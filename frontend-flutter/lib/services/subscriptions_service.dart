@@ -63,7 +63,7 @@ class SubscriptionsReport {
 
   factory SubscriptionsReport.fromJson(Map<String, dynamic> json) {
     return SubscriptionsReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       activeSubs: (json['activeSubs'] as num?)?.toInt() ?? 0,
       activeMrrCents: (json['activeMrrCents'] as num?)?.toInt() ?? 0,
       arpuCents: (json['arpuCents'] as num?)?.toInt() ?? 0,
@@ -77,7 +77,7 @@ class SubscriptionsReport {
   }
 
   static SubscriptionsReport empty() => SubscriptionsReport(
-        currency: 'USD',
+        currency: '',
         activeSubs: 0,
         activeMrrCents: 0,
         arpuCents: 0,

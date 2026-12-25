@@ -1594,4 +1594,108 @@ note over DCS
   → faster sync, less API pressure
 end note
 
+== FX Rate Sync (watermark-driven, background only) ==
+
+participant "FXRateScheduler" as FXSched
+participant "Frankfurter (ECB)" as FX
+database "PostgreSQL" as DB2
+
+note over FXSched
+  Every 6 hours, and on boot. NOT a target-hour job: the other
+  schedulers keep lastRunDate in memory and only fire when
+  now.Hour() == target, so a restart inside that hour re-runs and an
+  outage across it skips the day. Catch-up sync survives that via
+  lookbackDays; an append-only rate table does not -- a skipped day
+  is a permanent hole. ADR-067.
+end note
+
+loop for each pair derived from the supported display currencies
+    FXSched -> DB2: SELECT MAX(rate_date) WHERE base=? AND quote=?
+    DB2 --> FXSched: watermark, or none
+
+    alt no watermark (first ever run)
+        FXSched -> FXSched: from = fxRateFloorDate (2005-01-01)
+    else
+        FXSched -> FXSched: from = watermark + 1 day
+    end
+
+    alt from > today (already current)
+        note right of FXSched
+          Silent. The common case, and a log line here would
+          drown the ones that matter.
+        end note
+    else
+        FXSched -> FX: GET /v1/<from>..<today>?base=&symbols=
+        note right of FX
+          Weekends and holidays are ABSENT from the response,
+          not carried forward. Each row is keyed off the
+          RESPONSE's own date -- the API answers a date it has
+          no rate for with the nearest EARLIER one, silently,
+          so keying off the requested date would make every
+          staleness check compare a date to itself.
+        end note
+        FX --> FXSched: { rates: { "2026-12-24": { INR: 92.89 }, ... } }
+        FXSched -> DB2: INSERT INTO fx_rates ... ON CONFLICT DO NOTHING
+        note right of DB2
+          Append-only. observed_at is in the primary key, so a
+          corrected rate is a NEW ROW and a re-run of an already
+          -held range inserts nothing.
+        end note
+    end
+end
+
+== Converted Report Request (?display_currency=INR) ==
+
+actor Developer as Dev3
+participant "Client App" as App3
+participant "API Server" as API3
+database "PostgreSQL" as DB3
+
+Dev3 -> App3: Settings: display currency = INR
+App3 -> API3: GET /api/v1/apps/{id}/reports/earnings?display_currency=INR
+
+API3 -> DB3: Load transactions for the range
+DB3 --> API3: rows (each with its own currency)
+
+API3 -> API3: CurrencyBreakdown(txs)
+
+alt any row has no currency, or rows disagree
+    API3 --> App3: 503 \n"this report mixes more than one source currency"
+    note right of API3
+      Refuses BEFORE converting anything. A partial or
+      re-priced report is worse than no report, and a figure
+      labelled INR that is actually USD is the worst outcome
+      in this feature.
+    end note
+else one known source currency
+    loop for each charge
+        API3 -> DB3: newest rate for (USD,INR) on or before THIS row's transaction_date
+        DB3 --> API3: rate + its real rate_date
+
+        alt no rate, or older than 10 days
+            API3 --> App3: 503 "exchange rate unavailable"
+            note right of API3
+              Never a fallback to native figures. Frankfurter
+              answers an out-of-range date with the nearest
+              earlier rate and no warning, so without this
+              bound a dead sync job serves March's rate in
+              December and every figure looks current.
+            end note
+        else
+            API3 -> API3: ConvertFlow at the row's own date
+        end
+    end
+    API3 --> App3: 200 \n{ charges: [ { ..., rateDate } ], source }
+    note right of App3
+      Each row carries the rate_date that produced it -- rows
+      genuinely differ, because a charge converts at the last
+      trading day on or before its own date. MRR and the
+      dashboard use ConvertAtPeriodEnd instead: ONE rate for
+      the period, because a run-rate priced in as many
+      historical rates as there are stores moves when a
+      billing day rolls over rather than when anything
+      happened.
+    end note
+end
+
 @enduml

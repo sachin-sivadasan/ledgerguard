@@ -76,7 +76,7 @@ class RetentionReport {
 
   factory RetentionReport.fromJson(Map<String, dynamic> json) {
     return RetentionReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       renewalRate:
           ((json['renewalRate'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0),
       retainedMrrCents: (json['retainedMrrCents'] as num?)?.toInt() ?? 0,
@@ -95,7 +95,7 @@ class RetentionReport {
   }
 
   static RetentionReport empty() => RetentionReport(
-        currency: 'USD',
+        currency: '',
         renewalRate: 0,
         retainedMrrCents: 0,
         reactivations: 0,

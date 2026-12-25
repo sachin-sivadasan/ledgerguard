@@ -514,9 +514,7 @@ class _StoresTable extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: TextButton(
               onPressed: () => context.go('/reports/revenue-at-risk/stores'),
-              child: Text(
-                'View all ${report.storesTotal} at-risk stores  →',
-              ),
+              child: Text('View all ${report.storesTotal} at-risk stores  →'),
             ),
           ),
         ],

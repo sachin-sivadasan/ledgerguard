@@ -90,7 +90,7 @@ class NetNewSubsReport {
             .toList() ??
         [];
     return NetNewSubsReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       newSubs: (json['newSubs'] as num?)?.toInt() ?? 0,
       churned: (json['churned'] as num?)?.toInt() ?? 0,
       net: (json['net'] as num?)?.toInt() ?? 0,
@@ -106,7 +106,7 @@ class NetNewSubsReport {
   }
 
   static NetNewSubsReport empty() => NetNewSubsReport(
-        currency: 'USD',
+        currency: '',
         newSubs: 0,
         churned: 0,
         net: 0,

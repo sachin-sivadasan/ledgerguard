@@ -257,11 +257,8 @@ func buildStores(subs []*entity.Subscription, now time.Time) []revenueAtRiskStor
 func buildReport(subs []*entity.Subscription, stores []revenueAtRiskStore) revenueAtRiskReport {
 	var oneCycleCents, twoCycleCents int64
 	var oneCycleCount, twoCycleCount int
-	currency := "USD"
+	currency := reportCurrencyFromSubs(subs)
 	for _, s := range subs {
-		if currency == "USD" && s.Currency != "" {
-			currency = s.Currency
-		}
 		switch s.RiskState {
 		case valueobject.RiskStateOneCycleMissed:
 			oneCycleCents += s.MRRCents()

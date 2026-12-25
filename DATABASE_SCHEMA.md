@@ -96,7 +96,7 @@ Immutable ledger of all Partner API transactions.
 | charge_type | VARCHAR(20) | NOT NULL, CHECK (RECURRING, USAGE, ONE_TIME, REFUND) | Revenue type |
 | gross_amount_cents | BIGINT | | Subscription price (what customer pays) |
 | amount_cents | BIGINT | NOT NULL | Net revenue (after Shopify's cut) |
-| currency | VARCHAR(3) | DEFAULT 'USD' | Currency code |
+| currency | VARCHAR(3) | **no default** (migration 000056) | Currency code, or `''` when the Partner API amount carried none. `DEFAULT 'USD'` was dropped because USD is also a real currency, so the sentinel and the fact were indistinguishable and `CurrencyBreakdown` could only ever report one currency (F27). Pre-000056 rows are deliberately **not** backfilled — a historical `'USD'` may be either |
 | transaction_date | TIMESTAMPTZ | NOT NULL | When charged |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() | Record creation |
 
@@ -113,7 +113,7 @@ Current state of each subscription.
 | shop_name | VARCHAR(255) | | Store display name |
 | plan_name | VARCHAR(255) | | Plan name |
 | base_price_cents | BIGINT | NOT NULL | Price in cents |
-| currency | VARCHAR(3) | DEFAULT 'USD' | Currency code |
+| currency | VARCHAR(3) | DEFAULT 'USD' | Currency code. Written from the last recurring charge's currency by the ledger rebuild, so a store billed in two currencies has already reduced to one by the time it is read |
 | billing_interval | VARCHAR(20) | DEFAULT 'MONTHLY' | MONTHLY / ANNUAL |
 | status | VARCHAR(20) | NOT NULL | ACTIVE, CANCELLED, FROZEN, PENDING, UNINSTALLED |
 | last_recurring_charge_date | TIMESTAMPTZ | | Last successful charge |
@@ -147,7 +147,7 @@ Subscription lifecycle events for churn analysis and auditing.
 - `idx_subscription_events_churn` - Find churn events (WHERE to_risk_state = 'CHURNED')
 
 ### daily_metrics_snapshot
-Immutable daily KPI snapshots. **Single table serves all granularities** (daily/weekly/monthly) — weekly and monthly views are derived at query time via `DownsampleSnapshots()` which picks the last snapshot per period. No separate tables needed (see ADR-041 in DECISIONS.md).
+Daily KPI snapshots — a **derived cache**, not an audit trail (ADR-062, F92; see Notes 1). **Single table serves all granularities** (daily/weekly/monthly) — weekly and monthly views are derived at query time via `DownsampleSnapshots()` which picks the last snapshot per period. No separate tables needed (see ADR-041 in DECISIONS.md).
 
 | Column | Type | Constraints | Description |
 |--------|------|-------------|-------------|
@@ -163,6 +163,7 @@ Immutable daily KPI snapshots. **Single table serves all granularities** (daily/
 | one_cycle_missed_count | INT | | ONE_CYCLE_MISSED count |
 | two_cycle_missed_count | INT | | TWO_CYCLE_MISSED count |
 | churned_count | INT | | CHURNED count |
+| currency | VARCHAR(3) | NOT NULL DEFAULT `''` (migration 000057) | The unit of every `*_cents` column above. `''` means unknown — rows written before 000057 keep it, and are re-derived on the next sync. **Never defaulted to USD**, for the same reason as `transactions.currency`. Read by `entity.MetricsSummary.Currency`, the `/metrics`, `/metrics/latest`, `/metrics/trend` and `/forecast` responses. Still the FIRST currency the engine saw, so a genuinely mixed set is labelled with one of its currencies (F27) — one column cannot express a breakdown |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() | Record creation |
 | UNIQUE | | (app_id, date) | One snapshot per app per day |
 
@@ -363,7 +364,9 @@ CREATE TABLE transactions (
     myshopify_domain VARCHAR(255) NOT NULL,
     charge_type VARCHAR(20) NOT NULL CHECK (charge_type IN ('RECURRING', 'USAGE', 'ONE_TIME', 'REFUND')),
     amount_cents BIGINT NOT NULL,
-    currency VARCHAR(3) DEFAULT 'USD',
+    currency VARCHAR(3),                   -- no DEFAULT since migration 000056: 'USD' was
+                                           -- both the unknown-currency sentinel and a real
+                                           -- value, which made the two indistinguishable
     transaction_date TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (app_id, shopify_gid)  -- per-app, not global (ADR-048, migrations 45/48)
@@ -406,6 +409,8 @@ CREATE TABLE daily_metrics_snapshot (
     one_cycle_missed_count INT,
     two_cycle_missed_count INT,
     churned_count INT,
+    currency VARCHAR(3) NOT NULL DEFAULT '',   -- migration 000057: the unit of every
+                                               -- *_cents column above. '' = unknown
     created_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE (app_id, date)
 );
@@ -553,6 +558,10 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000053_revenue_share_tier_no_default | DROP DEFAULT on apps.revenue_share_tier — 000017's `DEFAULT_20` never fired (the INSERT always binds) and contradicted two other defaults. NULL now means **not stated**, and the tier is inferred from observed Shopify fees (F91) | ✓ Implemented |
 | 000054_snapshot_is_derived_not_audit | Comment-only: daily_metrics_snapshot is a derived cache, not the immutable audit trail 000006 declared — four code paths overwrite or delete it (ADR-062, F92) | ✓ Implemented |
 | 000055_app_webhook_token | Add `apps.webhook_token_hash` + partial unique index — a Shopify webhook names the shop and never the app, so the delivery URL carries a per-app token that is both identity and credential (F74). NULL = webhooks off, which is the default and the per-app switch |  ✓ Implemented |
+| 000056_transactions_currency_no_default | DROP DEFAULT on `transactions.currency` — `'USD'` was both the unknown-currency sentinel and a real value, so `CurrencyBreakdown` could never see more than one currency (F27). Existing rows deliberately NOT backfilled | ✓ Implemented |
+| 000057_snapshot_currency | Add `daily_metrics_snapshot.currency` — ten `*_cents` columns had no unit at all, so the Flutter dashboard hardcoded a `$` and the MRR report re-attached a unit by scanning subscriptions. Still ONE row per (app_id, date): per-currency buckets would mean re-keying, which silently changes what three finders mean for 26 call sites | ✓ Implemented |
+| 000058_create_fx_rates | Create `fx_rates` — **append-only** daily ECB rates via Frankfurter (ADR-067). Never `UPDATE`d: a correction is a new row with a later `observed_at` | ✓ Implemented |
+| 000059_currency_preference_native_default | `user_preferences.currency` DEFAULT `'USD'` → `''` (native), and backfill existing `'USD'` rows. Every existing user otherwise shipped with display_currency=USD, which 503'd mixed-currency and subscription-less apps and claimed "converted at the rate of…" over figures never converted | ✓ Implemented |
 
 ---
 
@@ -791,7 +800,7 @@ Add sync schedule and workspace settings to user_preferences.
 | auto_sync | BOOLEAN | TRUE | Automatically sync partner data |
 | sync_frequency | VARCHAR(20) | 'Every 6 hours' | Sync interval |
 | workspace_name | VARCHAR(100) | 'My Shopify Apps' | Display name for workspace |
-| currency | VARCHAR(3) | 'USD' | Revenue display currency |
+| currency | VARCHAR(3) | `''` since migration 000059 (was `'USD'`) | Display-currency preference: `''` = native (as Shopify pays you), else one of `currency.DisplayCurrencies` (USD, INR). 000059 also backfilled every existing `'USD'` to `''` — the old value was indistinguishable from the DEFAULT firing, and nothing had ever consumed the column, so it carried no fact to erase. Legacy EUR/GBP/CAD/AUD values are left in place and normalised where they are READ |
 | timezone | VARCHAR(50) | 'America/New_York' | Schedule-based features TZ |
 
 ---
@@ -869,3 +878,64 @@ same usage GID. That failure is correct: it is the state 000052 exists to permit
 **Not changed: `partner_accounts.partner_id` is still not unique** (F84). Whether one Shopify
 Partner org may be connected by two LedgerGuard users is a product question; `FindByPartnerID`
 is now deterministic instead. See `future.md`.
+
+---
+
+## fx_rates (Migration 000058, 2026-12-25)
+
+Daily ECB reference rates, fetched from [Frankfurter](https://frankfurter.dev). The only
+source of truth for every `?display_currency=` conversion (ADR-067).
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| base | VARCHAR(3) | NOT NULL, PK | Currency held |
+| quote | VARCHAR(3) | NOT NULL, PK | Currency displayed |
+| rate_date | DATE | NOT NULL, PK | The date this rate is **for** |
+| rate | NUMERIC(20,10) | NOT NULL, CHECK (rate > 0) | `1 base = rate quote` |
+| source | TEXT | NOT NULL | Provenance, e.g. `frankfurter/ecb` |
+| observed_at | TIMESTAMPTZ | NOT NULL DEFAULT NOW(), PK | When **we** fetched it |
+
+`CREATE INDEX idx_fx_rates_lookup ON fx_rates (base, quote, rate_date DESC, observed_at DESC)`
+— the shape of the only query made: *the newest rate for this pair on or before this date*.
+
+### APPEND-ONLY — never `UPDATE` a row
+
+This is the load-bearing property, not a style preference. A conversion done last month must
+still be explainable by the rate that existed **then**, so a corrected rate is a **new row with
+a later `observed_at`**, which is why `observed_at` is part of the primary key. An `UPDATE`
+silently rewrites the history of every figure already shown to a user and every CSV they
+exported. `PostgresFXRateRepository.UpsertBatch` inserts with `ON CONFLICT DO NOTHING` for
+exactly this reason — it is idempotent, never destructive.
+
+`rate_date` and `observed_at` are separate for the same reason. FX markets close at weekends
+and on holidays, so a Saturday charge converts at Friday's `rate_date`; every converted
+response carries the `rate_date` it used so a reader can see that rather than infer it.
+
+### Which pairs exist
+
+Derived, not listed: `currency.SyncPairs()` is every
+(`SettlementCurrencies` × `DisplayCurrencies`) pair that is not an identity conversion
+(`backend/internal/domain/currency/pairs.go`). `FXRateScheduler` walks that set every 6 hours,
+reads `MAX(rate_date)` per pair as a watermark and fetches only the gap, so the backfill and
+the daily job are the same code path. First sync for a pair starts at a fixed floor of
+**2024-01-01**.
+
+Two hand-written lists — the scheduler's pairs and the product's display currencies — had
+already drifted before this was derived: `USD/EUR` was fetched forever and read by nothing,
+while `EUR→USD` was never fetched at all, so a EUR-settled partner choosing USD got a permanent
+503. `Converter` does a direct pair lookup with **no inversion**, so an unsynced direction is
+simply absent.
+
+### Staleness
+
+`currency.maxRateStaleness = 10 days`. A lookup that finds only a rate older than that returns
+`ErrRateTooStale` and the handler answers **503**, never a figure converted at a stale rate and
+never native figures relabelled with the requested currency. Ten days covers a long weekend
+plus a holiday run plus a few days of scheduler outage; beyond that the rate is no longer a
+reasonable statement about today.
+
+### Retention
+
+Nothing deletes from this table. It is small (one row per pair per trading day — a few hundred
+rows a year) and it is the audit trail for every conversion ever shown, which
+`daily_metrics_snapshot` explicitly is not.

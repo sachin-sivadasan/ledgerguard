@@ -76,7 +76,7 @@ class UsageTrendsReport {
 
   factory UsageTrendsReport.fromJson(Map<String, dynamic> json) {
     return UsageTrendsReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       usageMrrEquivCents: (json['usageMrrEquivCents'] as num?)?.toInt() ?? 0,
       // Signed growth ratio — do NOT clamp.
       wowChangePct: (json['wowChangePct'] as num?)?.toDouble() ?? 0,
@@ -95,7 +95,7 @@ class UsageTrendsReport {
   }
 
   static UsageTrendsReport empty() => UsageTrendsReport(
-        currency: 'USD',
+        currency: '',
         usageMrrEquivCents: 0,
         wowChangePct: 0,
         activeStores: 0,

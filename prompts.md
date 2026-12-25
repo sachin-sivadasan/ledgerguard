@@ -2274,3 +2274,29 @@
 - Found by checking rather than assuming: the 12× MRR bug surfaced while verifying an unrelated claim against the Partner API schema; `billingInterval` was two lines above where the status field would have been.
 
 **Reusable pattern:** **a guard is worth nothing until you have checked that the real caller takes the path it sits on** — and the check is reading the producer, not the consumer. Three fixes in this sequence were aimed at paths real data never reaches, and all three had tests that passed, because a test written alongside a guard constructs the same impossible input the guard assumes. Second pattern: **when a comment one file away explains why your approach cannot work, you will find it after you ship.** Read the neighbouring mechanism's comments before writing, not during review.
+
+## Currency display — native / USD / INR (2026-12-25)
+
+**Original:** "what about BCP 47 , Unicode CLDR" → "can we keep usd and inr alongside their own
+currency, with an option to display either of 3 in dashboard according to preference"
+
+**Improved:** Make every money figure state its currency honestly or admit it does not know,
+then add an optional display preference (native / USD / INR) backed by rates synced daily into
+our own append-only table, with conversion only at the HTTP boundary.
+
+**What changed and why:**
+1. The question was framed as i18n standards; the actual defect was that the product fabricated
+   a currency in 13 places and stored money with no unit at all. BCP 47 and ISO 4217 turned out
+   to be the useful distinction — locale says HOW to write it, the currency code says WHAT it
+   is — but the work was correctness, not formatting.
+2. **Three adversarial reviews preceded any code**, each of which overturned the previous
+   proposal. The first found my plan was ~60% already built; the second found the stored-amount
+   design would not reach the surfaces that matter; the third found the measurement I intended
+   to gate the work on could only ever return one answer. See
+   `docs/superpowers/plans/2026-12-25-currency-display.md` and its WITHDRAWN predecessor.
+3. Executed subagent-driven: six pieces, each with an independent review and fix rounds, then a
+   whole-branch review that blocked the merge and one fix wave.
+
+**Reusable pattern:** when a question arrives framed as a standards question, check what the
+code actually does with the concept first. The standards were real and the framing was wrong —
+the product was not failing to internationalise, it was failing to record a unit.

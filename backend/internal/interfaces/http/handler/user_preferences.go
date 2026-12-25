@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -354,13 +355,17 @@ func (h *UserPreferencesHandler) GetSyncWorkspacePreferences(w http.ResponseWrit
 
 	prefs, err := h.findByUserID(r.Context(), user.ID)
 	if err != nil {
-		// Return defaults
+		// Return defaults. Currency defaults to "" (native) -- a user with
+		// no preferences row has never told us otherwise, and "USD" here
+		// (until fix round 2 of Task 4f) was indistinguishable from an
+		// actual choice: every one of mixed-currency-503, fake-conversion,
+		// and no-subscriptions-503 followed from that collision.
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"auto_sync":      true,
 			"sync_frequency": "Every 6 hours",
 			"workspace_name": "My Shopify Apps",
-			"currency":       "USD",
+			"currency":       "",
 			"timezone":       "America/New_York",
 		})
 		return
@@ -371,8 +376,13 @@ func (h *UserPreferencesHandler) GetSyncWorkspacePreferences(w http.ResponseWrit
 		"auto_sync":      prefs.AutoSync,
 		"sync_frequency": prefs.SyncFrequency,
 		"workspace_name": prefs.WorkspaceName,
-		"currency":       prefs.Currency,
-		"timezone":       prefs.Timezone,
+		// Normalised at the read boundary (fix round 2, C2): a row holding
+		// a value outside native/USD/INR -- the old USD/EUR/GBP/CAD/AUD
+		// dropdown's leftovers -- must not be echoed back and sent on as a
+		// live display_currency request. The STORED value is left as-is;
+		// only what this response claims the preference is changes.
+		"currency": normalizeDisplayCurrency(prefs.Currency),
+		"timezone": prefs.Timezone,
 	})
 }
 
@@ -398,7 +408,15 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 		return
 	}
 
-	err := h.upsertSyncWorkspace(r.Context(), user.ID, req.AutoSync, req.SyncFrequency, req.WorkspaceName, req.Currency, req.Timezone)
+	// Normalised at the WRITE, not only at the reads. Both read paths already
+	// normalise (C2, fix round 2), so junk here never reached a conversion --
+	// but a direct API client could still STORE an unsupported currency, and
+	// the echo below would hand it straight back as if it had been accepted.
+	// An unsupported value becomes "" (native), the same rule as
+	// ?display_currency=.
+	currency := normalizeDisplayCurrency(strings.TrimSpace(req.Currency))
+
+	err := h.upsertSyncWorkspace(r.Context(), user.ID, req.AutoSync, req.SyncFrequency, req.WorkspaceName, currency, req.Timezone)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to save settings")
 		return
@@ -410,7 +428,7 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 		"auto_sync":      req.AutoSync,
 		"sync_frequency": req.SyncFrequency,
 		"workspace_name": req.WorkspaceName,
-		"currency":       req.Currency,
+		"currency":       currency,
 		"timezone":       req.Timezone,
 	})
 }

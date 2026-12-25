@@ -25,7 +25,8 @@ class PayoutSchedulePayoutsScreen extends StatefulWidget {
 }
 
 class _PayoutSchedulePayoutsScreenState
-    extends State<PayoutSchedulePayoutsScreen> with DataLoadingMixin {
+    extends State<PayoutSchedulePayoutsScreen>
+    with DataLoadingMixin {
   static const _pageSize = kPayoutSchedulePageSize;
 
   int _offset = 0;
@@ -47,8 +48,10 @@ class _PayoutSchedulePayoutsScreenState
       _error = null;
     });
     try {
-      final page =
-          await payouts.fetchPayoutsPage(limit: _pageSize, offset: _offset);
+      final page = await payouts.fetchPayoutsPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -57,7 +60,9 @@ class _PayoutSchedulePayoutsScreenState
     } catch (e) {
       // Don't swallow the cause; distinguish a transient 503 from a real failure
       // (mirrors the CSV-export handler on the Payout Schedule report screen).
-      debugPrint('payout-schedule: payouts page load failed (offset=$_offset): $e');
+      debugPrint(
+        'payout-schedule: payouts page load failed (offset=$_offset): $e',
+      );
       if (!mounted) return;
       final isUnavailable = e is DioException && e.response?.statusCode == 503;
       setState(() {
@@ -111,8 +116,9 @@ class _PayoutSchedulePayoutsScreenState
     final total = report.rowsTotal;
     final rows = report.rows;
     final theme = Theme.of(context);
-    final secondary =
-        theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: LgColors.textSecondary,
+    );
     final to = _offset + rows.length;
 
     return LgPaginatedTable(
@@ -131,8 +137,10 @@ class _PayoutSchedulePayoutsScreenState
                   : '—',
               style: theme.textTheme.titleSmall,
             ),
-            Text(_money(row.amountCents, currency),
-                style: theme.textTheme.titleSmall),
+            Text(
+              _money(row.amountCents, currency),
+              style: theme.textTheme.titleSmall,
+            ),
             Text('${row.chargeCount}', style: secondary),
             _StatusChip(status: row.status),
           ],
@@ -168,10 +176,14 @@ class _StatusChip extends StatelessWidget {
     final label = status.isNotEmpty ? status : '—';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration:
-          BoxDecoration(color: bg, borderRadius: BorderRadius.circular(10)),
-      child: Text(label,
-          style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600)),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w600),
+      ),
     );
   }
 }

@@ -212,11 +212,8 @@ func churnRate(churnedCount, totalSubscriptions int) float64 {
 // buildChurnReport aggregates churned count, MRR lost, churn rate and currency.
 func buildChurnReport(ctx context.Context, subs []*entity.Subscription, stores []churnStore, latest *entity.DailyMetricsSnapshot) churnReport {
 	var mrrLostCents int64
-	currency := "USD"
+	currency := reportCurrencyFromSubs(subs)
 	for _, s := range subs {
-		if currency == "USD" && s.Currency != "" {
-			currency = s.Currency
-		}
 		mrrLostCents += s.MRRCents()
 	}
 

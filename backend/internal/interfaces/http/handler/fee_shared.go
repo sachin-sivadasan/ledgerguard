@@ -31,6 +31,11 @@ type feeAuditResult struct {
 	TotalGrossCents int64
 	TotalCutCents   int64
 	Months          []feeAuditMonth
+
+	// Currency the figures are denominated in, from the first month that has
+	// any transactions, or "" when none do. Both callers hardcoded "USD" — a
+	// claim about every figure in a fee report, made without reading the data.
+	Currency string
 }
 
 // buildFeeAudit is the single source of truth behind both Profit & Expense
@@ -58,6 +63,10 @@ func buildFeeAudit(
 		transactions, err := txRepo.FindByAppID(ctx, appID, monthStart, monthEnd)
 		if err != nil {
 			continue
+		}
+
+		if res.Currency == "" {
+			res.Currency = reportCurrency(transactions)
 		}
 
 		summary := feeService.CalculateFeeSummary(transactions)

@@ -749,3 +749,107 @@ the other reason it waits for mobile to exist.
 
 `lock_after_seconds` belongs in the same `/me` `session_policy` block as the idle timeout, so
 it is tunable without a release.
+
+---
+
+## Currency display: three things the 2026-12-25 branch deliberately did not fix
+
+Recorded at the end of the whole-branch fix wave. None of these is a regression; all three are
+honest statements of where the feature stops.
+
+### 1. The preference is global; three surfaces honour it
+
+`user_preferences.currency` is one value for the whole account, but only `/metrics`,
+`/metrics/latest`, `/reports/mrr` and `/reports/earnings` convert. Every other money-bearing
+surface — the remaining ~15 reports, the payout screens, the public Revenue API — renders
+native figures.
+
+So a user who picks INR sees **₹ on three screens and $ on twenty**, with nothing on those
+twenty saying why. A reasonable person concludes the preference is broken, or worse, reads a
+native dollar figure as rupees because the setting says INR.
+
+Two possible answers, both product decisions:
+- **a per-screen native marker** — the shape the dashboard's forecast and MRR trend cards
+  already use ("— native" plus a one-line note), applied to every unconverted money surface
+  while a conversion is active; or
+- **a documented statement of scope** — say in Settings which surfaces the preference affects,
+  and stop implying it is global.
+
+The marker scales badly (twenty screens to touch, each needing to know the global preference);
+the statement is cheap but leaves the user doing the translation. Converting all twenty is the
+third option and the most expensive: each one needs its own policy choice (flow vs period-end)
+and its own mixed-currency guard.
+
+### 2. F27's new asymmetry: the same dataset 503s converted and 200s native
+
+A mixed-currency app now behaves two different ways over **one** dataset:
+
+| Request | Result |
+|---|---|
+| `?display_currency=INR` | **503** `cannot convert: this report mixes more than one source currency` |
+| native (no parameter) | **200**, with the cents **summed across currencies** and labelled with whichever currency came first |
+
+The converted path is correct and the native path is the original F27 bug, untouched. The
+guard was added only where conversion made the error *worse* (re-pricing a EUR row at a USD
+rate). So the branch made the refusal visible in exactly one place while leaving the silently
+wrong answer as the default.
+
+Fixing the native path means bucketing by currency, which means `daily_metrics_snapshot` can no
+longer carry one total per (app_id, date). Migration 000057 explicitly declined to re-key the
+table — three finders and 26 call sites change meaning with no compiler error — and named the
+preferred shape: a child table whose parent stops carrying totals, **not** a second place the
+same total lives.
+
+Until then the honest interim is to make the native path *say* it is mixed, rather than
+labelling a cross-currency sum with one currency.
+
+### 3. ~~Conversion cannot reach before 2024-01-01~~ — PARTLY CLOSED 2026-12-25
+
+**The floor is now 2005**, pinned by `TestFXRateScheduler_DefaultFloorPredatesShopify`, which
+fails both if it is narrowed past Shopify's 2006 founding and if it is widened before the euro
+existed in 1999 (ECB has nothing to serve earlier). The existing floor test injected its own
+value, so nothing had pinned the shipped constant — which is how 2024 went unnoticed.
+
+Was: `fxRateFloorDate` was 2024-01-01 and `fx_rates` held nothing earlier. `ConvertFlow` prices
+each earnings row at its own transaction date, so **one pre-2024 charge 503'd the whole earnings
+report** — a partner with four years of history could not see any converted earnings at all.
+
+**On-demand fetching was considered and rejected.** Pulling a missing rate at request time would
+put an external API call back on the request path, which ADR-067 forbids precisely so a
+Frankfurter outage costs staleness rather than a failed page. It also buys little: the backfill
+is **one time-series request per pair whatever the range**, weekends and holidays are absent from
+the response rather than padded, and the table is append-only so a re-run inserts nothing. 2005 is
+roughly 5,500 rows per pair, fetched once.
+
+**Still open, and the reason this is only partly closed:** widening moves the cliff rather than
+removing it. A date genuinely outside any rate source still fails the entire report.
+- **Convert what can be converted and mark the rest unconverted per row.** The only option that
+  stays honest for an unreachable date. Per-row `rateDate` already exists on `earningsCharge`,
+  so the shape is there — the row would carry an empty basis and render unlabelled, which
+  `formatMoneyCents` already does correctly.
+- **Name the unreachable rows in the 503 body**, so the user can narrow the range themselves
+  rather than guessing. Cheap, and strictly better than today's opaque failure.
+
+### 4. (smaller) A settlement currency outside the list 503s
+
+`currency.SettlementCurrencies` is `EUR, INR, USD` — a hand-maintained list, because nothing in
+the schema enumerates the currencies actually in use. A partner settled in GBP who asks for USD
+gets a 503: correct (we hold no rate) but a refusal, and nothing tells the operator to extend
+the list. A startup check that compares `SELECT DISTINCT currency FROM transactions` against
+the list, and logs the gap, would turn a silent refusal into a visible one.
+
+### The same unknown-currency sentinel survives in a fourth table
+
+`subscriptions.currency` is still `VARCHAR(3) DEFAULT 'USD'` (`migrations/000005:9`) — the
+branch that removed this shape from `transactions` (000056) and `user_preferences` (000059)
+never touched it.
+
+**Latent, not live.** The ledger rebuild always sets the column explicitly from the last
+recurring charge, whose currency is now `""` when unknown, so the default never fires on any
+current write path. It would fire on an INSERT that omitted the column, and there is nothing
+stopping someone adding one.
+
+Noted while updating `docs/ER_current.puml` for the currency work — the ER diagram now carries
+the marker. Closing it is one migration plus a check that no code depends on the default. The
+backfill question is the same as 000056's and gets the same answer: a historical `'USD'` cannot
+be distinguished from the sentinel, so existing rows are not rewritten.

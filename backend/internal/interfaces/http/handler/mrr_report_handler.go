@@ -12,6 +12,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
@@ -26,6 +27,11 @@ type MRRReportHandler struct {
 	snapshotRepo repository.DailyMetricsSnapshotRepository
 	appRepo      repository.AppRepository
 	partnerRepo  repository.PartnerAccountRepository
+
+	// converter is optional: nil when the database is absent. With no
+	// converter, a ?display_currency= request answers 503, never native
+	// figures mislabelled with the requested currency (Task 4e brief).
+	converter CurrencyConverter
 }
 
 // NewMRRReportHandler constructs an MRRReportHandler.
@@ -41,6 +47,12 @@ func NewMRRReportHandler(
 		appRepo:      appRepo,
 		partnerRepo:  partnerRepo,
 	}
+}
+
+// SetCurrencyConverter supplies the converter used to honour
+// ?display_currency= on GetMRRReport.
+func (h *MRRReportHandler) SetCurrencyConverter(c CurrencyConverter) {
+	h.converter = c
 }
 
 // mrrPlan is a single per-plan MRR row in the report.
@@ -68,6 +80,13 @@ type mrrReport struct {
 	// Interval is the trend granularity: day / week / month.
 	Interval string    `json:"interval"`
 	Plans    []mrrPlan `json:"plans"`
+	// RateDate and Source are the basis of a ?display_currency= conversion,
+	// present only when one happened. One rate for the whole response (Task
+	// 4e brief) -- every money field above was converted with it. camelCase
+	// (not metrics.go's snake_case) to match this struct's own neighbours
+	// (mrrCents, momChangePct, ...) -- fix round 1 ruling.
+	RateDate string `json:"rateDate,omitempty"`
+	Source   string `json:"source,omitempty"`
 }
 
 // GetMRRReport returns the MRR report for an app.
@@ -106,8 +125,42 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 	report.Interval = string(interval)
 	report.Trend = buildMRRTrend(downsampleSnapshots(snapshots, interval))
 
+	// ?display_currency= converts every MRR figure above (headline, new,
+	// churned, trend, per-plan) at ONE rate for the whole response —
+	// ConvertAtPeriodEnd, never ConvertFlow. MRR is each store's LAST
+	// recurring charge; per-row dates would price one figure in as many
+	// historical rates as there are stores (Task 4e brief, ADR-067).
+	displayCurrency := requestedDisplayCurrency(r)
+	if displayCurrency != "" {
+		if h.converter == nil {
+			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
+			return
+		}
+		if report.Currency == "" {
+			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
+			return
+		}
+		// A mixed or partially-unknown subscription currency set must 503
+		// the WHOLE report rather than convert every plan/trend point at
+		// the first subscription's rate (fix round 2 -- round 1's earnings
+		// guard, applied to the sibling collection MRR converts from).
+		if known, unknown := service.SubscriptionCurrencyBreakdown(subs); unknown > 0 || len(known) > 1 {
+			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
+			return
+		}
+		converted, convErr := convertMRRReportAtPeriodEnd(r.Context(), h.converter, report, report.Currency, displayCurrency, to)
+		if convErr != nil {
+			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+			return
+		}
+		report = converted
+	}
+
+	// The currency/rateDate columns appear only when display_currency was
+	// requested -- the native CSV stays byte-identical to before (fix
+	// round 1, I2).
 	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
-		writeMRRPlansCSV(r.Context(), w, plans)
+		writeMRRPlansCSV(r.Context(), w, report.Plans, displayCurrency, report.RateDate)
 		return
 	}
 
@@ -115,6 +168,75 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 	if err := json.NewEncoder(w).Encode(report); err != nil {
 		logging.FromContext(r.Context()).Error("encode report failed", zap.Error(err))
 	}
+}
+
+// convertMRRReportAtPeriodEnd converts every money field on an mrrReport —
+// headline, new/churned movement, trend and per-plan MRR — using the SAME
+// rate: periodEnd, looked up once per call but deterministically the same
+// rate each time (same pair, same date). Deliberately ConvertAtPeriodEnd and
+// never ConvertFlow: these are point-in-time run-rate figures, not realised
+// flows (Task 4e brief).
+func convertMRRReportAtPeriodEnd(
+	ctx context.Context,
+	conv CurrencyConverter,
+	report mrrReport,
+	from, to string,
+	periodEnd time.Time,
+) (mrrReport, error) {
+	var rateDate, source string
+	convertCents := func(cents int64) (int64, error) {
+		converted, err := conv.ConvertAtPeriodEnd(ctx, cents, from, to, periodEnd)
+		if err != nil {
+			return 0, err
+		}
+		if source == "" {
+			rateDate = converted.RateDate.Format(dateLayout)
+			source = converted.Source
+		}
+		return converted.AmountCents, nil
+	}
+
+	mrrCents, err := convertCents(report.MrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+	newMrrCents, err := convertCents(report.NewMrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+	churnedMrrCents, err := convertCents(report.ChurnedMrrCents)
+	if err != nil {
+		return mrrReport{}, err
+	}
+
+	trend := make([]mrrTrendPoint, len(report.Trend))
+	for i, pt := range report.Trend {
+		cents, err := convertCents(pt.MrrCents)
+		if err != nil {
+			return mrrReport{}, err
+		}
+		trend[i] = mrrTrendPoint{Date: pt.Date, MrrCents: cents}
+	}
+
+	plans := make([]mrrPlan, len(report.Plans))
+	for i, p := range report.Plans {
+		cents, err := convertCents(p.MrrCents)
+		if err != nil {
+			return mrrReport{}, err
+		}
+		plans[i] = mrrPlan{PlanName: p.PlanName, ActiveSubs: p.ActiveSubs, MrrCents: cents, PctOfTotal: p.PctOfTotal}
+	}
+
+	out := report
+	out.Currency = to
+	out.MrrCents = mrrCents
+	out.NewMrrCents = newMrrCents
+	out.ChurnedMrrCents = churnedMrrCents
+	out.Trend = trend
+	out.Plans = plans
+	out.RateDate = rateDate
+	out.Source = source
+	return out, nil
 }
 
 // writeMRRRepoError logs a repository failure and responds 503. These repos have
@@ -147,13 +269,7 @@ func momChangePct(snapshots []*entity.DailyMetricsSnapshot) float64 {
 // and currency. The headline mrrCents is the latest in-range snapshot's
 // ActiveMRRCents (0 when no snapshot in range).
 func buildMRRReport(subs []*entity.Subscription, plans []mrrPlan, snapshots []*entity.DailyMetricsSnapshot, from, to time.Time) mrrReport {
-	currency := "USD"
-	for _, s := range subs {
-		if s.Currency != "" {
-			currency = s.Currency
-			break
-		}
-	}
+	currency := reportCurrencyFromSubs(subs)
 
 	var mrrCents int64
 	if latest := latestSnapshot(snapshots); latest != nil {
@@ -253,19 +369,35 @@ func buildMRRTrend(snapshots []*entity.DailyMetricsSnapshot) []mrrTrendPoint {
 
 // writeMRRPlansCSV writes the per-plan MRR table as a CSV attachment. Uses
 // encoding/csv so free-text plan names with commas/quotes stay one column.
-func writeMRRPlansCSV(ctx context.Context, w http.ResponseWriter, plans []mrrPlan) {
+//
+// displayCurrency is "" for a native (unconverted) report -- the header and
+// every row stay EXACTLY as before this feature. When non-empty, a
+// "currency" and "rateDate" column are appended (the same value on every
+// row -- MRR converts the whole response at ONE rate), so two downloads of
+// the same report minutes apart are distinguishable instead of silently
+// differing by the day's FX rate with nothing in the file saying so (fix
+// round 1, I2).
+func writeMRRPlansCSV(ctx context.Context, w http.ResponseWriter, plans []mrrPlan, displayCurrency, rateDate string) {
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", `attachment; filename="mrr.csv"`)
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"plan", "activeSubs", "mrrCents", "pctOfTotal"})
+	header := []string{"plan", "activeSubs", "mrrCents", "pctOfTotal"}
+	if displayCurrency != "" {
+		header = append(header, "currency", "rateDate")
+	}
+	_ = cw.Write(header)
 	for _, p := range plans {
-		_ = cw.Write([]string{
+		row := []string{
 			p.PlanName,
 			strconv.Itoa(p.ActiveSubs),
 			strconv.FormatInt(p.MrrCents, 10),
 			strconv.FormatFloat(p.PctOfTotal, 'f', 4, 64),
-		})
+		}
+		if displayCurrency != "" {
+			row = append(row, displayCurrency, rateDate)
+		}
+		_ = cw.Write(row)
 	}
 	cw.Flush()
 	if err := cw.Error(); err != nil {

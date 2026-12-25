@@ -135,6 +135,15 @@ func (h *ForecastHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]interface{}{
+		// The NATIVE currency of these figures, always -- the forecast
+		// endpoint is deliberately excluded from ?display_currency=
+		// conversion (ADR-067 section 7: fed converted figures it
+		// extrapolates FX drift as revenue growth). Without this field the
+		// Flutter card formatted the forecast with the DASHBOARD's currency,
+		// so with INR selected a native-USD forecast rendered as rupees.
+		//
+		// "" when the snapshots do not say; never defaulted to USD.
+		"currency":         latestSnapshotCurrency(snapshots),
 		"model":            fr.Model,
 		"generated_at":     fr.GeneratedAt.Format(time.RFC3339),
 		"data_points_used": fr.DataPointsUsed,
@@ -143,4 +152,27 @@ func (h *ForecastHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// latestSnapshotCurrency returns the currency recorded on the most recent
+// snapshot in the set, or "" when none of them says.
+//
+// Snapshots are not guaranteed ordered by the repository contract, so this
+// picks by date rather than by position. The LATEST wins for the same reason
+// every other point-in-time figure comes from the latest snapshot: it is the
+// unit the series ends in, and a forecast extrapolates the end of the series.
+func latestSnapshotCurrency(snapshots []*entity.DailyMetricsSnapshot) string {
+	var latest *entity.DailyMetricsSnapshot
+	for _, s := range snapshots {
+		if s == nil || s.Currency == "" {
+			continue
+		}
+		if latest == nil || s.Date.After(latest.Date) {
+			latest = s
+		}
+	}
+	if latest == nil {
+		return ""
+	}
+	return latest.Currency
 }

@@ -8,6 +8,19 @@ import (
 
 // MetricsSummary contains aggregated metrics for a time period
 type MetricsSummary struct {
+	// Currency the *_cents figures are denominated in, or "" when unknown.
+	//
+	// Carried up from daily_metrics_snapshot.currency (migration 000057), so
+	// the number and its unit travel together instead of the unit being
+	// re-guessed from a different collection at the HTTP boundary. Never
+	// defaulted to USD: USD is a currency partners are genuinely paid in, so
+	// using it for "unknown" makes the two indistinguishable.
+	//
+	// It is still the FIRST currency the engine saw (metrics_engine.go,
+	// firstCurrency), so a genuinely mixed set is labelled with one of its
+	// currencies. Detecting that remains CurrencyBreakdown's job (F27).
+	Currency string `json:"currency"`
+
 	PeriodStart          time.Time `json:"period_start"`
 	PeriodEnd            time.Time `json:"period_end"`
 	ActiveMRRCents       int64     `json:"active_mrr_cents"`

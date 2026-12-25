@@ -48,8 +48,10 @@ class _UsageStoresScreenState extends State<UsageStoresScreen>
       _error = null;
     });
     try {
-      final page =
-          await usage.fetchStoresPage(limit: _pageSize, offset: _offset);
+      final page = await usage.fetchStoresPage(
+        limit: _pageSize,
+        offset: _offset,
+      );
       if (!mounted) return;
       setState(() {
         _page = page;
@@ -125,10 +127,14 @@ class _UsageStoresScreenState extends State<UsageStoresScreen>
         for (final s in rows)
           [
             _StoreCell(store: s),
-            Text(_money(s.usageCents, currency),
-                style: theme.textTheme.titleSmall),
-            Text(_money(s.oneTimeCents, currency),
-                style: theme.textTheme.titleSmall),
+            Text(
+              _money(s.usageCents, currency),
+              style: theme.textTheme.titleSmall,
+            ),
+            Text(
+              _money(s.oneTimeCents, currency),
+              style: theme.textTheme.titleSmall,
+            ),
             Text('${s.chargeCount}', style: theme.textTheme.titleSmall),
           ],
       ],

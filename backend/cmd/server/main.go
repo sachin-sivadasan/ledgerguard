@@ -22,6 +22,7 @@ import (
 	chatrisk "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/risk"
 	chatstorehealth "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/store_health"
 	chatsubs "github.com/sachin-sivadasan/ledgerguard/internal/chat/modules/subscriptions"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
@@ -249,6 +250,11 @@ func run() error {
 		metricsEngine := domainservice.NewMetricsEngine()
 		metricsAggregator := appservice.NewMetricsAggregationService(snapshotRepo, txRepo, metricsEngine)
 		metricsHandler = handler.NewMetricsHandler(metricsAggregator, appRepo, partnerRepo)
+		// Supplies the display currency: the snapshot stores cents with no
+		// currency column, so the unit comes from the subscriptions.
+		if subscriptionRepo != nil {
+			metricsHandler.SetSubscriptionRepo(subscriptionRepo)
+		}
 		metricsHandler.SetTrendProvider(metricsAggregator)
 		zap.L().Info("Metrics handler initialized with aggregation service")
 	} else {
@@ -868,6 +874,7 @@ func run() error {
 	var fullSyncWorkerPool *queue.WorkerPool
 	var recoveryService *queue.RecoveryService
 	var dailyCatchupScheduler *scheduler.DailyCatchupScheduler
+	var fxRateScheduler *scheduler.FXRateScheduler
 
 	if cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
@@ -973,6 +980,35 @@ func run() error {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
 		scheduler.NewAuditRetentionScheduler(auditRetentionSvc).Start(ctx)
 		zap.L().Info("audit retention enabled", zap.Int("stores", len(auditPruners)), zap.Int("retention_days", cfg.Audit.RetentionDays))
+	}
+
+	// FX rate sync: keeps fx_rates current for the currency-display feature
+	// (ADR-067). Watermark-driven — see FXRateScheduler's doc comment — so it
+	// is also the backfill: the same Start() call fetches everything missing
+	// since the last successful run, whether that is six hours or six months.
+	if db != nil {
+		frankfurterClient := external.NewFrankfurterClient("https://api.frankfurter.dev", &http.Client{Timeout: 30 * time.Second})
+		fxRateRepo := persistence.NewPostgresFXRateRepository(db.Pool)
+		fxRateScheduler = scheduler.NewFXRateScheduler(frankfurterClient, fxRateRepo)
+		fxRateScheduler.Start(ctx)
+		zap.L().Info("fx rate scheduler started")
+
+		// Task 4e: wire the converter into the three response-assembly points
+		// that can answer ?display_currency= (ADR-067) -- the dashboard
+		// metrics endpoint, the earnings report and the MRR report. Optional
+		// like every other dependency here: nil when the database is absent,
+		// in which case each handler answers 503 rather than native figures
+		// mislabelled with the requested currency.
+		currencyConverter := currency.NewConverter(fxRateRepo)
+		if metricsHandler != nil {
+			metricsHandler.SetCurrencyConverter(currencyConverter)
+		}
+		if mrrReportHandler != nil {
+			mrrReportHandler.SetCurrencyConverter(currencyConverter)
+		}
+		if earningsReportHandler != nil {
+			earningsReportHandler.SetCurrencyConverter(currencyConverter)
+		}
 	}
 
 	// Wire daily catchup scheduler into admin handler (after queue init)
@@ -1223,6 +1259,11 @@ func run() error {
 	if dailyCatchupScheduler != nil {
 		dailyCatchupScheduler.Stop()
 		zap.L().Info("Daily catchup scheduler stopped")
+	}
+
+	if fxRateScheduler != nil {
+		fxRateScheduler.Stop()
+		zap.L().Info("FX rate scheduler stopped")
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

@@ -107,7 +107,11 @@ func (h *LedgerReconciliationReportHandler) GetLedgerReconciliation(w http.Respo
 	}
 
 	now := time.Now()
-	report := reconReport{Currency: "USD", Months: make([]reconMonthJSON, 0, months)}
+	// Currency is filled from the first month that actually has transactions
+	// (below). It was hardcoded "USD" — a claim about the denomination of every
+	// figure in this report, made without reading the data, in the report whose
+	// entire purpose is reconciliation.
+	report := reconReport{Months: make([]reconMonthJSON, 0, months)}
 	for i := months - 1; i >= 0; i-- {
 		monthStart := time.Date(now.Year(), now.Month()-time.Month(i), 1, 0, 0, 0, 0, time.UTC)
 		monthEnd := time.Date(now.Year(), now.Month()-time.Month(i)+1, 0, 23, 59, 59, 0, time.UTC)
@@ -116,6 +120,10 @@ func (h *LedgerReconciliationReportHandler) GetLedgerReconciliation(w http.Respo
 		if err != nil {
 			continue
 		}
+		if report.Currency == "" {
+			report.Currency = reportCurrency(txs)
+		}
+
 		summary := h.feeService.CalculateFeeSummary(txs)
 		gross := summary.TotalGrossAmountCents
 		net := summary.TotalNetAmountCents

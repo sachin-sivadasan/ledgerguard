@@ -92,6 +92,28 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	}
 	log.Printf("LedgerService: charge type breakdown: %v", typeCounts)
 
+	// Report a mixed-currency transaction set, loudly.
+	//
+	// Every money report picks its currency by taking the FIRST non-empty one
+	// it finds and then sums cents across all rows regardless of currency — see
+	// mrr_report_handler.go and ~14 siblings; there is no GROUP BY currency
+	// anywhere in this backend. With one currency that is harmless. With two it
+	// produces a number that is not a quantity of anything, labelled with
+	// whichever currency sorted first (F27).
+	//
+	// The fix is per-currency buckets, which is a sprint. This is the cheap
+	// half: find out whether the condition is real before anyone spends it.
+	// Shopify is understood to settle partner earnings in the partner's single
+	// payout currency, which would make F27 unreachable — but that is domain
+	// inference, and this logs what the data actually contains.
+	if mixed, unknown := CurrencyBreakdown(transactions); len(mixed) > 1 || unknown > 0 {
+		log.Printf("LedgerService: WARNING app %s currency breakdown: %d known %v, %d with NO "+
+			"currency. Every money report sums these together and labels the total with one "+
+			"of them (F27), so these totals are not trustworthy. Transactions with no "+
+			"currency cannot be converted or safely totalled at all.",
+			appID, len(mixed), mixed, unknown)
+	}
+
 	// Group transactions by domain (store)
 	byDomain := s.groupTransactionsByDomain(transactions)
 	log.Printf("LedgerService: grouped into %d unique domains", len(byDomain))
@@ -480,4 +502,69 @@ func (s *LedgerService) filterTransactionsInRange(transactions []*entity.Transac
 		}
 	}
 	return filtered
+}
+
+// CurrencyBreakdown returns the sorted distinct currencies in a transaction set
+// and, separately, how many transactions carry none. See currencyBreakdown
+// below for why the count is not decoration.
+//
+// Before 2026-12-25 an unknown currency was stored as "USD" (parseAmounts, and
+// the column default removed in migration 000056), so for history the unknown
+// count reads low: those rows are indistinguishable from genuine USD now and
+// nothing can recover which was which.
+//
+// Exported because the report handlers need exactly this question when F27 is
+// fixed — "how many currencies am I about to add together?" — asked in the one
+// place that can still answer it.
+func CurrencyBreakdown(transactions []*entity.Transaction) (known []string, unknown int) {
+	currencies := make([]string, len(transactions))
+	for i, tx := range transactions {
+		currencies[i] = tx.Currency
+	}
+	return currencyBreakdown(currencies)
+}
+
+// SubscriptionCurrencyBreakdown is CurrencyBreakdown over subscriptions
+// instead of transactions.
+//
+// Exported for the same reason CurrencyBreakdown is: a caller about to treat
+// a subscription set as ONE currency (to pick a single `from` for display
+// conversion) needs to know whether that is actually true first. Added
+// beside CurrencyBreakdown, sharing its implementation, rather than inlined
+// at each of the MRR report and dashboard metrics call sites — a second
+// hand-written copy of this check is how the first one (earnings) would have
+// drifted from this one (fix round 2).
+func SubscriptionCurrencyBreakdown(subs []*entity.Subscription) (known []string, unknown int) {
+	currencies := make([]string, len(subs))
+	for i, s := range subs {
+		currencies[i] = s.Currency
+	}
+	return currencyBreakdown(currencies)
+}
+
+// currencyBreakdown is the shared implementation behind CurrencyBreakdown and
+// SubscriptionCurrencyBreakdown: the sorted distinct non-empty values in
+// currencies, and, separately, how many entries were empty.
+//
+// The count is not decoration. The first version of this returned only the
+// distinct list and silently dropped empties — which would have reported "one
+// currency, no problem" for a set that was one third unknown. "Three
+// currencies" and "one currency plus 400 unknowns" are different findings with
+// different fixes, and a detector that cannot tell them apart is worse than
+// none, because its answer gets quoted.
+func currencyBreakdown(currencies []string) (known []string, unknown int) {
+	seen := map[string]bool{}
+	for _, c := range currencies {
+		if c == "" {
+			unknown++
+			continue
+		}
+		seen[c] = true
+	}
+	known = make([]string, 0, len(seen))
+	for c := range seen {
+		known = append(known, c)
+	}
+	sort.Strings(known)
+	return known, unknown
 }

@@ -1737,3 +1737,51 @@ children; nothing exercises the real path that produces one (`MarkStarted` faili
 `MarkFailed` or a re-enqueue), and nothing covers the uncapped `reEnqueueWithBackoff`. There
 is also no test that the timeout's error reaches anywhere a human would see it — there is no
 alerting on any of this.
+
+## §27 Money carries its currency, and the display preference (ADR-067, 2026-12-25)
+
+| ID | Scenario | Test | ✓ |
+|---|---|---|---|
+| CUR-001 | A transaction carrying no amount is stored with NO currency, not `"USD"` — `"USD"` was both the unset sentinel and a real value, so the two were indistinguishable | `external.TestParseAmounts_NoAmountsYieldsNoCurrency` | ✓ mutation-verified (restoring the seed fails it) |
+| CUR-002 | A gross that genuinely IS USD is not overwritten by a non-USD net | `external.TestParseAmounts_GenuineUSDGrossIsNotOverwritten` | ✓ this failed before the fix: gross USD + net EUR yielded EUR |
+| CUR-003 | A report over data with no currency reports `""`, never a defaulted `"USD"` | `handler.TestReportCurrency_UnknownIsEmptyNotUSD` | ✓ |
+| CUR-004 | No handler contains a `"USD"` literal; allow-listed files carry a reason | `handler.TestNoHandlerFabricatesACurrency` | ✓ AST-based; mutation-verified with a new fabricating handler, and with an exemption whose reason is blank |
+| CUR-005 | The detector separates "three currencies" from "one currency plus 400 unknowns" | `service.TestCurrencyBreakdown` | ✓ mutation-verified (dropping empties silently — its own first bug — fails it) |
+| CUR-006 | The snapshot is labelled from the subscriptions it was computed from, transactions second, `""` when neither says | `service.TestComputeAllMetrics_*` | ✓ 5 cases; the precedence case was added after a mutation PASSED, because no test passed both lists |
+| CUR-007 | An unknown currency renders with NO symbol, never a defaulted `$` | `money_test.dart` | ✓ mutation-verified (a `$` fallback fails it) |
+| CUR-008 | `simpleCurrency`, not `currency`: `€29.00`, not `EUR29.00` | `money_test.dart` | ✓ verified live against intl |
+| FX-001 | Each rate row is keyed off the RESPONSE's date, never the requested one | `external.TestFetchRange_ResponseDateWinsOverRequestedDate` | ✓ the fixture's response date differs from BOTH range endpoints, so it cannot pass by coincidence |
+| FX-002 | `LatestOnOrBefore` orders by `rate_date DESC, observed_at DESC` with `LIMIT 1` | `persistence.TestLatestOnOrBeforeOrdersByDateThenObservedAtDesc` | ✓ SQL-text guard; this repo has shipped three bugs from half-ordered single-row finders |
+| FX-003 | A rate older than 10 days is an ERROR, not a silent fallback | `currency.TestConvert_RefusesWhenTheRateIsTooStale` | ✓ Frankfurter answers an absent date with the nearest earlier one, silently |
+| FX-004 | A 4-day TARGET holiday gap still converts | `currency.TestConvert_AcceptsAHolidayGap` | ✓ |
+| FX-005 | Same-currency conversion never touches the rate table | `currency.TestConvert_SameCurrencyDoesNotTouchTheRateTable` | ✓ a missing USD/USD row must not fail a request needing no rate |
+| FX-006 | Run-rates convert at the period end, flows at each row's own date | `currency.TestConvertAtPeriodEnd_LooksUpThePeriodEndNotTheRowDate` + the handler policy tests | ✓ invisible in the output — only an assertion on WHICH method was called can prove it |
+| FX-007 | The sync fetches from watermark **+1 day**, self-heals a multi-day outage, and is silent when current | `scheduler.TestFXRateScheduler_*` | ✓ 9 cases; includes the base/quote-order test carried from a finding the client's own fixtures could not detect |
+| FX-008 | The default floor predates Shopify's founding and postdates the euro | `scheduler.TestFXRateScheduler_DefaultFloorPredatesShopify` | ✓ mutation-verified both directions; the pre-existing floor test injects its own value, which is how 2024 went unnoticed |
+| CONV-001 | No `display_currency` → the response key set is **byte-identical** to today's | `handler.Test*_NoDisplayCurrencyIsUnchanged` | ✓ compares the sorted key set; an earlier version checked two named fields and passed with an injected key |
+| CONV-002 | A mixed or unknown-currency set 503s **before converting any row** | `handler.Test*_MixedCurrency*Is503WhenConverting` | ✓ asserts the converter was never called; probed by inserting a conversion before the guard while leaving the 503 |
+| CONV-003 | The native path for the same mixed data still renders 200 | `handler.Test*_MixedCurrencySubscriptionsNativeStill200` | ✓ the refusal must not leak into unconverted requests |
+| CONV-004 | Conversion never enters the ledger replay | `service.TestLedgerReplayNeverImportsCurrencyPackage` | ⚠ see below |
+| UI-001 | Native preference sends NO `display_currency` parameter at all | `metrics_service_currency_test.dart` and siblings | ✓ |
+| UI-002 | A 503 shows the unavailable state and no money figures anywhere in the tree | `currency_conversion_screen_gate_test.dart` | ✓ walks the rendered tree; deleting the gate and the rate-date line previously left all tests passing |
+| UI-003 | A converted figure displays its rate date; a native one does not | `currency_conversion_screen_gate_test.dart`, `forecast_is_marked_native_test.dart` | ✓ |
+
+**CONV-004 does not prove what its name suggests.** The re-derivability test cannot detect
+conversion inside the replay — both replays read the same `fx_rates` table milliseconds apart,
+so they agree with each other while both being wrong. CONV-004 therefore asserts the *absence
+of the dependency edge*, which is observable. It was defeated twice before it held (a name
+list, then an import check over two named files), and a two-package hop still evades it. The
+converter living in its own package makes the check possible; **it is not a compiler
+guarantee** — Go's `internal/` rule does not restrain siblings.
+
+**Not covered.**
+- **F27 on the native path.** A mixed-currency set still sums across currencies and is labelled
+  with one of them when no conversion is requested. The converted path refuses; the native path
+  does not. That asymmetry is new and deliberate, and no test pins it as *intended* rather than
+  merely current.
+- **No database-backed tests anywhere.** `fx_rates`' SQL, the `ON CONFLICT` semantics and the
+  append-only invariant are verified by SQL-text guards and by reading, never by execution.
+- **No test ties the rate floor to real transaction history**, so a partner whose earliest
+  charge predates the floor still 503s a whole earnings report and nothing catches it.
+- **18 of ~21 report endpoints ignore `display_currency`** and nothing asserts that they do so
+  consistently, or that the client never sends it to them beyond the three it targets.

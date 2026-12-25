@@ -840,3 +840,46 @@ Plan: `docs/superpowers/plans/2026-12-24-audit-the-admin-surface.md`
 - [x] Nothing names a rejected token a failed login.
 - [x] `LogSync` is pinned: asynchronous or error-swallowing mutations both fail.
 - [x] `go build ./...`, `go vet ./...`, `gofmt -l`, `go test -count=1 ./internal/...` clean.
+
+## 2026-12-25 — Currency display: whole-branch fix wave
+
+Plan: `docs/superpowers/plans/2026-12-25-currency-display.md`
+Ledger: `.superpowers/sdd/2026-12-25-currency-display/progress.md`
+
+- [x] **C1** `/metrics` emits `currency` unconditionally — mutation: restoring `omitempty`
+      fails `TestGetMetricsByPeriod_UnknownCurrencyStillReportsTheKey`; moving the assignment
+      back inside `if displayCurrency != ""` fails three more.
+- [x] The key is present even when the value is `""`. An absent key and an empty one are
+      different contracts and the client must be able to tell.
+- [x] `entity.MetricsSummary.Currency` comes from the **latest** snapshot — mutation: taking
+      `snapshots[0]` fails; the two fixture rows disagree on currency.
+- [x] Both metrics handlers read the snapshot's currency, not the subscriptions — mutation:
+      reverting either to `reportCurrencyFromSubs` fails, the fixtures making the two
+      disagree. **The `GetLatestMetrics` mutation PASSED on first run** — every existing
+      fixture left `MetricsSummary.Currency` empty, so the fallback answered and nothing could
+      separate the two sources. Three tests added; the mutation now fails.
+- [x] The pre-000057 fallback to subscriptions is itself pinned — mutation: deleting it fails
+      five tests.
+- [x] **C2** every offered display currency is reachable from every settlement currency, in
+      that direction (`Converter` has no inversion).
+- [x] Nothing is synced that no display currency can consume — the half that caught `USD/EUR`.
+- [x] The Flutter dropdown is parsed from source and must match — mutation in **both**
+      directions (add EUR to Dart; drop INR from Go) fails it.
+- [x] The scheduler walks the derived set, not a constant that happens to match — mutation:
+      reinstating the old literal list fails six scheduler tests.
+- [x] The HTTP accept-list derives from the same definition — mutation: hardcoding it to USD
+      fails ten tests.
+- [x] **C3** the forecast formats with its OWN currency — mutation: `dp.currency` fails.
+- [x] Both unconverted cards mark themselves native, and only while a conversion is active —
+      mutations: dropping the note, dropping either title marker, and making
+      `isCurrencyConverted` always true all fail.
+- [x] The forecast and trend endpoints report native currency and ignore `display_currency` —
+      asserted by requesting with and without it in the same test.
+- [x] **I3** the earnings DATE is `TransactionDate` — mutations: reverting to `CreatedAt`,
+      inverting the fallback precedence, removing the fallback, and flipping the sort all fail.
+- [x] The fixture's four dates make the two rows order one way by `CreatedAt` and the other by
+      `TransactionDate`, so the test separates the displayed value from the sort key.
+- [x] No mutation that merely broke the build was counted. The one that did (`_ = nativeCurrency`
+      needed to keep it compiling) was re-run in a compiling form.
+- [x] `gofmt -l`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`,
+      `flutter analyze`, `flutter test` all clean.

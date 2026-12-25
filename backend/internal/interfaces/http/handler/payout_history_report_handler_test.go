@@ -213,8 +213,9 @@ func TestPayoutHistory_AvgPayoutFloorsNotRounds(t *testing.T) {
 func TestPayoutHistory_CurrencyDefaultAndFirstNonEmpty(t *testing.T) {
 	noCur := earningsTx("a.myshopify.com", "Acme", "", 100, 90, entity.EarningsStatusPaidOut, phJun1, phPaidJul5)
 	_, report := servePayoutHistory(t, []*entity.Transaction{noCur}, "")
-	if report.Currency != "USD" {
-		t.Errorf("currency = %s, want USD", report.Currency)
+	// An unknown currency is now "" rather than USD — USD is a real currency, so using it as the "we do not know" marker made the two indistinguishable (same sentinel defect as parseAmounts, 2026-12-25).
+	if report.Currency != "" {
+		t.Errorf("currency = %q, want \"\" when the data does not say", report.Currency)
 	}
 
 	eur := earningsTx("b.myshopify.com", "Beta", "EUR", 200, 180, entity.EarningsStatusPaidOut, phMay1, phPaidJun5)

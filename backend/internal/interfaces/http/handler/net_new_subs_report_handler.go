@@ -142,13 +142,7 @@ func buildNetNewSubsReport(ctx context.Context, subs []*entity.Subscription, fro
 	interval := resolveTrendInterval(from, to)
 
 	// Currency: first non-empty wins (break avoids the "USD"-sentinel-collision bug).
-	currency := "USD"
-	for _, s := range subs {
-		if s.Currency != "" {
-			currency = s.Currency
-			break
-		}
-	}
+	currency := reportCurrencyFromSubs(subs)
 
 	type dayAgg struct{ newCount, churnedCount int }
 	byDay := map[string]*dayAgg{}

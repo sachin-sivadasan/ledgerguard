@@ -48,30 +48,42 @@ class _MobileReviewsScreenState extends State<MobileReviewsScreen>
     final ok = await provider.saveLinks(_appleCtrl.text, _playCtrl.text);
     if (!mounted) return;
     if (ok) setState(() => _editing = false);
-    messenger.showSnackBar(SnackBar(
-        content: Text(ok ? 'Store links saved.' : (provider.error ?? 'Could not save.'))));
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          ok ? 'Store links saved.' : (provider.error ?? 'Could not save.'),
+        ),
+      ),
+    );
   }
 
-  LgPage _shell(Widget child, {List<LgPageAction> actions = const []}) => LgPage(
-        title: 'Mobile Ratings & Reviews',
-        breadcrumb: 'Reports › Mobile',
-        subtitle: 'Your iOS / Android app ratings from the public stores (no login needed).',
-        backAction: () => context.go('/reports'),
-        secondaryActions: actions,
-        child: child,
-      );
+  LgPage _shell(
+    Widget child, {
+    List<LgPageAction> actions = const [],
+  }) => LgPage(
+    title: 'Mobile Ratings & Reviews',
+    breadcrumb: 'Reports › Mobile',
+    subtitle:
+        'Your iOS / Android app ratings from the public stores (no login needed).',
+    backAction: () => context.go('/reports'),
+    secondaryActions: actions,
+    child: child,
+  );
 
   @override
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     if (appsProvider.apps.isEmpty) {
-      return _shell(LgEmptyState(
-        icon: Icons.smartphone_outlined,
-        heading: 'No app yet',
-        description: 'Connect a Shopify app, then add its mobile store links here.',
-        actionLabel: 'Go to Apps',
-        onAction: () => context.go('/apps'),
-      ));
+      return _shell(
+        LgEmptyState(
+          icon: Icons.smartphone_outlined,
+          heading: 'No app yet',
+          description:
+              'Connect a Shopify app, then add its mobile store links here.',
+          actionLabel: 'Go to Apps',
+          onAction: () => context.go('/apps'),
+        ),
+      );
     }
 
     final provider = context.watch<MobileReviewsProvider>();
@@ -91,24 +103,32 @@ class _MobileReviewsScreenState extends State<MobileReviewsScreen>
 
     final appChip = PopupMenuButton<String>(
       onSelected: provider.setSelectedApp,
-      itemBuilder: (_) =>
-          apps.map((a) => PopupMenuItem(value: a.id, child: Text(a.name))).toList(),
+      itemBuilder: (_) => apps
+          .map((a) => PopupMenuItem(value: a.id, child: Text(a.name)))
+          .toList(),
       child: Chip(
-          label: Text(apps
-              .firstWhere((a) => a.id == provider.selectedAppId, orElse: () => apps.first)
-              .name)),
+        label: Text(
+          apps
+              .firstWhere(
+                (a) => a.id == provider.selectedAppId,
+                orElse: () => apps.first,
+              )
+              .name,
+        ),
+      ),
     );
 
     return _shell(
       actions: [
         if (!showForm)
           LgPageAction(
-              label: 'Edit links',
-              onPressed: () {
-                _appleCtrl.text = data.iosAppId;
-                _playCtrl.text = data.playPackage;
-                setState(() => _editing = true);
-              }),
+            label: 'Edit links',
+            onPressed: () {
+              _appleCtrl.text = data.iosAppId;
+              _playCtrl.text = data.playPackage;
+              setState(() => _editing = true);
+            },
+          ),
       ],
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -121,7 +141,9 @@ class _MobileReviewsScreenState extends State<MobileReviewsScreen>
               playCtrl: _playCtrl,
               saving: provider.isSaving,
               onSave: _save,
-              onCancel: data.hasAnyLink ? () => setState(() => _editing = false) : null,
+              onCancel: data.hasAnyLink
+                  ? () => setState(() => _editing = false)
+                  : null,
             )
           else
             _StoreCards(data: data),
@@ -137,12 +159,13 @@ class _LinkForm extends StatelessWidget {
   final bool saving;
   final VoidCallback onSave;
   final VoidCallback? onCancel;
-  const _LinkForm(
-      {required this.appleCtrl,
-      required this.playCtrl,
-      required this.saving,
-      required this.onSave,
-      required this.onCancel});
+  const _LinkForm({
+    required this.appleCtrl,
+    required this.playCtrl,
+    required this.saving,
+    required this.onSave,
+    required this.onCancel,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -151,13 +174,14 @@ class _LinkForm extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Add your mobile app links',
-              style: theme.textTheme.titleSmall),
+          Text('Add your mobile app links', style: theme.textTheme.titleSmall),
           const SizedBox(height: LgSpacing.s100),
           Text(
             'Paste the App Store and/or Google Play link (or the app id / package). '
             'We pull public ratings + reviews — downloads and revenue aren\'t public.',
-            style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: LgColors.textSecondary,
+            ),
           ),
           const SizedBox(height: LgSpacing.s400),
           TextField(
@@ -206,15 +230,24 @@ class _StoreCards extends StatelessWidget {
   Widget build(BuildContext context) {
     final cards = <Widget>[
       if (data.appStore != null)
-        _StoreCard(title: 'App Store', icon: Icons.apple, block: data.appStore!),
+        _StoreCard(
+          title: 'App Store',
+          icon: Icons.apple,
+          block: data.appStore!,
+        ),
       if (data.googlePlay != null)
-        _StoreCard(title: 'Google Play', icon: Icons.shop, block: data.googlePlay!),
+        _StoreCard(
+          title: 'Google Play',
+          icon: Icons.shop,
+          block: data.googlePlay!,
+        ),
     ];
     if (cards.isEmpty) {
       return const LgEmptyState(
-          icon: Icons.smartphone_outlined,
-          heading: 'No store linked',
-          description: 'Add an App Store or Google Play link to see ratings.');
+        icon: Icons.smartphone_outlined,
+        heading: 'No store linked',
+        description: 'Add an App Store or Google Play link to see ratings.',
+      );
     }
     if (LgBreakpoints.isMobile(context) || cards.length == 1) {
       return Column(
@@ -242,7 +275,11 @@ class _StoreCard extends StatelessWidget {
   final String title;
   final IconData icon;
   final StoreBlock block;
-  const _StoreCard({required this.title, required this.icon, required this.block});
+  const _StoreCard({
+    required this.title,
+    required this.icon,
+    required this.block,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -251,53 +288,87 @@ class _StoreCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Icon(icon, size: 20),
-            const SizedBox(width: LgSpacing.s200),
-            Text(title, style: theme.textTheme.titleSmall),
-          ]),
+          Row(
+            children: [
+              Icon(icon, size: 20),
+              const SizedBox(width: LgSpacing.s200),
+              Text(title, style: theme.textTheme.titleSmall),
+            ],
+          ),
           const SizedBox(height: LgSpacing.s400),
           if (block.error.isNotEmpty)
-            Text(block.error,
-                style: theme.textTheme.bodySmall?.copyWith(color: LgColors.warning))
-          else ...[
-            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text(block.ratingValue.toStringAsFixed(2),
-                  style: theme.textTheme.headlineMedium
-                      ?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(width: LgSpacing.s200),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: _Stars(value: block.ratingValue),
+            Text(
+              block.error,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: LgColors.warning,
               ),
-            ]),
-            Text('${_count(block.ratingCount)} ratings',
-                style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary)),
+            )
+          else ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  block.ratingValue.toStringAsFixed(2),
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: LgSpacing.s200),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: _Stars(value: block.ratingValue),
+                ),
+              ],
+            ),
+            Text(
+              '${_count(block.ratingCount)} ratings',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: LgColors.textSecondary,
+              ),
+            ),
             if (block.installs.isNotEmpty) ...[
               const SizedBox(height: LgSpacing.s100),
-              Row(children: [
-                Icon(Icons.download_outlined, size: 14, color: LgColors.textSecondary),
-                const SizedBox(width: 4),
-                Text('${block.installs} installs (approx)',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: LgColors.textSecondary)),
-              ]),
+              Row(
+                children: [
+                  Icon(
+                    Icons.download_outlined,
+                    size: 14,
+                    color: LgColors.textSecondary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '${block.installs} installs (approx)',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: LgColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
             ],
             const SizedBox(height: LgSpacing.s400),
             if (block.reviewsAvailable) ...[
               if (block.positive + block.neutral + block.negative > 0)
                 _SentimentBar(
-                    positive: block.positive, neutral: block.neutral, negative: block.negative),
+                  positive: block.positive,
+                  neutral: block.neutral,
+                  negative: block.negative,
+                ),
               const SizedBox(height: LgSpacing.s300),
               for (final r in block.reviews.take(6)) _ReviewRow(review: r),
               if (block.reviews.isEmpty)
-                Text('No recent reviews.',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: LgColors.textSecondary)),
+                Text(
+                  'No recent reviews.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: LgColors.textSecondary,
+                  ),
+                ),
             ] else
-              Text('Review text isn\'t public on Google Play — rating shown above.',
-                  style:
-                      theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary)),
+              Text(
+                'Review text isn\'t public on Google Play — rating shown above.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: LgColors.textSecondary,
+                ),
+              ),
           ],
         ],
       ),
@@ -330,8 +401,11 @@ class _SentimentBar extends StatelessWidget {
   final int positive;
   final int neutral;
   final int negative;
-  const _SentimentBar(
-      {required this.positive, required this.neutral, required this.negative});
+  const _SentimentBar({
+    required this.positive,
+    required this.neutral,
+    required this.negative,
+  });
   @override
   Widget build(BuildContext context) {
     final total = (positive + neutral + negative).clamp(1, 1 << 30);
@@ -340,19 +414,31 @@ class _SentimentBar extends StatelessWidget {
       children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(4),
-          child: Row(children: [
-            Expanded(flex: positive, child: Container(height: 8, color: LgColors.success)),
-            Expanded(flex: neutral, child: Container(height: 8, color: LgColors.textSecondary)),
-            Expanded(flex: negative, child: Container(height: 8, color: LgColors.critical)),
-            if (total == 1) const Expanded(child: SizedBox(height: 8)),
-          ]),
+          child: Row(
+            children: [
+              Expanded(
+                flex: positive,
+                child: Container(height: 8, color: LgColors.success),
+              ),
+              Expanded(
+                flex: neutral,
+                child: Container(height: 8, color: LgColors.textSecondary),
+              ),
+              Expanded(
+                flex: negative,
+                child: Container(height: 8, color: LgColors.critical),
+              ),
+              if (total == 1) const Expanded(child: SizedBox(height: 8)),
+            ],
+          ),
         ),
         const SizedBox(height: LgSpacing.s100),
-        Text('$positive positive · $neutral neutral · $negative negative (recent)',
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: LgColors.textSecondary)),
+        Text(
+          '$positive positive · $neutral neutral · $negative negative (recent)',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+        ),
       ],
     );
   }
@@ -369,28 +455,37 @@ class _ReviewRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            _Stars(value: review.rating.toDouble()),
-            const SizedBox(width: LgSpacing.s200),
-            Expanded(
-              child: Text(review.title,
+          Row(
+            children: [
+              _Stars(value: review.rating.toDouble()),
+              const SizedBox(width: LgSpacing.s200),
+              Expanded(
+                child: Text(
+                  review.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(fontWeight: FontWeight.w600)),
-            ),
-          ]),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
           if (review.body.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 2),
-              child: Text(review.body,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall),
+              child: Text(
+                review.body,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
+              ),
             ),
           Text(
             '${review.author}${review.version.isNotEmpty ? ' · v${review.version}' : ''}',
-            style: theme.textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: LgColors.textSecondary,
+            ),
           ),
         ],
       ),

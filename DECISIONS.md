@@ -2163,3 +2163,98 @@ application (CLAUDE.md §3), and the layer that was leaking is infrastructure.
 A guard that only one layer can reach is a guard on the layer that was not leaking. When a
 redaction, validation or check exists, ask which paths can reach it before concluding the class
 of bug is handled.
+
+## ADR-067: Currency display — Frankfurter rates in our own table
+
+**Date:** 2026-12-25
+**Status:** Accepted (dependency and schema approved by the owner, 2026-12-25)
+
+### Context
+
+Partners are paid by Shopify in their own payout currency. The owner, based in India, wants to
+read figures in INR. Three reviews preceded this decision and each overturned the previous
+proposal; the surviving shape is narrow.
+
+### Decision
+
+1. **One new dependency: Frankfurter** (`api.frankfurter.dev`), serving ECB daily reference
+   rates. No API key, historical ranges in one request, commercial use and caching permitted.
+   ECB quotes against EUR, so USD→INR is a **derived cross-rate** — acceptable for an
+   indicative display figure, and the `source` column records it.
+2. **One new table, `fx_rates`, append-only.** A corrected rate is a new row; nothing is ever
+   `UPDATE`d. `rate_date` (the date the rate is *for*) and `observed_at` (when we fetched it)
+   are separate columns, because a Saturday conversion uses Friday's `rate_date` and a reader
+   must see that rather than infer it.
+3. **No API call on any request path.** One sync a day into our table; every conversion reads
+   the table. An outage costs staleness, not a 500.
+4. **The sync is not hour-triggered.** It reads `MAX(rate_date)` and fetches that+1..today as a
+   single time-series request. The existing `daily_catchup_scheduler` keeps `lastRunDate` in
+   memory and only fires when `now.Hour() == targetHour`, so a restart inside the hour re-runs
+   and an outage across it skips the day. Catch-up sync self-heals via `lookbackDays`; an
+   append-only rate table would keep a permanent hole. This design makes the backfill and the
+   daily job the same code path.
+5. **Conversion happens at the HTTP handler boundary only** — never in the ledger rebuild or
+   the snapshot replay.
+6. **Two conversion policies, never mixed in one chart:** realised flows at the last trading day
+   on or before their transaction date; run-rates (MRR, revenue-at-risk) at one period-end rate.
+7. **Forecasting is excluded.** It fits a regression over 12 months of snapshots; fed converted
+   figures it extrapolates FX drift as revenue growth. The MRR **trend** is excluded for the
+   same reason — one rate applied to a series misstates every point but the last. Both
+   endpoints therefore report their own **native** `currency`, and the dashboard labels those
+   two cards "— native" while a conversion is active, rather than letting them inherit the
+   converted label from the KPI cards above them (C3, 2026-12-25).
+8. **Staleness bound: `currency.maxRateStaleness = 10 days`.** A lookup that finds only a rate
+   older than that returns `ErrRateTooStale` and the handler answers **503** — never a figure
+   converted at a stale rate, and never native figures relabelled with the requested currency.
+   Ten days covers a long weekend plus a holiday run plus a few days of scheduler outage.
+9. **The synced pairs are derived from the offered display currencies**, not listed separately:
+   `currency.SyncPairs()` = (`SettlementCurrencies` × `DisplayCurrencies`) minus identity. Two
+   hand-written lists had already drifted — `USD/EUR` fetched forever and read by nothing,
+   `EUR→USD` never fetched at all, so a EUR-settled partner choosing USD got a permanent 503,
+   because `Converter` does a direct pair lookup with **no inversion** (C2, 2026-12-25).
+
+### Scope: 3 of ~18 money endpoints convert
+
+Only `/metrics` (`GetMetricsByPeriod`), `/metrics/latest` (`GetLatestMetrics`), `/reports/mrr`
+and `/reports/earnings` honour `?display_currency=`. Every other money-bearing endpoint — the
+remaining reports, the payout surfaces, the public Revenue API — serves **native** figures and
+always has.
+
+That is a deliberate stopping point (the Task 4e ruling: one realised-flow surface, one
+run-rate surface, and the dashboard, which is the minimum that exercises both conversion
+policies). It is also a real user-facing inconsistency: the preference is **global**, so a user
+who selects INR sees ₹ on three screens and $ on twenty, with nothing on those twenty
+explaining why. Recorded in `future.md` rather than papered over, because the fix is either a
+per-screen native marker or a documented statement of scope, and both are product decisions.
+
+### Consequences
+
+- Re-derivability (ADR-062) is preserved **by construction**, not by test. Converting inside the
+  replay would make a snapshot a function of `(transactions, rates-as-of-now)`, and
+  `TestSnapshotsAreReDerivable_LaterReplayReproducesEarlierDays` **would stay green** while that
+  broke — both replays read the same table milliseconds apart. An AST guard asserts the
+  converter is absent from the replay, because the absence of a dependency is observable where
+  the instability is not.
+- A missing rate must **error**, not fall back. Frankfurter never errors on an absent date; it
+  silently returns the nearest earlier one, so a broken sync would otherwise serve an
+  arbitrarily stale rate as current.
+- Converted figures are never presented as reconcilable. ECB publishes reference rates "for
+  information purposes only".
+- "Native" and "USD" render identically for a USD-settled partner, so this is effectively a
+  boolean for most users and an INR view for the owner. Recorded so nobody later costs it as a
+  multi-currency platform capability.
+
+### Rejected
+
+- **A second converted amount stored per transaction.** It is a derived value in the one table
+  called immutable, and it would not reach the surfaces that matter: `ReplaceForApp` wipes
+  subscriptions every sync and the snapshot is replayed, so converted MRR needs the rate table
+  at replay time anyway. The stored amount is a cache on top of the thing doing the work.
+- **A second source (Firebase/Firestore) for the policy or rates.** It buys the ability to
+  change a number while the backend is down, which is a window in which the number does nothing
+  — the token only unlocks our API. It costs two sources of truth and a writable-config attack
+  surface where none exists today.
+- **RBI reference rates.** The right source the moment a figure must be reconciled against a
+  bank statement, and wrong today: INR-only, an Indian holiday calendar misaligned with Shopify
+  settlement, and no official API. Revisit if anything here ever becomes accounting-grade — at
+  which point the settlement date is also needed, and that is not ingested.

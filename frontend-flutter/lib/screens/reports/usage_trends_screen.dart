@@ -192,9 +192,9 @@ class _UsageTrendsScreenState extends State<UsageTrendsScreen>
             const SizedBox(height: LgSpacing.s400),
             Text(
               'USAGE strictly separated from RECURRING — never counted in MRR.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

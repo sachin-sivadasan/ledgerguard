@@ -14,6 +14,7 @@ from the code, never from memory, and reviewed before publishing.
 
 | Derivation | Explains | Verified against |
 |---|---|---|
+| [money-and-currency.md](money-and-currency.md) | Where a money figure loses its unit — five places, only one of which looks like a bug — and what had to be added to give it one back. Includes the guard whose "the compiler enforces this" claim was false, and the detector built with an instrument that could only return one answer | `50fd96d`, 2026-12-25 |
 | [logging-and-log-search.md](logging-and-log-search.md) | Why the logger is zap+ECS, why `request_id` exists in four forms to survive the hops it makes, and the nine places correlation stops (five by construction, four by accident — two of those on every request) | `bbce19b`, 2026-12-16 |
 | [sync-pipeline.md](sync-pipeline.md) | One click to a finished sync: enqueue, worker pool, locks and heartbeats, the three-wave order, crash recovery — and the lost bug numbers (the queue's "Bug N fix" comments resolve nowhere; their reasons live under a different numbering) | `411b7b1`, 2026-12-16 · **re-verified `de15eef`, 12-24** |
 | [ledger-rebuild.md](ledger-rebuild.md) | How raw transactions become subscriptions and snapshots: the inference rules applied to Shopify data, what "price" means, and why the daily snapshot is a derived cache rather than the audit trail four documents called it | `9ae472e`, 2026-12-16 · **re-verified `de15eef`, 12-24** |

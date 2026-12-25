@@ -87,7 +87,7 @@ class ChurnReport {
             .toList() ??
         [];
     return ChurnReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       churnRate: ((json['churnRate'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0),
       churnedMrrLostCents:
           (json['churnedMrrLostCents'] as num?)?.toInt() ?? 0,
@@ -105,7 +105,7 @@ class ChurnReport {
   }
 
   static ChurnReport empty() => ChurnReport(
-        currency: 'USD',
+        currency: '',
         churnRate: 0,
         churnedMrrLostCents: 0,
         churnedCount: 0,

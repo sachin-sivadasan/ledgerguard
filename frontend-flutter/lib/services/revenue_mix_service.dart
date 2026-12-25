@@ -51,7 +51,7 @@ class RevenueMixReport {
 
   factory RevenueMixReport.fromJson(Map<String, dynamic> json) {
     return RevenueMixReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       recurringCents: (json['recurringCents'] as num?)?.toInt() ?? 0,
       usageCents: (json['usageCents'] as num?)?.toInt() ?? 0,
       oneTimeCents: (json['oneTimeCents'] as num?)?.toInt() ?? 0,
@@ -66,7 +66,7 @@ class RevenueMixReport {
   }
 
   static RevenueMixReport empty() => RevenueMixReport(
-        currency: 'USD',
+        currency: '',
         recurringCents: 0,
         usageCents: 0,
         oneTimeCents: 0,

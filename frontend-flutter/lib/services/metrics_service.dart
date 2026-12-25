@@ -5,6 +5,16 @@ import '../core/network/api_client.dart';
 import '../models/analytics_model.dart';
 
 class DashboardMetrics {
+  /// Currency the cent amounts are denominated in, or "" when the API does not
+  /// know.
+  ///
+  /// The dashboard's figures come from daily_metrics_snapshot, which stores
+  /// cents with no currency column — so the server reads the unit from the
+  /// subscriptions and may legitimately have none. Empty renders unlabelled;
+  /// it must never be defaulted to USD here, which is the defect this change
+  /// removed from the backend.
+  final String currency;
+
   final int mrrCents;
   final double renewalRate;
   final int revenueAtRiskCents;
@@ -19,7 +29,15 @@ class DashboardMetrics {
   final double? usageDeltaPct;
   final double? riskDeltaPct;
 
+  /// The basis of a `?display_currency=` conversion: the rate date used and
+  /// the rate source. Both "" when the response is native (no conversion
+  /// requested, or the request failed before this parsed) — a screen must
+  /// never show a "converted at..." line with no date behind it.
+  final String rateDate;
+  final String source;
+
   DashboardMetrics({
+    this.currency = '',
     required this.mrrCents,
     required this.renewalRate,
     required this.revenueAtRiskCents,
@@ -31,6 +49,8 @@ class DashboardMetrics {
     this.renewalDeltaPct,
     this.usageDeltaPct,
     this.riskDeltaPct,
+    this.rateDate = '',
+    this.source = '',
   });
 
   /// Parse from backend's period metrics response:
@@ -62,6 +82,7 @@ class DashboardMetrics {
     double? deltaPct(String key) => (delta?[key] as num?)?.toDouble();
 
     return DashboardMetrics(
+      currency: (json['currency'] as String?) ?? '',
       mrrCents: mrrCents,
       renewalRate: renewalRate * 100, // Convert 0.92 → 92.0
       revenueAtRiskCents: revenueAtRiskCents,
@@ -87,6 +108,11 @@ class DashboardMetrics {
       renewalDeltaPct: deltaPct('renewal_success_rate_percent'),
       usageDeltaPct: deltaPct('usage_revenue_percent'),
       riskDeltaPct: deltaPct('revenue_at_risk_percent'),
+      // rate_date/source live at the TOP level of GetLatestMetrics's response
+      // (alongside "currency"), never nested under "current" — read from
+      // [json], not [current].
+      rateDate: (json['rate_date'] as String?) ?? '',
+      source: (json['source'] as String?) ?? '',
     );
   }
 }
@@ -99,14 +125,40 @@ class MetricsService {
   static String _fmtDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
+  /// [displayCurrency] is sent as `?display_currency=` ONLY when non-empty —
+  /// "" (native, the default) must produce a request with no such parameter
+  /// at all, not an empty one (the backend treats both as "no conversion",
+  /// but an empty param is still a different request worth not sending).
+  ///
+  /// Always calls `/metrics` (`GetMetricsByPeriod`), which now honours
+  /// `display_currency` itself (fix round 1 of Task 4f): an earlier version
+  /// of this method routed a converting request to `/metrics/latest`
+  /// (`GetLatestMetrics`) instead, because that was the only metrics route
+  /// that converted at the time. That handler ignores any date range and
+  /// always reports "this month," so switching routes meant a selected
+  /// "Last Month" chip would silently show this-month figures under the
+  /// wrong label the moment a non-native currency was chosen — a note
+  /// explaining the mismatch does not fix a mislabelled figure. The backend
+  /// fix wires conversion into `GetMetricsByPeriod` itself, at the REQUESTED
+  /// period's own end, so one route now serves both native and converted
+  /// requests for whatever range the caller actually asked for.
   Future<DashboardMetrics> fetchMetrics(String appId,
-      {DateTime? from, DateTime? to, CancelToken? cancelToken}) async {
+      {DateTime? from,
+      DateTime? to,
+      String displayCurrency = '',
+      CancelToken? cancelToken}) async {
     try {
-      final query = (from != null && to != null)
-          ? {'start': _fmtDate(from), 'end': _fmtDate(to)}
-          : null;
+      final Map<String, dynamic> query = {};
+      if (from != null && to != null) {
+        query['start'] = _fmtDate(from);
+        query['end'] = _fmtDate(to);
+      }
+      if (displayCurrency.isNotEmpty) {
+        query['display_currency'] = displayCurrency;
+      }
       final response = await _client.get('/api/v1/apps/$appId/metrics',
-          queryParameters: query, cancelToken: cancelToken);
+          queryParameters: query.isEmpty ? null : query,
+          cancelToken: cancelToken);
       debugPrint('[MetricsService] response: ${response.data}');
       return DashboardMetrics.fromJson(
           response.data as Map<String, dynamic>);
@@ -114,6 +166,10 @@ class MetricsService {
       // Let a cancellation propagate so the provider's staleness guard drops this
       // superseded load instead of overwriting fresh KPIs with a zeroed placeholder.
       if (e.type == DioExceptionType.cancel) rethrow;
+      // A 503 (rate unavailable, or no converter configured) must surface as
+      // an error state, never as a zeroed "native-looking" dashboard — the
+      // provider's isServiceUnavailable path depends on seeing this.
+      if (e.response?.statusCode == 503) rethrow;
       debugPrint('[MetricsService] error: ${e.response?.statusCode}');
       return DashboardMetrics(
         mrrCents: 0,

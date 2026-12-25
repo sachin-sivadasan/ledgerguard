@@ -26,8 +26,21 @@ type DailyMetricsSnapshot struct {
 	TwoCyclesMissedCount int       // Subscriptions in TWO_CYCLES_MISSED state
 	ChurnedCount         int       // Subscriptions in CHURNED state
 	TotalSubscriptions   int       // Total subscription count
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+
+	// Currency the *_cents figures are denominated in, or "" when unknown.
+	//
+	// Until 2026-12-25 this table stored amounts with no unit at all, so the
+	// Flutter dashboard hardcoded a '$' and the MRR report re-attached a unit
+	// by scanning subscriptions for the first non-empty one — the number and
+	// its label came from different places.
+	//
+	// Never defaulted to USD. USD is a currency partners are genuinely paid in,
+	// so using it to mean "unknown" makes the two indistinguishable; see
+	// parseAmounts and migration 000056.
+	Currency string
+
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // NewDailyMetricsSnapshot creates a new daily metrics snapshot
@@ -56,7 +69,9 @@ func (s *DailyMetricsSnapshot) SetMetrics(
 	oneCycleMissedCount int,
 	twoCyclesMissedCount int,
 	churnedCount int,
+	currency string,
 ) {
+	s.Currency = currency
 	s.ActiveMRRCents = activeMRR
 	s.RevenueAtRiskCents = revenueAtRisk
 	s.UsageRevenueCents = usageRevenue

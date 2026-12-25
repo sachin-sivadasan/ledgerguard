@@ -99,6 +99,23 @@ func (m *MetricsEngine) ComputeAllMetrics(
 	totalRevenue := m.CalculateTotalRevenue(transactions)
 	renewalRate := m.CalculateRenewalSuccessRate(subscriptions)
 
+	// The unit these figures are in.
+	//
+	// Subscriptions first, transactions second: ActiveMRR and RevenueAtRisk —
+	// the two headline numbers — are derived from subscriptions, so their own
+	// currency is the right label. Transactions are the fallback for an app
+	// with revenue but no live subscription.
+	//
+	// "" when neither says, and that is the honest answer. It is never
+	// defaulted to USD: a wrong unit reads as a fact, a missing one reads as
+	// incomplete, and only one of those misleads.
+	//
+	// This takes the FIRST currency it finds, which is wrong for a genuinely
+	// mixed set — the figures above are summed across currencies regardless
+	// (F27). Storing the unit here does not fix that; it makes it visible in
+	// the data for the first time, instead of being re-guessed in a handler.
+	currency := firstCurrency(subscriptions, transactions)
+
 	// Count by risk state
 	var safeCount, oneCycleMissedCount, twoCyclesMissedCount, churnedCount int
 	for _, sub := range subscriptions {
@@ -124,7 +141,24 @@ func (m *MetricsEngine) ComputeAllMetrics(
 		oneCycleMissedCount,
 		twoCyclesMissedCount,
 		churnedCount,
+		currency,
 	)
 
 	return snapshot
+}
+
+// firstCurrency returns the currency to label a snapshot with: the first
+// non-empty one on a subscription, else on a transaction, else "".
+func firstCurrency(subs []*entity.Subscription, txs []*entity.Transaction) string {
+	for _, s := range subs {
+		if s.Currency != "" {
+			return s.Currency
+		}
+	}
+	for _, t := range txs {
+		if t.Currency != "" {
+			return t.Currency
+		}
+	}
+	return ""
 }

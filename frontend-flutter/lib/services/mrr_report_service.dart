@@ -66,6 +66,13 @@ class MrrReport {
   final List<MrrTrendPoint> trend;
   final List<MrrPlan> plans;
 
+  /// The basis of a `?display_currency=` conversion: "" on a native response.
+  /// camelCase on the wire (`rateDate`/`source`), matching this struct's own
+  /// neighbours — a deliberate difference from the metrics endpoint's
+  /// snake_case (fix round 1 ruling on the backend).
+  final String rateDate;
+  final String source;
+
   MrrReport({
     required this.currency,
     required this.mrrCents,
@@ -74,11 +81,13 @@ class MrrReport {
     required this.churnedMrrCents,
     required this.trend,
     required this.plans,
+    this.rateDate = '',
+    this.source = '',
   });
 
   factory MrrReport.fromJson(Map<String, dynamic> json) {
     return MrrReport(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       mrrCents: (json['mrrCents'] as num?)?.toInt() ?? 0,
       // Signed growth ratio — do NOT clamp.
       momChangePct: (json['momChangePct'] as num?)?.toDouble() ?? 0,
@@ -94,11 +103,13 @@ class MrrReport {
               ?.map((e) => MrrPlan.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
+      rateDate: json['rateDate'] as String? ?? '',
+      source: json['source'] as String? ?? '',
     );
   }
 
   static MrrReport empty() => MrrReport(
-        currency: 'USD',
+        currency: '',
         mrrCents: 0,
         momChangePct: 0,
         newMrrCents: 0,
@@ -113,15 +124,21 @@ class MrrReportService {
 
   MrrReportService(this._client);
 
+  /// [displayCurrency] is sent as `?display_currency=` only when non-empty —
+  /// "" (native, the default) sends no such parameter at all.
   Future<MrrReport> fetchReport(
     String appId, {
     String? from,
     String? to,
+    String displayCurrency = '',
     CancelToken? cancelToken,
   }) async {
     final queryParameters = <String, dynamic>{};
     if (from != null) queryParameters['from'] = from;
     if (to != null) queryParameters['to'] = to;
+    if (displayCurrency.isNotEmpty) {
+      queryParameters['display_currency'] = displayCurrency;
+    }
     final response = await _client.get(
       '/api/v1/apps/$appId/reports/mrr',
       queryParameters: queryParameters,
@@ -136,15 +153,24 @@ class MrrReportService {
   /// Returns the raw response bytes so the caller can trigger a client-side
   /// download without relying on an external browser navigation (which would
   /// 401 because it carries no auth header).
+  /// [displayCurrency] is sent as `?display_currency=` only when non-empty
+  /// (fix round 2, I2) -- the backend's "currency"/"rateDate" CSV columns
+  /// appear only when it's present, so a CSV downloaded from a screen
+  /// showing converted figures must carry the same conversion, not a
+  /// silently-native file exported from under a ₹-labelled screen.
   Future<Uint8List> fetchCsvBytes(
     String appId, {
     String? from,
     String? to,
+    String displayCurrency = '',
     CancelToken? cancelToken,
   }) async {
     final queryParameters = <String, dynamic>{'format': 'csv'};
     if (from != null) queryParameters['from'] = from;
     if (to != null) queryParameters['to'] = to;
+    if (displayCurrency.isNotEmpty) {
+      queryParameters['display_currency'] = displayCurrency;
+    }
     final response = await _client.get<List<int>>(
       '/api/v1/apps/$appId/reports/mrr',
       queryParameters: queryParameters,

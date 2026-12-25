@@ -188,9 +188,9 @@ class _PayoutScheduleScreenState extends State<PayoutScheduleScreen>
             const SizedBox(height: LgSpacing.s400),
             Text(
               'Available Date is estimated as charge date + ~7 days (Shopify clears earnings in 7–37 days). Paid-out earnings live in Payout History.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: LgColors.textSecondary,
-              ),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
             ),
           ],
         ],

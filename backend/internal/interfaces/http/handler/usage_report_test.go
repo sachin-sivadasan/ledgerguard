@@ -295,8 +295,8 @@ func TestUsage_Empty(t *testing.T) {
 		t.Errorf("expected zero headlines, got usage=%d oneTime=%d count=%d",
 			resp.UsageCents, resp.OneTimeCents, resp.ChargesCount)
 	}
-	if resp.Currency != "USD" {
-		t.Errorf("expected USD default currency, got %q", resp.Currency)
+	if resp.Currency != "" {
+		t.Errorf("expected no currency when the data does not say, got %q", resp.Currency)
 	}
 	body := rec.Body.String()
 	if !strings.Contains(body, `"stores":[]`) {

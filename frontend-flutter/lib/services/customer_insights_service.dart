@@ -124,7 +124,7 @@ class CustomerInsights {
             .toList() ??
         const [];
     return CustomerInsights(
-      currency: json['currency'] as String? ?? 'USD',
+      currency: json['currency'] as String? ?? '',
       totalCustomers: (json['totalCustomers'] as num?)?.toInt() ?? 0,
       activeMrrCents: (json['activeMrrCents'] as num?)?.toInt() ?? 0,
       atRiskCustomers: (json['atRiskCustomers'] as num?)?.toInt() ?? 0,
@@ -137,7 +137,7 @@ class CustomerInsights {
   }
 
   static CustomerInsights empty() => const CustomerInsights(
-        currency: 'USD',
+        currency: '',
         totalCustomers: 0,
         activeMrrCents: 0,
         atRiskCustomers: 0,

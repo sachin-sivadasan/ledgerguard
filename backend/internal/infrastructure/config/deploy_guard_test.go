@@ -712,6 +712,21 @@ func loadNginxConf(t *testing.T) (raw string, proxyPassTargets []string) {
 // re-resolves per request, and that only happens with a `resolver`
 // directive in scope. A bare host:port literal anywhere is the defect this
 // guard exists to catch, named by the target itself in the failure.
+//
+// A variable target that drops `$request_uri` is the other defect this
+// guard exists to catch (and the one most likely to be reintroduced — it
+// is one `sed` away from the fixed form, keeps the `$`, parses fine, and
+// still "has a resolver"). Per the ngx_http_proxy_module docs, nginx's
+// automatic original-URI passthrough — the thing a bare literal
+// `proxy_pass http://host:port;` gives you for free — does not apply once
+// the proxy_pass target contains a variable, because the URI isn't known
+// at config-parse time. Without `$request_uri` appended explicitly, every
+// request is sent to the upstream's `/` regardless of what the client
+// requested. The required form is therefore: a target with a variable (has
+// `$`) MUST also carry `$request_uri` (exact substring; it is the only
+// construct that reproduces the bare-literal passthrough byte-for-byte —
+// see the file's own comment above `set $lg_api` for why `$uri` is not an
+// acceptable substitute).
 func TestNginxConfHasResolverForDynamicProxyPass(t *testing.T) {
 	raw, targets := loadNginxConf(t)
 
@@ -722,15 +737,31 @@ func TestNginxConfHasResolverForDynamicProxyPass(t *testing.T) {
 			"at config load like a bare literal would", nginxConfPath)
 	}
 
-	// A bare literal target has no nginx variable in it at all (no `$`).
-	// nginx resolves that literal once, at config load, and never again —
-	// resolver or no resolver, since resolver only affects variable
-	// lookups.
 	for _, target := range targets {
+		// A bare literal target has no nginx variable in it at all (no
+		// `$`). nginx resolves that literal once, at config load, and
+		// never again — resolver or no resolver, since resolver only
+		// affects variable lookups.
 		if !strings.Contains(target, "$") {
 			t.Errorf("proxy_pass target %q in %q is a bare literal with no nginx variable; "+
 				"nginx resolves it once at config load and caches that IP forever, so "+
 				"Docker's DNS round-robin across scaled replicas is never seen", target, nginxConfPath)
+			continue
+		}
+
+		// A variable target with no `$request_uri` keeps the re-resolve
+		// behavior but silently mangles every request's path: nginx
+		// cannot replay its "strip the location prefix, splice in the
+		// configured URI" logic once the target is a variable, so with no
+		// URI appended explicitly the upstream sees `/` for every request
+		// instead of the client's actual path and query string.
+		if !strings.Contains(target, "$request_uri") {
+			t.Errorf("proxy_pass target %q in %q routes through a variable but has no "+
+				"`$request_uri`; nginx's automatic original-URI passthrough does not apply "+
+				"once the target contains a variable, so every request would be sent to the "+
+				"upstream's `/` regardless of the client's actual path and query string — "+
+				"append $request_uri to reproduce the bare-literal form's behavior",
+				target, nginxConfPath)
 		}
 	}
 }

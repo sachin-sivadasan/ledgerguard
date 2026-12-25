@@ -101,6 +101,41 @@ literal — a bare literal is resolved once at config load and cached forever, s
 never be load-balanced: nginx would keep sending every request to whichever single IP it
 resolved first, dangling if that container is later replaced.
 
+**This change has NOT been checked against checkoutmate's real nginx config** for a
+collision — a duplicate `resolver` directive, a `$lg_api` variable-name clash, or a
+conflicting `server_name api.ledgerspear.com`. That file (`/opt/checkoutmate/deploy/nginx.conf`)
+exists only on the box, not in this repo, so the check could not be done here and was not
+done. Run the pre-check below on the box, before appending or re-appending this block,
+every time:
+```bash
+# 1. An existing `resolver` directive outside this block would mean checkoutmate's own
+#    nginx already declares one (at http{} or server{} scope) — two `resolver` directives
+#    in scope of the same server block is at minimum redundant and, depending on where
+#    the existing one lives relative to where this block gets appended, can shadow or
+#    conflict with the one ledgerguard's block adds. A hit means read the surrounding
+#    context and decide whether ledgerguard's `resolver 127.0.0.11 valid=10s;` line is
+#    even needed, or needs to move/merge.
+grep -n 'resolver' /opt/checkoutmate/deploy/nginx.conf
+
+# 2. An existing `$lg_api` means checkoutmate already uses that variable name somewhere
+#    in its own server blocks. nginx variables set with `set` are per-request but their
+#    names are config-wide, so a clash risks one block's `set $lg_api ...;` clobbering or
+#    being clobbered by the other's, depending on processing order. A hit means rename
+#    the variable in `nginx-ledgerguard.conf` (and in the guard test/comments that
+#    reference it) to something unambiguous, e.g. `$lg_api_upstream`.
+grep -n '\$lg_api' /opt/checkoutmate/deploy/nginx.conf
+
+# 3. An existing `server_name api.ledgerspear.com` means some other server block already
+#    claims this hostname — nginx will pick one by its own matching rules (exact match
+#    wins, but among two identical exact matches it's whichever appears first / last
+#    loaded, which is not something to rely on), so requests meant for ledgerguard could
+#    be served by the wrong block, or vice versa. A hit means find and remove/update the
+#    stale block before appending ledgerguard's, rather than appending on top of it.
+grep -n 'server_name api.ledgerspear.com' /opt/checkoutmate/deploy/nginx.conf
+```
+No output from any of the three greps means no collision found for that check; proceed.
+Any output means stop and resolve it first — do not append on top of a hit.
+
 If `nginx-ledgerguard.conf`'s already-appended block in
 `/opt/checkoutmate/deploy/nginx.conf` needs updating to pick this up (re-copy the changed
 `server { listen 443 ssl; ... }` block over the one already there), re-run the same

@@ -2653,3 +2653,29 @@ commit.
 
 See `IMPLEMENTATION_LOG.md` "Task 12", `verification.md` "Task 12", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-report.md` for the full report.
+
+## 2026-12-26 — Task 12 (fix1): three review findings on the nginx multi-instance fix
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Fix three review findings on
+`d06666a`'s nginx change. (1) The guard only checked for a `$` in `proxy_pass`;
+`http://$lg_api:8080;` (variable, no `$request_uri`) passes and is the exact defect the
+conf warns about — tighten the guard, run four mutations verbatim. (2) The collision check
+against checkoutmate's real config was never possible (that file isn't in this repo) and
+the report implied it was done — state the limitation in the conf and README, and turn it
+into an operator pre-check with pasteable commands; correct `task-12-report.md` if
+reachable. (3) Document the new config-load-failure → request-time-502 trade next to
+`valid=10s` and in `future.md`, framed as a net improvement over the old silent-stale-IP
+behavior, not a standalone cost. Safety: nothing SSHed, no real nginx touched.
+
+**Improved prompt:** Same scope, made explicit: (1) decide and state which URI-preserving
+construct is required (`$request_uri`, exact substring, not just "a URI-shaped suffix") and
+why `$uri` doesn't qualify; run mutations with `-count=1` since the guard reads an external
+file at runtime that Go's test cache doesn't treat as an input, and say so if a stale cached
+result appears; (2) write the three `grep` pre-check commands against the actual field
+names (`resolver`, `$lg_api`, `server_name api.ledgerspear.com`) with what each hit means
+and what to do, not just "check for collisions"; (3) keep the failure-mode documentation
+comparative (old vs. new), not a one-sided list of new risks, since the old form was worse.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 (fix1)", `verification.md` "Task 12 (fix1)", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix1-report.md` for the full
+report.

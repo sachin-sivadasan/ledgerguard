@@ -1317,3 +1317,33 @@ Concretely this means:
 Deferred because it is out of scope for task 12 (make DNS round-robin work at all) and
 because the co-hosted POC's current scale (N=2-3) makes the exposure window small; revisit
 before scaling further or before this ever serves traffic nginx Plus-less and unattended.
+
+## nginx failure mode moved from config-load to request-time (2026-12-26, task 12 review)
+
+The resolver/variable `proxy_pass` fix above trades one failure mode for another; this is
+not a drawback of the fix alone, the old form's failure mode was worse, and the comparison
+is the point.
+
+**Old (bare literal `proxy_pass http://ledgerguard-api:8080;`):** an unresolvable name was
+a **config-load** failure. nginx refuses to start (or refuses the reload) and says so —
+loud, immediate, and `nginx -t`/`-s reload` would have already caught it before this
+section's own README checklist moves on. The actual danger with the old form was never a
+loud failure; it was the opposite — nginx starting fine, caching the first resolved IP, and
+silently serving that one IP forever even as Compose scaled or replaced containers, with no
+error at any point.
+
+**New (variable target through `resolver 127.0.0.11 valid=10s;`):** an unresolvable name, or
+a resolved IP for a replica that has since been torn down, is a **request-time 502** instead
+— there is no `proxy_next_upstream` here, a single upstream name, and nothing to fail over
+to. During a rolling replace, a client's request can land in that 502 window for up to
+roughly `valid=10s` after the old replica disappears, until the next per-request DNS
+resolution picks up the replacement. This is bounded and self-healing (unlike the old
+form's silent-forever staleness) and loud (a 502 is visible to the client and to logs,
+where the old form produced no error signal at all) — strictly better, but it is a new
+failure shape an operator watching error rates during a deploy should expect to see, not
+mistake for an unrelated regression.
+
+Not actioned beyond documenting it: `proxy_next_upstream` has nothing to fail over to with
+a single upstream name, and widening the window further (health-checked pool, multiple
+named upstreams) is the same scope as the "no health_check directive" limitation above —
+deferred with it.

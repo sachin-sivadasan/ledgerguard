@@ -6300,3 +6300,46 @@ passing subtests (BASE `396cc98`: 1694; +1 new top-level test, no new `t.Run` su
 
 Full report:
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-report.md`.
+
+## 2026-12-26 — Task 12 (fix1): tightened `$request_uri` guard, documented the un-checkable collision check and the new request-time failure mode
+
+Three review findings on task 12 (`d06666a`):
+
+**Finding 1 (guard gap).** `TestNginxConfHasResolverForDynamicProxyPass` checked only that a
+`proxy_pass` target contained a `$`; `proxy_pass http://$lg_api:8080;` (variable kept,
+`$request_uri` dropped — one `sed` away from the fixed config, and the exact defect the
+conf's own comments warn about) passed. The guard now additionally requires, for every
+target containing `$`, that it also contain the exact substring `$request_uri` — the only
+construct documented to reproduce the bare-literal form's automatic URI passthrough
+byte-for-byte. Four mutations run with `-count=1` (this test reads an external file at
+runtime, which Go's test cache does not treat as an input — a cached run gave a false PASS
+on the first attempt at the dropped-`$request_uri` mutation until `-count=1` was added):
+variable-without-`$request_uri` → now fails (previously the false pass); bare literal →
+still fails (no regression); `resolver` deleted → still fails; correct form → passes. All
+reverted; `git status --porcelain` clean before committing.
+
+**Finding 2 (un-checkable collision check).** The brief asked for a diff against
+checkoutmate's config for a duplicate `resolver`, a `$lg_api` name clash, and a
+`server_name api.ledgerspear.com` conflict. That file
+(`/opt/checkoutmate/deploy/nginx.conf`) is not in this repo — only on the shared VPS — so
+the check was never possible locally, and the original report said nothing about it, which
+read as the analysis having been done. Now stated explicitly in
+`deploy/cohost/nginx-ledgerguard.conf`'s header comment and turned into an operator
+pre-check in `deploy/cohost/README.md` §4d: three `grep`s against the real file on the box
+(for an existing `resolver`, for `$lg_api`, for the conflicting `server_name`), each with
+what a hit means and what to do about it, to run before appending or re-appending the
+block.
+
+**Finding 3 (undocumented failure-mode trade).** A bare-literal `proxy_pass` failing to
+resolve is a config-load failure (nginx won't start, loudly); the variable form moves that
+to a request-time 502 — no `proxy_next_upstream`, single upstream, nothing to fail over to
+— for up to roughly `valid=10s` after a replica is torn down during a rolling replace.
+Documented next to `resolver 127.0.0.11 valid=10s;` in the conf and as a new `future.md`
+entry, both framed as a net improvement over the old form's silent-forever stale-IP
+behavior, not a cost of the fix in isolation.
+
+**Full suite.** `go build ./... && go vet ./... && go test ./... -count=1` green. 1695
+passing subtests (unchanged from BASE `d06666a` — no new top-level test or `t.Run`
+subtests added, only the existing guard's assertions tightened).
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix1-report.md`.

@@ -1561,3 +1561,39 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       - [x] No attribution/session trailers added to any file or commit message.
       - [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `prompts.md`, `future.md`,
             `deploy/cohost/README.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 12 (fix1): three review findings — guard gap, un-checkable collision check, undocumented failure-mode trade (2026-12-26)
+
+- [x] Finding 1: `TestNginxConfHasResolverForDynamicProxyPass` tightened — a `proxy_pass`
+      target containing `$` must also contain `$request_uri`.
+      - [x] Mutation (a) variable kept, `$request_uri` dropped
+            (`proxy_pass http://$lg_api:8080;`) → now FAILS, naming the target, where it
+            previously passed. Re-run with `-count=1` (required: this test reads an
+            external file Go's test cache doesn't treat as an input; without it the first
+            attempt showed a stale cached PASS).
+      - [x] Mutation (b) bare literal (`proxy_pass http://ledgerguard-api:8080;`) → still
+            FAILS (no regression on existing coverage).
+      - [x] Mutation (c) `resolver` line deleted → still FAILS.
+      - [x] Mutation (d) correct form, unmodified file → PASSES (positive control).
+      - [x] All three negative mutations reverted; `diff` against a pre-mutation backup
+            confirmed byte-identical; `git status --porcelain` showed only the intended
+            files before committing.
+- [x] Finding 2: stated plainly, in two places, that the collision check against
+      checkoutmate's real nginx config was never possible locally (that file exists only on
+      the box, not in this repo, and `deploy/nginx.conf` here is a different, unrelated
+      config) — `deploy/cohost/nginx-ledgerguard.conf`'s header comment, and
+      `deploy/cohost/README.md` §4d as a three-`grep` operator pre-check (existing
+      `resolver`, `$lg_api`, conflicting `server_name`) to run on the box before
+      appending/re-appending. `task-12-report.md` corrected with an explicit "not done, and
+      could not have been" section rather than silent omission.
+- [x] Finding 3: the config-load-failure → request-time-502 trade documented next to
+      `resolver 127.0.0.11 valid=10s;` in the conf and in a new `future.md` entry, both
+      explicit that this is a net improvement over the old form's silent-forever
+      stale-IP behavior, not a standalone cost.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1695 passing
+      subtests (unchanged from BASE `d06666a` — tightened an existing test, added no new
+      top-level test or subtest).
+- [x] stdlib-only assertions; no testify; no new dependency.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `future.md`, `deploy/cohost/README.md`
+      updated per CLAUDE.md's pre-commit checklist.

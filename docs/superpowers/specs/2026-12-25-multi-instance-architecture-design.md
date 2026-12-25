@@ -634,6 +634,16 @@ bare `Warn` (`:133-139`) and push silently stops.
 ## 7. Phasing
 
 **Phase 1 — live bugs at one instance. Ship regardless of topology.**
+
+> Five logging/audit/security items were folded in on 2026-12-25 and live in the plan:
+> `processed_webhooks` needs a retention pruner **and** the retention guard needs to
+> discover every table rather than every `*audit*` table (it is blind to the table §4.12
+> creates); `/health` is unauthenticated and public (`router.go:144`), so §4.9 must not
+> disclose schema versions there; a Razorpay delivery changes a user's plan tier with no
+> audit record at all; §4.13's shutdown reorder is evidence-loss, not tidying; and the new
+> background paths need correlation ids so they do not become a tenth place where
+> correlation stops.
+
 In order, because the first two are prerequisites:
 
 1. §4.11 recovery lock *(the top correctness item)*

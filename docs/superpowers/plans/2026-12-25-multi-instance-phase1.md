@@ -20,6 +20,13 @@
 - **Migration numbers are `000060` (scheduler_runs) and `000061` (processed_webhooks).** Head is currently `000059`. Both were approved by the operator on 2026-12-25; no further schema changes are authorised by this plan.
 - **Every behavioural change gets a mutation check:** after the test passes, break the production code in a way that still COMPILES, re-run, confirm the test fails, restore. A build error proves nothing. Record the mutation in the commit body.
 - **Time math is UTC** (CLAUDE.md §13).
+- **Every new background path attaches a correlation id.** The recovery sweep, the
+  scheduler tick and both claim repositories run at boot or on a ticker, where no
+  `request_id` exists, so log entries from them cannot be tied to anything.
+  `docs/derivations/logging-and-log-search.md` already counts nine places correlation
+  stops; these tasks must not add a tenth. Generate one id per sweep and per tick, put it
+  in the context the existing way (`logging.FromContext`), and include it in every entry
+  the path emits. This applies to Tasks 2, 4 and 7.
 - **`CreatedAt` is the record-created date** and must never be used as a business date.
 
 ## Review Focus
@@ -31,6 +38,7 @@ Failure modes the spec implies that no task's happy-path test would exercise. Ea
 3. **A duplicate webhook delivery arriving concurrently, not sequentially** — two goroutines, same delivery id; exactly one may proceed. *(Task 9)*
 4. **A nightly whose process restarts mid-loop** — the night must still complete, and must not run twice. *(Task 7)*
 5. **A migration added without bumping the expected version** — the guard must fail rather than silently accept whatever is in the DB. *(Task 6)*
+6. **A new append-only table whose name contains no "audit"** — the retention guard must still catch it. *(Task 11)*
 
 ---
 
@@ -54,6 +62,8 @@ Failure modes the spec implies that no task's happy-path test would exercise. Ea
 | `internal/interfaces/http/handler/billing.go` | Claim before processing | 9 |
 | `internal/application/service/billing_service.go` | `updateUserPlanTier` in a transaction | 9 |
 | `docs/derivations/mutual-exclusion.md` | **new** — the exclusivity argument | 10 |
+| `internal/infrastructure/persistence/retention_exemptions.go` | **new** — pruned-or-exempt allow-list | 11 |
+| `internal/infrastructure/persistence/audit_retention_coverage_test.go` | Discover every table, not every `*audit*` table | 11 |
 
 ---
 
@@ -328,13 +338,26 @@ Expected: FAIL — zero services declare `stop_grace_period`; redis command has 
 
 - [ ] **Step 4: Reorder shutdown so the audit flush is not starved**
 
-Construct `shutdownCtx` **first**, stop the HTTP server **before** the unbounded worker waits, and give the audit flush its own budget that does not sit behind them. The `auditWriteTimeout` is 15s (`audit_service.go:21`) against the current 10s flush budget (`main.go:1284`) — raise the flush budget to exceed it.
+**This is an audit-durability fix, not hygiene.** The flush is step 7 of the sequence,
+behind two unbounded `wg.Wait()` calls, with a 10s budget (`main.go:1284`) against a 15s
+`auditWriteTimeout` (`audit_service.go:21`). On a busy box Docker SIGKILLs at 10s, so the
+flush never runs — and the "rows were lost" Error that `main.go:1287` exists to emit is
+itself lost. **Lost audit writes are lost evidence**, and the commit message must say so
+rather than describing this as shutdown tidying.
+
+Construct `shutdownCtx` **first**, stop the HTTP server **before** the unbounded worker
+waits, and give the audit flush its own budget that exceeds `auditWriteTimeout`.
+
+Test: `TestAuditFlushCompletesWhenWorkersAreStillDraining` — a worker pool that takes
+longer than the flush budget must not prevent the flush.
 
 Also: keep the `AuditRetentionScheduler` handle from `main.go:981` and stop it, and add `redisClient.Close()`. Both are currently never called.
 
 - [ ] **Step 5: Run the full suite and commit**
 
-Message: `fix(deploy): persist Redis with AOF, and give shutdown time to finish`.
+Message: `fix(security): stop losing audit writes at shutdown, and persist Redis`. The
+security framing is deliberate: the audit flush starving is evidence loss, not a tidiness
+problem, and a reader scanning commit subjects should be able to see that.
 
 ---
 
@@ -394,6 +417,28 @@ Expected: FAIL — `ExpectedSchemaVersion` undefined.
 - [ ] **Step 3: Implement the constant, `VerifyVersion`, and the two call sites**
 
 At `main.go:95-104`, a failed `Up()` **or** a `*SchemaBehindError` becomes `return fmt.Errorf(...)` from `run()`, not `zap.L().Warn`. In `health.go`, add a case between `dirty` and `default` that compares `version` to `ExpectedSchemaVersion`.
+
+**`/health` is unauthenticated and publicly reachable.** It is mounted at `router.go:144`,
+outside every auth group, and the shared nginx proxies `location /` — so
+`api.ledgerspear.com/health` answers anonymous callers, and it **already** discloses
+`"schema": "migrated (v59)"`. Adding `"schema behind binary"` would tell an anonymous
+caller the deploy is inconsistent, which is a deploy-state disclosure on a public endpoint.
+
+So: the public body says only `"status": "degraded"` with the 503 and **no version and no
+reason**; the expected-vs-actual pair goes to the log at Error. Add a test for exactly this:
+
+```go
+func TestPublicHealthBodyDoesNotDiscloseSchemaVersions(t *testing.T) {
+	// 503 is the signal; the numbers are not the public's business.
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.NotContains(t, rec.Body.String(), strconv.FormatInt(ExpectedSchemaVersion, 10))
+	require.NotContains(t, rec.Body.String(), "behind")
+}
+```
+
+Pre-existing disclosure of the version on the healthy path is **out of scope** — narrowing
+it is a separate change with its own monitoring consequences. Record it in `future.md`
+with `health.go:92`.
 
 The constant starts at `59` (today's head). **Each later task that adds a migration bumps
 it in the same commit** — Task 7 to `60`, Task 9 to `61`. Never defer the bump: the guard
@@ -619,12 +664,52 @@ In `billing.go:80-96`, read `X-Razorpay-Event-Id`, claim before calling `HandleW
 
 Test: `TestUpdatingPlanTierDoesNotRewriteOtherUserColumns`.
 
-- [ ] **Step 5: Bump `ExpectedSchemaVersion` from 60 to 61**
+- [ ] **Step 5: Register a retention pruner — `processed_webhooks` grows forever otherwise**
+
+One row per delivery, never deleted. Add
+`func (r *PostgresProcessedWebhookRepository) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error)`
+— the same signature as `audit_log_repository.go:58` and `audit_repository.go:23` — and
+register it in `main.go` beside the other three:
+
+```go
+auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+    Name: "processed_webhooks", Prune: processedWebhookRepo.DeleteOlderThan})
+```
+
+**Why this is not caught by the existing guard, and why that matters more than the table.**
+`TestEveryAuditTableHasARegisteredPruner` discovers its subjects with the regex
+`CREATE\s+TABLE\s+…(\w*audit\w*)` (`audit_retention_coverage_test.go:68`) — it finds
+tables with **"audit" in the name**. `processed_webhooks` has no such substring, so the
+guard written precisely to stop unbounded append-only growth is structurally blind to the
+table this task creates. Registering the pruner fixes this table; **Task 11 fixes the
+guard**, and the guard is the part that protects the next one.
+
+- [ ] **Step 6: Bump `ExpectedSchemaVersion` from 60 to 61**
 
 Task 7 left it at `60`. `TestExpectedSchemaVersionMatchesTheMigrationsOnDisk` from Task 6
 fails until this is done — that is the guard working.
 
-- [ ] **Step 6: Run everything, mutation-check, and commit**
+- [ ] **Step 7: Record who changed a user's plan tier**
+
+A Razorpay delivery moves a user between paid tiers and writes **no audit record at all**.
+Every admin action audits (`AuditActionAdminRead`, `…AdminTriggerCatchup`, … —
+`entity/audit_log.go:37-40`), but "who changed this user's plan, and when" is unanswerable
+today. It is not a gap in the admin-coverage guard, because it is not an admin action.
+
+Add `AuditActionBillingPlanChanged AuditAction = "BILLING_PLAN_CHANGED"` to
+`entity/audit_log.go` and log it from `updateUserPlanTier` with the user id, the old tier,
+the new tier and the provider delivery id. **Actor is nil** — the actor is Razorpay, not a
+person, and inventing one would be a fabrication of exactly the kind this project has
+already been burned by.
+
+The `details` payload carries the delivery id and the two tier names and **never the
+webhook body** — the established rule that audit details carry the shape of a change and
+not the rows.
+
+Test: `TestPlanTierChangeIsAudited`, asserting the action, the nil actor, both tiers
+present, and that the raw payload is absent from `details`.
+
+- [ ] **Step 8: Run everything, mutation-check, and commit**
 
 Mutation: change `ON CONFLICT … DO NOTHING` to a plain `INSERT` wrapped so errors are swallowed — compiles. `TestClaimDeliveryAdmitsOneCallerOnly` must FAIL.
 
@@ -670,6 +755,93 @@ Per the skill, dispatch a fresh reader as *a staff engineer joining next week wh
 - [ ] **Step 5: Commit**
 
 Message: `docs: correct six stale claims and derive mutual exclusion`.
+
+---
+
+### Task 11: Make the retention guard discover every table, not every "audit" table
+
+**Files:**
+- Modify: `internal/infrastructure/persistence/audit_retention_coverage_test.go:56-80`
+- Create: `internal/infrastructure/persistence/retention_exemptions.go`
+- Test: the guard is the test.
+
+**Interfaces:**
+- Consumes: the `processed_webhooks` pruner registration from Task 9.
+- Produces: `var retentionExempt = map[string]string{...}` — table name to the **reason** it
+  is deliberately unpruned.
+
+**Why this task exists.** Task 9 found that a table created to hold one row per webhook
+delivery, forever, is invisible to the guard written to catch exactly that — because the
+guard discovers by matching `(\w*audit\w*)` against `CREATE TABLE` statements
+(`audit_retention_coverage_test.go:68`). It discovers its subjects, which is the right
+shape, but through a **name heuristic**, which means any append-only table not called
+`*audit*` slips through silently. Fixing the one table leaves the next one exposed.
+
+- [ ] **Step 1: Write the failing guard**
+
+Widen the regex to capture **every** created table, then require each to be in exactly one
+of two places:
+
+```go
+func TestEveryTableIsEitherPrunedOrExemptWithAReason(t *testing.T) {
+	for table := range allTablesFromMigrations(t, root) {
+		_, pruned := registeredAuditPruners(t, root)[table]
+		reason, exempt := retentionExempt[table]
+		switch {
+		case pruned && exempt:
+			t.Errorf("%s is both pruned and exempt — pick one", table)
+		case !pruned && !exempt:
+			t.Errorf("%s has no pruner and no exemption reason.\n"+
+				"If it grows without bound, register a NamedAuditPruner. If it is "+
+				"deliberately kept forever, add it to retentionExempt with WHY.", table)
+		case exempt && strings.TrimSpace(reason) == "":
+			t.Errorf("%s is exempt with an empty reason", table)
+		}
+	}
+}
+```
+
+The exemption map is an **allow-list that must be written out**, which is the point: a new
+table cannot be added without someone deciding which kind it is. An empty reason fails, so
+the map cannot be used to wave tables through.
+
+- [ ] **Step 2: Run and watch it fail loudly**
+
+Run: `go test ./internal/infrastructure/persistence/ -run TestEveryTableIsEither -v`
+Expected: FAIL, naming every table in `migrations/` that is neither pruned nor exempt.
+This is the one task whose first run is *supposed* to produce a long list.
+
+- [ ] **Step 3: Classify every existing table**
+
+Populate `retentionExempt` with a one-line reason per table. Most are current-state tables
+where rows are updated in place and retention is meaningless — say that, per table, in its
+own words. Do **not** write one reason and paste it everywhere: a repeated reason is a
+reader's signal that nobody looked.
+
+Tables that turn out to be append-only and unpruned are **findings**, not exemptions. Record
+each in `future.md` with its migration number rather than quietly exempting it — this guard
+exists because that is what happened to `processed_webhooks`.
+
+- [ ] **Step 4: Run and verify it passes**
+
+Run: `go test ./internal/infrastructure/persistence/ -run TestEveryTableIsEither -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check — the one that matters**
+
+Add a throwaway migration creating `CREATE TABLE growth_test (id UUID PRIMARY KEY);`,
+register nothing, exempt nothing. Re-run: the guard must FAIL naming `growth_test`. Delete
+the migration. **This is the mutation that proves the guard discovers rather than lists** —
+and it is the mutation the original guard would have passed, because `growth_test` has no
+"audit" in its name.
+
+- [ ] **Step 6: Replace the old guard and commit**
+
+`TestEveryAuditTableHasARegisteredPruner` is now subsumed. Delete it rather than keeping
+both — two guards over one property is how one of them rots unnoticed.
+
+Message: `test(security): the retention guard must see every table, not every audit table`.
+Body records that `processed_webhooks` was the table that exposed the heuristic.
 
 ---
 

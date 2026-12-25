@@ -88,6 +88,19 @@ func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx conte
 	return true
 }
 
+// logQueueDepth logs one queue's depth, or the failure to read it — never a
+// made-up number standing in for an unanswered Redis.
+func (rs *RecoveryService) logQueueDepth(ctx context.Context, name, key string) {
+	depth, err := rs.client.LLen(ctx, key).Result()
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: could not read queue depth",
+			zap.String("queue", name), zap.Error(err))
+		return
+	}
+	logging.FromContext(ctx).Info("recovery: queue depth",
+		zap.String("queue", name), zap.Int64("depth", depth))
+}
+
 // pendingOrphanAfter is how old a `pending` row must be before the periodic
 // sweep will treat it as orphaned. It only has to outlast the gap between
 // Create and Enqueue in EnqueueCatchupSync, which is one Redis round trip; the
@@ -199,11 +212,12 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 
 func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {
 	// Check Redis queue depths
-	regularLen, _ := rs.client.LLen(ctx, RegularQueueKey).Result()
-	fullLen, _ := rs.client.LLen(ctx, FullSyncQueueKey).Result()
-	logging.FromContext(ctx).Info("recovery: queue depths",
-		zap.Int64("regular", regularLen),
-		zap.Int64("full_sync", fullLen))
+	// Never log a depth we could not read. `regularLen, _ := LLen(...)`
+	// printed 0 on a Redis error, which is a FABRICATED fact — and the most
+	// misleading one available here, since "0" is the operator's shorthand
+	// for a drained queue.
+	rs.logQueueDepth(ctx, "regular", RegularQueueKey)
+	rs.logQueueDepth(ctx, "full_sync", FullSyncQueueKey)
 
 	// Re-enqueue processing jobs without heartbeat
 	processingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusProcessing)
@@ -214,13 +228,27 @@ func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {
 
 	staleCount := 0
 	aliveCount := 0
+	// Separate from aliveCount on purpose. `if err != nil || hasHB {
+	// aliveCount++ }` folded a Redis outage into the operator-facing "alive"
+	// tally, so a total failure to read any heartbeat reported a perfectly
+	// healthy fleet. The ACTION is unchanged — a heartbeat we cannot read is
+	// not an absent heartbeat, so the job is left alone, same as a live one
+	// (see releaseIfDead: "a release this call cannot confirm is not a
+	// release") — but the count must not claim we know it is alive.
+	unknownCount := 0
 	recovered := 0
 	recoveredIDs := make(map[uuid.UUID]bool)
 	// First pass: identify all stale jobs
 	staleJobs := make([]*entity.SyncJob, 0)
 	for _, job := range processingJobs {
 		hasHB, err := rs.lockManager.HasHeartbeat(ctx, job.ID)
-		if err != nil || hasHB {
+		if err != nil {
+			unknownCount++
+			logging.FromContext(ctx).Warn("recovery: could not read a job's heartbeat; leaving it alone",
+				zap.String("job_id", job.ID.String()), zap.Error(err))
+			continue
+		}
+		if hasHB {
 			aliveCount++
 			continue
 		}
@@ -268,6 +296,7 @@ func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {
 	logging.FromContext(ctx).Info("recovery: processing jobs summary",
 		zap.Int("total", len(processingJobs)),
 		zap.Int("alive", aliveCount),
+		zap.Int("heartbeat_unreadable", unknownCount),
 		zap.Int("stale", staleCount),
 		zap.Int("recovered", recovered))
 
@@ -402,7 +431,14 @@ func (rs *RecoveryService) recoverStuckJobsImpl(ctx context.Context) {
 		// Check if job has been processing too long without heartbeat
 		if job.StartedAt != nil && time.Since(*job.StartedAt) > lockTTL {
 			hasHB, err := rs.lockManager.HasHeartbeat(ctx, job.ID)
-			if err != nil || hasHB {
+			if err != nil {
+				// Same policy as the startup sweep: skip, but say why. An
+				// unreadable heartbeat is not a present one.
+				logging.FromContext(ctx).Warn("recovery: could not read a job's heartbeat; leaving it alone",
+					zap.String("job_id", job.ID.String()), zap.Error(err))
+				continue
+			}
+			if hasHB {
 				continue
 			}
 

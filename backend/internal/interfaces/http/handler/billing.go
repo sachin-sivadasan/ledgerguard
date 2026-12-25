@@ -19,8 +19,15 @@ import (
 // ClaimDelivery returns true for the first caller to claim a given pair and
 // false for every later one — see
 // PostgresProcessedWebhookRepository.ClaimDelivery.
+//
+// ReleaseDelivery undoes a claim. A claim is committed BEFORE the delivery
+// is processed, so a processing failure would otherwise be permanent: the
+// row is there, so the provider's retry — and any manual replay — is deduped
+// away, and the work never happens. Releasing restores the pre-claim state
+// so that the retry this endpoint then asks for can actually run.
 type DeliveryClaimer interface {
 	ClaimDelivery(ctx context.Context, provider, deliveryID string) (claimed bool, err error)
+	ReleaseDelivery(ctx context.Context, provider, deliveryID string) error
 }
 
 // BillingHandler handles billing-related HTTP endpoints.
@@ -150,9 +157,25 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.billingService.HandleWebhookEvent(r.Context(), body, signature, deliveryID); err != nil {
-		logging.FromContext(r.Context()).Error("webhook processing failed", zap.Error(err))
+		// The claim row was committed before processing began, so leaving it
+		// in place would dedupe away both Razorpay's retry and any manual
+		// replay — a failed subscription.activated would strand a paying user
+		// on plan_tier=free forever behind one log line. Release the claim,
+		// then ask for the retry.
+		logging.FromContext(r.Context()).Error("webhook processing failed; releasing the claim so it can be retried",
+			zap.String("delivery_id", deliveryID), zap.Error(err))
+		if h.claimer != nil {
+			if rerr := h.claimer.ReleaseDelivery(r.Context(), "razorpay", deliveryID); rerr != nil {
+				// Both halves failed. The claim stands, so the retry will be
+				// deduped and this delivery is lost until someone deletes the
+				// row by hand — which is what this line is for.
+				logging.FromContext(r.Context()).Error("failed to release the webhook claim after a processing failure; this delivery will be deduped away on retry and needs a manual replay",
+					zap.String("delivery_id", deliveryID), zap.Error(rerr))
+			}
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		return
 	}
 
-	// Always return 200 to prevent Razorpay retries
 	w.WriteHeader(http.StatusOK)
 }

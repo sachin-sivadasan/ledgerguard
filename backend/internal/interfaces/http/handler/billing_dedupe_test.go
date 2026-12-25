@@ -26,9 +26,11 @@ import (
 // — this fake only needs to be correct enough to exercise how the HANDLER
 // wires a claimer in, not to re-prove the database's own guarantee.
 type fakeDeliveryClaimer struct {
-	mu      sync.Mutex
-	claimed map[string]bool
-	calls   int
+	mu         sync.Mutex
+	claimed    map[string]bool
+	calls      int
+	releases   int
+	releaseErr error
 }
 
 func newFakeDeliveryClaimer() *fakeDeliveryClaimer {
@@ -47,6 +49,28 @@ func (f *fakeDeliveryClaimer) ClaimDelivery(_ context.Context, provider, deliver
 	return true, nil
 }
 
+// ReleaseDelivery undoes a claim, exactly as the DELETE in
+// PostgresProcessedWebhookRepository.ReleaseDelivery does: afterwards the
+// key is claimable again, which is the whole point — a released delivery
+// must be able to be retried.
+func (f *fakeDeliveryClaimer) ReleaseDelivery(_ context.Context, provider, deliveryID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releases++
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
+	delete(f.claimed, provider+":"+deliveryID)
+	return nil
+}
+
+// held reports whether a claim row for this key currently exists.
+func (f *fakeDeliveryClaimer) held(provider, deliveryID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.claimed[provider+":"+deliveryID]
+}
+
 // erroringClaimer always fails — a pool exhausted, a failover in progress, a
 // statement timeout. The point under test is that this is NOT the same as a
 // duplicate: we do not know whether the delivery was ever processed, so the
@@ -56,6 +80,8 @@ type erroringClaimer struct{ err error }
 func (e *erroringClaimer) ClaimDelivery(_ context.Context, _, _ string) (bool, error) {
 	return false, e.err
 }
+
+func (e *erroringClaimer) ReleaseDelivery(_ context.Context, _, _ string) error { return e.err }
 
 func signedWebhookRequest(t *testing.T, secret, deliveryID string, payload map[string]interface{}) *http.Request {
 	t.Helper()
@@ -291,5 +317,114 @@ func TestRazorpayWebhookForgedSignatureNeverClaimsDelivery(t *testing.T) {
 	}
 	if users.planUpdates != 1 {
 		t.Errorf("planUpdates = %d, want 1 for the correctly signed delivery", users.planUpdates)
+	}
+}
+
+// failingBillingRepo makes Update fail, which is how a DB blip reaches
+// BillingService.handleActivated in production (a pool timeout on the
+// billing_subscriptions UPDATE). Everything downstream of it — the plan
+// tier write and the audit row — never happens.
+type failingBillingRepo struct {
+	mockBillingSubRepoForHandler
+	sub *entity.BillingSubscription
+}
+
+func (r *failingBillingRepo) FindByRazorpaySubscriptionID(_ context.Context, _ string) (*entity.BillingSubscription, error) {
+	return r.sub, nil
+}
+
+func (r *failingBillingRepo) Update(_ context.Context, _ *entity.BillingSubscription) error {
+	return errors.New("pool timeout on UPDATE billing_subscriptions")
+}
+
+// TestRazorpayWebhookProcessingFailureReleasesTheClaim is the regression for
+// the worst shape this endpoint had: the claim row is committed BEFORE
+// processing, so a processing failure that still answered 200 made the loss
+// permanent — Razorpay's retry and any manual replay are both deduped away
+// by the row the failed attempt left behind, and a paying user stays on
+// plan_tier=free behind one log line.
+//
+// Two assertions, both load-bearing: no claim row survives a failure (so a
+// retry can actually run), and the status is a 5xx (so a retry is actually
+// asked for).
+func TestRazorpayWebhookProcessingFailureReleasesTheClaim(t *testing.T) {
+	const secret = "whsec_processing_fail"
+	userID := uuid.New()
+	repo := &failingBillingRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 userID,
+		RazorpaySubscriptionID: "sub_processing_fail",
+		Plan:                   valueobject.BillingPlanStarter,
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: userID, PlanTier: valueobject.PlanTierFree}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	claimer := newFakeDeliveryClaimer()
+	h.SetDeliveryClaimer(claimer)
+
+	rec := httptest.NewRecorder()
+	h.HandleWebhook(rec, signedWebhookRequest(t, secret, "evt_fail_1", activatedPayload("sub_processing_fail")))
+
+	if rec.Code < 500 || rec.Code >= 600 {
+		t.Errorf("status = %d, want a 5xx — a processing failure must make Razorpay retry", rec.Code)
+	}
+	if claimer.held("razorpay", "evt_fail_1") {
+		t.Error("the claim row survived a processing failure; the retry will be deduped away and the delivery is lost permanently")
+	}
+
+	// And prove the release actually restored retryability: a second
+	// delivery of the same id must now be admitted, not deduped.
+	repo2 := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 userID,
+		RazorpaySubscriptionID: "sub_processing_fail",
+		Plan:                   valueobject.BillingPlanStarter,
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	svc2 := appservice.NewBillingService(nil, repo2, users, secret, "", "")
+	h2 := NewBillingHandler(svc2)
+	h2.SetDeliveryClaimer(claimer)
+
+	retry := httptest.NewRecorder()
+	h2.HandleWebhook(retry, signedWebhookRequest(t, secret, "evt_fail_1", activatedPayload("sub_processing_fail")))
+	if retry.Code != http.StatusOK {
+		t.Errorf("retry status = %d, want 200", retry.Code)
+	}
+	if users.planUpdates != 1 {
+		t.Errorf("planUpdates = %d, want 1 — the retry of a released delivery must actually run", users.planUpdates)
+	}
+}
+
+// The success path is the other half of the same contract: the claim row
+// STAYS, so the next delivery of the same id is deduped, and the status is
+// 200.
+func TestRazorpayWebhookSuccessKeepsTheClaim(t *testing.T) {
+	const secret = "whsec_processing_ok"
+	userID := uuid.New()
+	repo := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 userID,
+		RazorpaySubscriptionID: "sub_processing_ok",
+		Plan:                   valueobject.BillingPlanStarter,
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: userID, PlanTier: valueobject.PlanTierFree}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	claimer := newFakeDeliveryClaimer()
+	h.SetDeliveryClaimer(claimer)
+
+	rec := httptest.NewRecorder()
+	h.HandleWebhook(rec, signedWebhookRequest(t, secret, "evt_ok_1", activatedPayload("sub_processing_ok")))
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+	if !claimer.held("razorpay", "evt_ok_1") {
+		t.Error("the claim row was released after a SUCCESSFUL delivery; the next duplicate would be processed again")
+	}
+	if claimer.releases != 0 {
+		t.Errorf("releases = %d, want 0 on the success path", claimer.releases)
 	}
 }

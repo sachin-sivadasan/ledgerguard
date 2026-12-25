@@ -42,6 +42,20 @@ func (r *PostgresProcessedWebhookRepository) ClaimDelivery(ctx context.Context, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// ReleaseDelivery removes a claim so the delivery can be processed again.
+//
+// The claim is committed before the delivery is processed (that is what
+// makes it a claim and not a receipt), so a processing failure has to undo
+// it or the provider's retry is deduped away and the work never happens.
+// Deleting a row that is not there is a no-op, so this is safe to call
+// unconditionally on the failure path.
+func (r *PostgresProcessedWebhookRepository) ReleaseDelivery(ctx context.Context, provider, deliveryID string) error {
+	_, err := r.pool.Exec(ctx, `
+		DELETE FROM processed_webhooks WHERE provider = $1 AND delivery_id = $2
+	`, provider, deliveryID)
+	return err
+}
+
 // DeleteOlderThan prunes claimed deliveries past the retention window. Same
 // signature as audit_log_repository.go's DeleteOlderThan and
 // audit_repository.go's, so it registers as a NamedAuditPruner alongside

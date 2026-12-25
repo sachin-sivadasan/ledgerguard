@@ -237,7 +237,19 @@ func (s *BillingService) VerifySignature(body []byte, signature string) bool {
 }
 
 // HandleWebhookEvent verifies the webhook signature and routes to the appropriate handler.
-// Always returns nil (logs errors) to prevent Razorpay retries on processing failures.
+//
+// A returned error means THIS DELIVERY WAS NOT APPLIED and must be retried:
+// every write the routed handler performs (the billing_subscriptions row,
+// the user's plan_tier) propagates its repository failure up through here.
+// It used to swallow them — a logged-and-ignored UpdatePlanTier failure on
+// subscription.activated left a paying user on plan_tier=free permanently,
+// with no audit row (the audit write is downstream of the failed update) and
+// one log line, because the handler had already committed the dedupe claim
+// and answered 200 (F-PR183-C1).
+//
+// Errors that are NOT retryable stay nil on purpose: an unparseable body, an
+// event type we do not route, and a subscription id we have never heard of
+// will all fail identically on every retry.
 //
 // deliveryID is the provider's own id for this delivery (X-Razorpay-Event-Id
 // at the HTTP layer). It is threaded all the way down to updateUserPlanTier
@@ -292,17 +304,17 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 
 	switch event.Event {
 	case "subscription.activated":
-		s.handleActivated(ctx, bs, razorpaySub, deliveryID)
+		return s.handleActivated(ctx, bs, razorpaySub, deliveryID)
 	case "subscription.charged":
-		s.handleCharged(ctx, bs, razorpaySub, deliveryID)
+		return s.handleCharged(ctx, bs, razorpaySub, deliveryID)
 	case "subscription.pending":
-		s.handlePending(ctx, bs)
+		return s.handlePending(ctx, bs)
 	case "subscription.halted":
-		s.handleHalted(ctx, bs)
+		return s.handleHalted(ctx, bs)
 	case "subscription.cancelled":
-		s.handleCancelled(ctx, bs, deliveryID)
+		return s.handleCancelled(ctx, bs, deliveryID)
 	case "subscription.completed":
-		s.handleCompleted(ctx, bs, deliveryID)
+		return s.handleCompleted(ctx, bs, deliveryID)
 	default:
 		// Unreachable while isSubscriptionEvent and this switch agree; kept so
 		// that adding one without the other is visible rather than silent.
@@ -312,13 +324,13 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 	return nil
 }
 
-func (s *BillingService) handleActivated(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) {
+func (s *BillingService) handleActivated(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) error {
 	periodStart, periodEnd := extractPeriod(rzpSub)
 	bs.Activate(periodStart, periodEnd)
 
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription on activation", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
-		return
+		return fmt.Errorf("activate billing subscription %s: %w", bs.ID, err)
 	}
 
 	if s.tracker != nil {
@@ -328,10 +340,10 @@ func (s *BillingService) handleActivated(ctx context.Context, bs *entity.Billing
 	}
 
 	// Update user's plan tier
-	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
+	return s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
 }
 
-func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) {
+func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) error {
 	periodStart, periodEnd := extractPeriod(rzpSub)
 	wasHalted := bs.Status == valueobject.BillingSubscriptionStatusHalted
 
@@ -348,7 +360,7 @@ func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSu
 
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription on charge", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
-		return
+		return fmt.Errorf("charge billing subscription %s: %w", bs.ID, err)
 	}
 
 	if wasHalted {
@@ -363,10 +375,10 @@ func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSu
 
 	// Re-assert entitlement. Harmless when it never lapsed, and necessary when
 	// a future change makes HALTED downgrade.
-	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
+	return s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
 }
 
-func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) {
+func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) error {
 	// subscription.completed was not among the routed events and nothing
 	// assigned COMPLETED anywhere, so a subscription that ran its course hit
 	// the "unhandled" branch and the row stayed ACTIVE and entitled. Razorpay
@@ -375,7 +387,7 @@ func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.Billing
 	bs.Complete()
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription to completed", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
-		return
+		return fmt.Errorf("complete billing subscription %s: %w", bs.ID, err)
 	}
 
 	if s.tracker != nil {
@@ -385,20 +397,23 @@ func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.Billing
 	}
 
 	// A completed subscription entitles nothing further — same as cancelled.
-	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
+	return s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
 }
 
-func (s *BillingService) handlePending(ctx context.Context, bs *entity.BillingSubscription) {
+func (s *BillingService) handlePending(ctx context.Context, bs *entity.BillingSubscription) error {
 	bs.MarkPending()
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription to pending", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
+		return fmt.Errorf("mark billing subscription %s pending: %w", bs.ID, err)
 	}
+	return nil
 }
 
-func (s *BillingService) handleHalted(ctx context.Context, bs *entity.BillingSubscription) {
+func (s *BillingService) handleHalted(ctx context.Context, bs *entity.BillingSubscription) error {
 	bs.Halt()
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription to halted", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
+		return fmt.Errorf("halt billing subscription %s: %w", bs.ID, err)
 	}
 
 	if s.tracker != nil {
@@ -406,13 +421,14 @@ func (s *BillingService) handleHalted(ctx context.Context, bs *entity.BillingSub
 			"plan": string(bs.Plan),
 		})
 	}
+	return nil
 }
 
-func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) {
+func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) error {
 	bs.Cancel()
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription to cancelled", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
-		return
+		return fmt.Errorf("cancel billing subscription %s: %w", bs.ID, err)
 	}
 
 	if s.tracker != nil {
@@ -422,7 +438,7 @@ func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.Billing
 	}
 
 	// Downgrade user to free tier
-	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
+	return s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
 }
 
 // updateUserPlanTier writes plan_tier with a single targeted UPDATE
@@ -439,11 +455,11 @@ func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.Billing
 // change. (A duplicate of the SAME delivery never reaches here at all — the
 // handler's ClaimDelivery dedupe is what makes this merely "not racing"
 // rather than "not needed.")
-func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUID, tier valueobject.PlanTier, deliveryID string) {
+func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUID, tier valueobject.PlanTier, deliveryID string) error {
 	oldTier, err := s.userRepo.UpdatePlanTier(ctx, userID, tier)
 	if err != nil {
 		logging.FromContext(ctx).Error("Failed to update user plan tier", zap.String("user_id", userID.String()), zap.String("tier", tier.String()), zap.Error(err))
-		return
+		return fmt.Errorf("update plan tier for user %s: %w", userID, err)
 	}
 
 	// handleCharged re-asserts entitlement on every successful charge, even
@@ -462,6 +478,7 @@ func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUI
 			"new_tier":    tier.String(),
 		}, "", "")
 	}
+	return nil
 }
 
 func (s *BillingService) planIDForPlan(plan valueobject.BillingPlan) string {

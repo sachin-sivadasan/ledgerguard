@@ -1,0 +1,684 @@
+# Multi-Instance Phase 1 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Fix the ten defects that are live at ONE instance today, so the backend is correct before anything is scaled.
+
+**Architecture:** No topology change. Every task is a localised fix to existing code plus two new tables. The unifying property is that each defect is currently *silent* — a lost lock, a skipped night, a replayed webhook and a stale schema all produce wrong data with no error anywhere — so several tasks add the observability that proves the fix works.
+
+**Tech Stack:** Go 1.x, chi, pgx/pgxpool, golang-migrate, go-redis v9, miniredis (tests), Docker Compose.
+
+**Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md` — phase 1 of §7. Phases 2 and 3 are OUT OF SCOPE: no `ROLE` config, no role split, no scheduler leases for the five schedulers, no distributed Partner API rate limiter, no nginx changes.
+
+## Global Constraints
+
+- **No `Co-Authored-By` lines in commit messages.** (Operator preference, absolute.)
+- **Commit messages use `feat:`/`fix:`/`refactor:`/`test:`/`docs:`** and one feature per commit (CLAUDE.md §5).
+- **Do not SSH to any server.** Deployment is the operator's; this plan only changes files in the repo.
+- **`go test ./...` must pass before every commit** (CLAUDE.md §4).
+- **Domain layer has ZERO external dependencies** (CLAUDE.md §3). All work here is in `internal/infrastructure`, `internal/application`, `internal/interfaces` and `migrations/` — nothing in `internal/domain` except where a task names it explicitly.
+- **Migration numbers are `000060` (scheduler_runs) and `000061` (processed_webhooks).** Head is currently `000059`. Both were approved by the operator on 2026-12-25; no further schema changes are authorised by this plan.
+- **Every behavioural change gets a mutation check:** after the test passes, break the production code in a way that still COMPILES, re-run, confirm the test fails, restore. A build error proves nothing. Record the mutation in the commit body.
+- **Time math is UTC** (CLAUDE.md §13).
+- **`CreatedAt` is the record-created date** and must never be used as a business date.
+
+## Review Focus
+
+Failure modes the spec implies that no task's happy-path test would exercise. Each has a test assigned to the task that owns the code.
+
+1. **Two processes sweeping recovery at the same instant** — the second must not delete a lock the first's worker has already acquired. *(Task 4)*
+2. **A worker whose lock was stolen mid-job** — it must learn, and the loss must appear in logs. *(Task 2)*
+3. **A duplicate webhook delivery arriving concurrently, not sequentially** — two goroutines, same delivery id; exactly one may proceed. *(Task 9)*
+4. **A nightly whose process restarts mid-loop** — the night must still complete, and must not run twice. *(Task 7)*
+5. **A migration added without bumping the expected version** — the guard must fail rather than silently accept whatever is in the DB. *(Task 6)*
+
+---
+
+## File Structure
+
+| File | Responsibility | Task |
+|---|---|---|
+| `internal/infrastructure/queue/worker.go` | Worker identity; surface lost locks/heartbeats | 1, 2 |
+| `internal/infrastructure/queue/lock.go` | `ReleaseLockIfHeartbeatAbsent`, sweep lease | 3, 4 |
+| `internal/infrastructure/queue/recovery.go` | Owner-checked release; lease-gated sweep | 3, 4 |
+| `deploy/cohost/docker-compose.cohost.yml` | Redis AOF, `stop_grace_period` | 5 |
+| `internal/infrastructure/persistence/schema_version.go` | **new** — `ExpectedSchemaVersion` const | 6 |
+| `internal/infrastructure/persistence/migrate.go` | `Up()` returns a version mismatch | 6 |
+| `internal/interfaces/http/handler/health.go` | 503 on schema behind binary | 6 |
+| `migrations/000060_create_scheduler_runs.*.sql` | **new** — nightly watermark | 7 |
+| `internal/infrastructure/persistence/scheduler_run_repository.go` | **new** — `ClaimRun` | 7 |
+| `internal/application/scheduler/daily_catchup_scheduler.go` | Watermark instead of `lastRunDate` | 7 |
+| `internal/application/scheduler/sync_scheduler.go` | Refuse to start | 8 |
+| `migrations/000061_create_processed_webhooks.*.sql` | **new** — delivery dedupe | 9 |
+| `internal/infrastructure/persistence/processed_webhook_repository.go` | **new** — `ClaimDelivery` | 9 |
+| `internal/interfaces/http/handler/billing.go` | Claim before processing | 9 |
+| `internal/application/service/billing_service.go` | `updateUserPlanTier` in a transaction | 9 |
+| `docs/derivations/mutual-exclusion.md` | **new** — the exclusivity argument | 10 |
+
+---
+
+### Task 1: Unique worker identity
+
+**Files:**
+- Modify: `internal/infrastructure/queue/worker.go:64`
+- Modify: `cmd/server/main.go:946`, `:952`
+- Test: `internal/infrastructure/queue/worker_identity_test.go`
+
+**Interfaces:**
+- Produces: `func instanceID() string` in package `queue` — hostname, or a generated UUID when `os.Hostname()` errors. Worker ids become `fmt.Sprintf("%s-%s-worker-%d", instanceID(), wp.name, i)`.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestWorkerIDsAreUniquePerInstance(t *testing.T) {
+	// Two pools with the SAME name, as two containers would produce.
+	a := workerIDsFor("regular", 3)
+	b := workerIDsFor("regular", 3)
+	for _, id := range a {
+		require.NotContains(t, b, id, "worker id %q collides across instances", id)
+	}
+}
+
+func TestWorkerIDCarriesPoolNameAndOrdinal(t *testing.T) {
+	ids := workerIDsFor("regular", 2)
+	require.Len(t, ids, 2)
+	require.Contains(t, ids[0], "regular-worker-0")
+	require.Contains(t, ids[1], "regular-worker-1")
+}
+```
+
+`workerIDsFor(name string, n int) []string` is a test helper in the same file that builds ids the way `Start` does. Make the two instances differ by stubbing `instanceID` through a package-level `var instanceID = func() string {...}` the test overrides.
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./internal/infrastructure/queue/ -run TestWorkerID -v`
+Expected: FAIL — `workerIDsFor` undefined.
+
+- [ ] **Step 3: Implement `instanceID()` and change the format string at `worker.go:64`**
+
+Hostname is the identity in Compose (each replica gets a distinct container hostname). Fall back to `uuid.NewString()` when `os.Hostname()` returns an error, and log at Warn when it does — a silent fallback here is the same class of defect this plan exists to remove.
+
+- [ ] **Step 4: Run and verify both tests pass**
+
+Run: `go test ./internal/infrastructure/queue/ -run TestWorkerID -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check**
+
+Revert `worker.go:64` to `fmt.Sprintf("%s-worker-%d", wp.name, i)` — compiles fine. Re-run: `TestWorkerIDsAreUniquePerInstance` must FAIL. Restore.
+
+- [ ] **Step 6: Run the full suite and commit**
+
+```bash
+go test ./... && git add internal/infrastructure/queue cmd/server/main.go && git commit
+```
+Message: `fix(queue): give every worker an instance-unique ownership token`. Body explains the compounding-steal mechanism from spec §4.7 — the collision does not itself admit two workers, but after any steal the stale holder renews and then releases the NEW holder's lock.
+
+---
+
+### Task 2: Surface lost locks and failed heartbeats
+
+**Files:**
+- Modify: `internal/infrastructure/queue/worker.go:231`, `:369`, `:374`
+- Test: `internal/infrastructure/queue/heartbeat_observability_test.go`
+
+**Interfaces:**
+- Consumes: `instanceID()` from Task 1 (worker ids appear in the log fields).
+- Produces: `func (wp *WorkerPool) SetLockLostHookForTest(func(jobID uuid.UUID))` — called when `ExtendLockIfOwner` returns `false`. Task 3 does not use it; it exists so this behaviour is assertable without parsing logs.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestLockExtensionFailureIsObserved(t *testing.T) {
+	// Lock held by SOMEONE ELSE: ExtendLockIfOwner returns (false, nil).
+	// The worker must report the loss, not swallow it.
+	var lost []uuid.UUID
+	wp.SetLockLostHookForTest(func(id uuid.UUID) { lost = append(lost, id) })
+	// ... run one extend tick against a lock owned by "other-worker"
+	require.Equal(t, []uuid.UUID{jobID}, lost)
+}
+
+func TestHeartbeatErrorIsLogged(t *testing.T) {
+	// miniredis closed mid-flight → Heartbeat returns an error.
+	// Assert an Error-level entry with job_id, via zaptest/observer.
+	require.Equal(t, 1, logs.FilterLevelExact(zap.ErrorLevel).
+		FilterMessageSnippet("heartbeat").Len())
+}
+```
+
+Use `go.uber.org/zap/zaptest/observer` for the second; the repo already depends on zap.
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./internal/infrastructure/queue/ -run 'TestLockExtensionFailureIsObserved|TestHeartbeatErrorIsLogged' -v`
+Expected: FAIL — `SetLockLostHookForTest` undefined.
+
+- [ ] **Step 3: Replace the three discarded returns**
+
+`worker.go:374` (`_, _ = ExtendLockIfOwner`) must distinguish three outcomes: extended, **not owner** (log Error + fire the hook), and error (log Error). `:231` and `:369` (`_ = Heartbeat`) log at Error on failure. Job `id`, `app_id`, `worker_id` on every entry.
+
+**Do NOT cancel the job on a lost lock in this task** — that is fencing, explicitly out of scope per spec §5. The goal here is that a lost lock stops being invisible.
+
+- [ ] **Step 4: Run and verify both pass**
+
+Run: `go test ./internal/infrastructure/queue/ -run 'TestLockExtensionFailureIsObserved|TestHeartbeatErrorIsLogged' -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check**
+
+Change the not-owner branch at `:374` back to a bare `_, _ =` — compiles. `TestLockExtensionFailureIsObserved` must FAIL. Restore.
+
+- [ ] **Step 6: Run the full suite and commit**
+
+Message: `fix(queue): stop discarding lock-extension and heartbeat failures`.
+
+---
+
+### Task 3: Owner-checked release in recovery
+
+**Files:**
+- Modify: `internal/infrastructure/queue/lock.go` (add one method after `ForceReleaseLock` at `:113-117`)
+- Modify: `internal/infrastructure/queue/recovery.go:93`, `:98`, `:230`
+- Test: `internal/infrastructure/queue/recovery_release_test.go`
+
+**Interfaces:**
+- Produces: `func (lm *LockManager) ReleaseLockIfNoHeartbeat(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID) (bool, error)` — one Lua script that deletes the lock key **only if** the heartbeat key for `jobID` is absent. Returns whether it deleted. Task 4 calls the same method.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestRecoveryDoesNotReleaseALockWhoseJobIsAlive(t *testing.T) {
+	// The exact interleaving from spec §4.11: the sweep read "no heartbeat",
+	// then a worker acquired the lock and began beating. The DEL must not land.
+	require.NoError(t, lm.Heartbeat(ctx, jobID))
+	released, err := lm.ReleaseLockIfNoHeartbeat(ctx, appID, "full_sync", jobID)
+	require.NoError(t, err)
+	require.False(t, released)
+	holder, _ := lm.GetLockHolder(ctx, appID, "full_sync")
+	require.Equal(t, "live-worker", holder, "recovery deleted a live worker's lock")
+}
+
+func TestRecoveryReleasesAnOrphanedLock(t *testing.T) {
+	// No heartbeat: this is the case recovery exists for.
+	released, err := lm.ReleaseLockIfNoHeartbeat(ctx, appID, "full_sync", jobID)
+	require.NoError(t, err)
+	require.True(t, released)
+}
+```
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./internal/infrastructure/queue/ -run TestRecovery.*Lock -v`
+Expected: FAIL — `ReleaseLockIfNoHeartbeat` undefined.
+
+- [ ] **Step 3: Implement the Lua script and swap the three call sites**
+
+The script takes `KEYS[1]` = lock key, `KEYS[2]` = heartbeat key, and does `if redis.call("EXISTS", KEYS[2]) == 0 then return redis.call("DEL", KEYS[1]) end return 0`. Checking and deleting in one script is the whole point — the existing defect is that the check and the delete are in different passes.
+
+Replace `ForceReleaseLock` at `recovery.go:93`, `:98` and `:230` with it. **Leave `ForceReleaseLock` itself in place** — it is the correct primitive for an operator-initiated force, and deleting it is out of scope.
+
+- [ ] **Step 4: Run and verify both pass**
+
+Run: `go test ./internal/infrastructure/queue/ -run TestRecovery.*Lock -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check**
+
+Put `ForceReleaseLock` back at `recovery.go:98` — compiles. `TestRecoveryDoesNotReleaseALockWhoseJobIsAlive` must FAIL. Restore.
+
+- [ ] **Step 6: Run the full suite and commit**
+
+Message: `fix(queue): recovery must not delete a lock whose job is alive`.
+
+---
+
+### Task 4: Lease-gate the recovery sweep
+
+**Files:**
+- Modify: `internal/infrastructure/queue/lock.go` (lease methods)
+- Modify: `internal/infrastructure/queue/recovery.go:51`, `:176`, `:206`, `:320`
+- Test: `internal/infrastructure/queue/recovery_lease_test.go`
+
+**Interfaces:**
+- Consumes: `ReleaseLockIfNoHeartbeat` from Task 3.
+- Produces: `func (lm *LockManager) AcquireSweepLease(ctx context.Context, name string, holder string, ttl time.Duration) (bool, error)` and `func (lm *LockManager) ReleaseSweepLease(ctx context.Context, name, holder string) error`. Key shape `lg:sweep:lease:<name>`. Release is the same compare-and-delete Lua as `ReleaseLockIfOwner`.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestOnlyOneSweepRunsAtATime(t *testing.T) {
+	// Two RecoveryServices on one Redis, as two booting containers.
+	// Exactly one may perform the sweep.
+	var sweeps int32
+	// ... both call RecoverOnStartup concurrently against the same miniredis
+	require.Equal(t, int32(1), atomic.LoadInt32(&sweeps))
+}
+
+func TestSweepLeaseIsReleasedSoTheNextSweepCanRun(t *testing.T) {
+	// A sweep that finished must not block the 10-minute periodic sweep.
+	require.True(t, ranSecondTime)
+}
+```
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./internal/infrastructure/queue/ -run TestOnlyOneSweep -v`
+Expected: FAIL — `AcquireSweepLease` undefined.
+
+- [ ] **Step 3: Wrap each sweep entry point in the lease**
+
+`RecoverOnStartup`, `recoverStuckJobs` and `recoverOrphanedPending` each acquire the lease, return early without logging an error when they do not get it (not getting it is the normal case, not a fault), and release it on exit via `defer`. TTL: 5 minutes — longer than any observed sweep, short enough that a crashed sweeper does not block the 10-minute periodic one. Holder string is `instanceID()` from Task 1.
+
+- [ ] **Step 4: Run and verify both pass**
+
+Run: `go test ./internal/infrastructure/queue/ -run 'TestOnlyOneSweep|TestSweepLease' -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check**
+
+Comment out the `if !acquired { return }` in `RecoverOnStartup` — compiles. `TestOnlyOneSweepRunsAtATime` must FAIL. Restore.
+
+- [ ] **Step 6: Also fix the unguarded pending path**
+
+`recovery.go:121-164` enqueues pending jobs with no check that the payload is **already queued**, unlike `recoverOrphanedPending` which calls `queuedJobIDs` for exactly that reason (`:316-319`). Add the same `queuedJobIDs` membership check. Test: `TestPendingRecoveryDoesNotDoubleEnqueueAnAlreadyQueuedJob`.
+
+- [ ] **Step 7: Run the full suite and commit**
+
+Message: `fix(queue): one sweep at a time, and stop re-enqueuing queued jobs`.
+
+---
+
+### Task 5: Redis durability and shutdown grace
+
+**Files:**
+- Modify: `deploy/cohost/docker-compose.cohost.yml:33` (redis command), `:49`/`:12`/`:31` (add `stop_grace_period`)
+- Modify: `cmd/server/main.go:1230-1295` (shutdown order)
+- Test: `internal/infrastructure/config/deploy_guard_test.go` (in `backend/`, so `go test ./...` reaches it; the compose file is read at `../../../deploy/cohost/docker-compose.cohost.yml`)
+
+**Interfaces:**
+- Produces: nothing other tasks consume.
+
+- [ ] **Step 1: Write the failing guard test**
+
+A guard that **discovers** its subjects rather than listing them: parse the compose YAML, and for every service, assert `stop_grace_period` is present; for the redis service, assert the command contains `--appendonly yes`.
+
+```go
+func TestEveryComposeServiceDeclaresAStopGracePeriod(t *testing.T) {
+	for name, svc := range services {
+		require.NotEmpty(t, svc.StopGracePeriod,
+			"service %q has no stop_grace_period; Docker will SIGKILL at 10s", name)
+	}
+}
+
+func TestRedisPersistsWithAOF(t *testing.T) {
+	require.Contains(t, services["redis"].Command, "--appendonly yes")
+}
+```
+
+Parse with `gopkg.in/yaml.v3` — already a direct dependency (`go.mod:22`), so no new dependency is needed and CLAUDE.md §6's confirmation gate does not apply.
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./... -run 'TestEveryComposeService|TestRedisPersists' -v`
+Expected: FAIL — zero services declare `stop_grace_period`; redis command has no AOF flag.
+
+- [ ] **Step 3: Add `stop_grace_period: 120s` to every service and `--appendonly yes` to redis**
+
+120s because `WorkerPool.Stop()` does an unbounded `wg.Wait()` (`worker.go:75-81`) before the 30s `shutdownCtx` is even constructed. 120s is not a derived number — it is "longer than any wave's own timeout except `childWaitTimeout`"; record that reasoning in the YAML comment.
+
+- [ ] **Step 4: Reorder shutdown so the audit flush is not starved**
+
+Construct `shutdownCtx` **first**, stop the HTTP server **before** the unbounded worker waits, and give the audit flush its own budget that does not sit behind them. The `auditWriteTimeout` is 15s (`audit_service.go:21`) against the current 10s flush budget (`main.go:1284`) — raise the flush budget to exceed it.
+
+Also: keep the `AuditRetentionScheduler` handle from `main.go:981` and stop it, and add `redisClient.Close()`. Both are currently never called.
+
+- [ ] **Step 5: Run the full suite and commit**
+
+Message: `fix(deploy): persist Redis with AOF, and give shutdown time to finish`.
+
+---
+
+### Task 6: Refuse to serve on a schema behind the binary
+
+**Files:**
+- Create: `internal/infrastructure/persistence/schema_version.go`
+- Modify: `internal/infrastructure/persistence/migrate.go:28-33`
+- Modify: `cmd/server/main.go:95-104`
+- Modify: `internal/interfaces/http/handler/health.go:79-93`
+- Test: `internal/infrastructure/persistence/schema_version_test.go`, `internal/interfaces/http/handler/health_schema_test.go`
+
+**Interfaces:**
+- Produces: `const ExpectedSchemaVersion int64 = 59` in `persistence`, and
+  `func (m *Migrator) VerifyVersion(ctx context.Context) error` returning a typed
+  `*SchemaBehindError{Expected, Actual int64}` when `actual < ExpectedSchemaVersion`.
+
+- [ ] **Step 1: Write the failing tests**
+
+The first is the guard that keeps the constant honest — it **discovers** the real head by reading `migrations/`, so adding `000060` without bumping the constant fails:
+
+```go
+func TestExpectedSchemaVersionMatchesTheMigrationsOnDisk(t *testing.T) {
+	head := highestMigrationNumber(t, "../../../migrations")
+	require.Equal(t, head, ExpectedSchemaVersion,
+		"add a migration and bump ExpectedSchemaVersion in the same commit")
+}
+
+func TestSchemaBehindBinaryIsAnError(t *testing.T) {
+	err := verifyVersion(ExpectedSchemaVersion-1, false)
+	var behind *SchemaBehindError
+	require.ErrorAs(t, err, &behind)
+}
+
+func TestSchemaAheadOfBinaryIsAccepted(t *testing.T) {
+	// A rolling deploy necessarily runs old binaries against a new schema.
+	// The comparison is `actual >= expected`, NOT equality (spec §4.9).
+	require.NoError(t, verifyVersion(ExpectedSchemaVersion+1, false))
+}
+```
+
+And for the handler:
+
+```go
+func TestHealthReports503WhenSchemaIsBehind(t *testing.T) {
+	// The defect: a clean-but-old schema currently returns 200 "migrated (vN)".
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Contains(t, rec.Body.String(), "schema behind binary")
+}
+```
+
+- [ ] **Step 2: Run and verify they fail**
+
+Run: `go test ./internal/infrastructure/persistence/ ./internal/interfaces/http/handler/ -run Schema -v`
+Expected: FAIL — `ExpectedSchemaVersion` undefined.
+
+- [ ] **Step 3: Implement the constant, `VerifyVersion`, and the two call sites**
+
+At `main.go:95-104`, a failed `Up()` **or** a `*SchemaBehindError` becomes `return fmt.Errorf(...)` from `run()`, not `zap.L().Warn`. In `health.go`, add a case between `dirty` and `default` that compares `version` to `ExpectedSchemaVersion`.
+
+The constant starts at `59` (today's head). **Each later task that adds a migration bumps
+it in the same commit** — Task 7 to `60`, Task 9 to `61`. Never defer the bump: the guard
+test is red in between, and a red suite between tasks is indistinguishable from a broken one.
+
+- [ ] **Step 4: Run and verify they pass**
+
+Run: `go test ./internal/infrastructure/persistence/ ./internal/interfaces/http/handler/ -run Schema -v`
+Expected: PASS
+
+- [ ] **Step 5: Mutation check**
+
+Change the handler comparison to `version != ExpectedSchemaVersion` — compiles. `TestSchemaAheadOfBinaryIsAccepted`'s handler equivalent must FAIL, proving the test pins `>=` and not equality.
+
+- [ ] **Step 6: Run the full suite and commit**
+
+Message: `fix(boot): refuse to serve on a schema behind the binary`. Body records why the comparison is `>=` and not `==`: equality kills every old replica the instant a migration lands, which breaks the rolling deploys phase 2 enables.
+
+---
+
+### Task 7: Nightly catch-up on a durable watermark
+
+**Files:**
+- Create: `migrations/000060_create_scheduler_runs.up.sql` / `.down.sql`
+- Create: `internal/infrastructure/persistence/scheduler_run_repository.go`
+- Modify: `internal/application/scheduler/daily_catchup_scheduler.go:32`, `:95-107`, `:192-196`
+- Modify: `DATABASE_SCHEMA.md`, `docs/ER_current.puml`
+- Test: `internal/infrastructure/persistence/scheduler_run_repository_test.go`, `internal/application/scheduler/daily_catchup_watermark_test.go`
+
+**Interfaces:**
+- Produces: `func (r *PostgresSchedulerRunRepository) ClaimRun(ctx context.Context, name string, runDate time.Time) (claimed bool, err error)` — a conditional insert/update that returns `true` to exactly one caller per `(name, runDate)`.
+
+- [ ] **Step 1: Write the migration**
+
+```sql
+CREATE TABLE scheduler_runs (
+    name          TEXT        NOT NULL,
+    last_run_date DATE        NOT NULL,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (name)
+);
+```
+
+One row per scheduler, holding the last date it completed. `PRIMARY KEY (name)` — not `(name, date)` — because the claim is "advance the watermark", and a one-row-per-scheduler table makes the conditional update trivial.
+
+- [ ] **Step 2: Write the failing repository test**
+
+```go
+func TestClaimRunSucceedsOnceForADate(t *testing.T) {
+	first, err := repo.ClaimRun(ctx, "daily_catchup", date)
+	require.NoError(t, err); require.True(t, first)
+	second, err := repo.ClaimRun(ctx, "daily_catchup", date)
+	require.NoError(t, err); require.False(t, second, "a second claim for the same date must lose")
+}
+
+func TestClaimRunSucceedsAgainForALaterDate(t *testing.T) {
+	_, _ = repo.ClaimRun(ctx, "daily_catchup", date)
+	next, err := repo.ClaimRun(ctx, "daily_catchup", date.AddDate(0, 0, 1))
+	require.NoError(t, err); require.True(t, next)
+}
+
+func TestClaimRunIsAtomicUnderConcurrency(t *testing.T) {
+	// Review Focus 4: N goroutines, one date, exactly one winner.
+	require.Equal(t, int32(1), winners)
+}
+```
+
+- [ ] **Step 3: Implement `ClaimRun`**
+
+```sql
+INSERT INTO scheduler_runs (name, last_run_date) VALUES ($1, $2)
+ON CONFLICT (name) DO UPDATE SET last_run_date = $2, updated_at = now()
+WHERE scheduler_runs.last_run_date < $2
+```
+`claimed` is `RowsAffected() == 1`. The `WHERE` on the `DO UPDATE` is what makes it a claim rather than an overwrite — without it, every caller wins.
+
+- [ ] **Step 4: Write the failing scheduler test**
+
+```go
+func TestCatchupRunsAfterAMissedHour(t *testing.T) {
+	// The live bug: down across all of hour 3 means the night is skipped
+	// with no catch-up. With a watermark, a 09:00 tick still runs it.
+	require.Equal(t, 1, runs)
+}
+
+func TestCatchupDoesNotRunTwiceInOneDay(t *testing.T) {
+	require.Equal(t, 1, runs)
+}
+
+func TestOneAppsDuplicateJobDoesNotCostTheOtherAppsTheirNight(t *testing.T) {
+	// daily_catchup_scheduler.go:192-196 — lastRunDate was set BEFORE the loop.
+	require.Equal(t, 2, enqueuedForHealthyApps)
+}
+```
+
+- [ ] **Step 5: Replace `lastRunDate` with the watermark**
+
+Delete the `lastRunDate` field and the `now.Hour() != s.targetHour` early return. Each tick calls `ClaimRun` for today; a `false` means someone already did today and the tick returns silently. Keep `targetHour` only as the earliest hour a run is attempted, so the nightly does not fire at 00:05.
+
+Claim **after** the per-app loop completes, not before, so one app's `DuplicateActiveJobError` no longer costs the rest their night.
+
+- [ ] **Step 6: Bump `ExpectedSchemaVersion` to 60**
+
+In `internal/infrastructure/persistence/schema_version.go`. Task 6's
+`TestExpectedSchemaVersionMatchesTheMigrationsOnDisk` fails until this is done — that is
+the guard working, and it is why the bump belongs in the same commit as the migration
+rather than at the end of the plan.
+
+- [ ] **Step 7: Run everything, mutation-check, and commit**
+
+Mutation: drop the `WHERE scheduler_runs.last_run_date < $2` clause — compiles and is valid SQL. `TestClaimRunSucceedsOnceForADate` must FAIL.
+
+Message: `fix(scheduler): drive the nightly catch-up from a durable watermark`. Update `DATABASE_SCHEMA.md` and `docs/ER_current.puml` in the same commit.
+
+---
+
+### Task 8: `sync_scheduler` refuses to start
+
+**Files:**
+- Modify: `internal/application/scheduler/sync_scheduler.go`
+- Modify: `cmd/server/main.go:318-321`
+- Test: `internal/application/scheduler/sync_scheduler_guard_test.go`
+
+**Interfaces:**
+- Produces: `func (s *SyncScheduler) Start(ctx context.Context) error` — signature **changes** to return an error. `main.go:321` must handle it.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestSyncSchedulerRefusesToStart(t *testing.T) {
+	err := scheduler.NewSyncScheduler(svc, repo).Start(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "QUEUE_ENABLED",
+		"the refusal must name the env var that caused it")
+	require.Contains(t, err.Error(), "no mutual exclusion")
+}
+```
+
+- [ ] **Step 2: Run and verify it fails**
+
+Run: `go test ./internal/application/scheduler/ -run TestSyncSchedulerRefuses -v`
+Expected: FAIL — `Start` returns nothing.
+
+- [ ] **Step 3: Make `Start` return a refusal and propagate it**
+
+`Start` returns an error naming `QUEUE_ENABLED` and stating that `SyncService` has no lock manager, and starts no goroutine. At `main.go:321` the error is returned from `run()` — the process refuses to boot rather than booting without a nightly, because booting silently is the failure mode this plan exists to remove.
+
+**Keep the type, the 12-hour interval and `syncAll`.** Per the operator's decision (spec §4.6) this is a guard, not a deletion: the code and its reason stay in the tree.
+
+- [ ] **Step 4: Run, mutation-check, commit**
+
+Mutation: make `Start` return `nil` and launch the goroutine — compiles. The test must FAIL.
+
+Message: `fix(scheduler): refuse to start the unlocked pre-queue sync loop`.
+
+---
+
+### Task 9: Webhook delivery dedupe and a transactional plan update
+
+**Files:**
+- Create: `migrations/000061_create_processed_webhooks.up.sql` / `.down.sql`
+- Create: `internal/infrastructure/persistence/processed_webhook_repository.go`
+- Modify: `internal/interfaces/http/handler/billing.go:80-96`
+- Modify: `internal/application/service/billing_service.go:397-407`
+- Modify: `internal/infrastructure/persistence/schema_version.go` (bump to 61)
+- Modify: `DATABASE_SCHEMA.md`, `docs/ER_current.puml`, `docs/prds/16-billing.md`, `docs/designs/16-billing.md`
+- Test: `internal/infrastructure/persistence/processed_webhook_repository_test.go`, `internal/interfaces/http/handler/billing_dedupe_test.go`
+
+**Interfaces:**
+- Consumes: `ExpectedSchemaVersion` from Task 6.
+- Produces: `func (r *PostgresProcessedWebhookRepository) ClaimDelivery(ctx context.Context, provider, deliveryID string) (claimed bool, err error)`.
+
+- [ ] **Step 1: Write the migration**
+
+```sql
+CREATE TABLE processed_webhooks (
+    provider     TEXT        NOT NULL,
+    delivery_id  TEXT        NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (provider, delivery_id)
+);
+CREATE INDEX idx_processed_webhooks_processed_at ON processed_webhooks (processed_at);
+```
+
+The index is for a future retention prune, not for reads.
+
+- [ ] **Step 2: Write the failing tests**
+
+```go
+func TestClaimDeliveryAdmitsOneCallerOnly(t *testing.T) {
+	first, _ := repo.ClaimDelivery(ctx, "razorpay", "evt_123")
+	second, _ := repo.ClaimDelivery(ctx, "razorpay", "evt_123")
+	require.True(t, first); require.False(t, second)
+}
+
+func TestClaimDeliveryIsAtomicUnderConcurrency(t *testing.T) {
+	// Review Focus 3: duplicates arrive concurrently, not sequentially.
+	require.Equal(t, int32(1), winners)
+}
+
+func TestRazorpayWebhookProcessedOnlyOnce(t *testing.T) {
+	// Two identical deliveries; the plan tier must be written once.
+	require.Equal(t, 1, planUpdates)
+	require.Equal(t, http.StatusOK, second.Code, "a duplicate still gets 200 — Razorpay must not retry")
+}
+
+func TestRazorpayWebhookWithNoDeliveryIDIsRefused(t *testing.T) {
+	// A missing id must not mean "process everything". Fail closed.
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, 0, planUpdates)
+}
+```
+
+- [ ] **Step 3: Implement `ClaimDelivery` and wire it into the handler**
+
+`INSERT … ON CONFLICT (provider, delivery_id) DO NOTHING`; `claimed` is `RowsAffected() == 1`.
+
+In `billing.go:80-96`, read `X-Razorpay-Event-Id`, claim before calling `HandleWebhookEvent`, and return 200 either way — the existing "always 200 to prevent Razorpay retries" behaviour is deliberate and must be preserved. An **absent** event id is refused (logged at Error, not processed): fail closed, because processing an unidentifiable delivery is exactly the replay this task prevents.
+
+- [ ] **Step 4: Make `updateUserPlanTier` transactional**
+
+`billing_service.go:397-407` is `FindByID` → mutate → `Update`, and `user_repository.go:110-128` writes four columns, so two deliveries last-writer-wins across `email`, `role`, `plan_tier` and `onboarding_completed_at`. Replace with a single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1` — the read-modify-write is unnecessary, which is a better fix than wrapping it in `SELECT … FOR UPDATE`.
+
+Test: `TestUpdatingPlanTierDoesNotRewriteOtherUserColumns`.
+
+- [ ] **Step 5: Bump `ExpectedSchemaVersion` from 60 to 61**
+
+Task 7 left it at `60`. `TestExpectedSchemaVersionMatchesTheMigrationsOnDisk` from Task 6
+fails until this is done — that is the guard working.
+
+- [ ] **Step 6: Run everything, mutation-check, and commit**
+
+Mutation: change `ON CONFLICT … DO NOTHING` to a plain `INSERT` wrapped so errors are swallowed — compiles. `TestClaimDeliveryAdmitsOneCallerOnly` must FAIL.
+
+Message: `fix(billing): dedupe Razorpay deliveries and stop clobbering user rows`.
+
+**Note for the implementer:** Shopify's five webhook endpoints are behind `cfg.WebhookVerifyEnabled`, which defaults to `off` (`router.go:162`, `config.go:496-518`), so they are dark. `ClaimDelivery` is provider-generic and `X-Shopify-Webhook-Id` is already captured at `webhook.go:61, 92, 117, 142, 167` — wiring those is **out of scope for this task**; record it in `future.md` with the `webhook.go` line numbers.
+
+---
+
+### Task 10: The stale documents and the exclusivity derivation
+
+**Files:**
+- Modify: `docs/developer/03-shopify-partner-integration.md:153`, `docs/developer/05-transaction-sync-engine.md:83`, `:103`
+- Modify: `internal/infrastructure/queue/processors/full_sync_processor.go:36-37`
+- Modify: `docs/MUST_FIX_FINDINGS.md:49`, `docs/derivations/sync-pipeline.md:194`, `CLAUDE.md` §8
+- Create: `docs/derivations/mutual-exclusion.md`
+- Modify: `docs/derivations/README.md`, `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`
+
+**Interfaces:** none.
+
+- [ ] **Step 1: Correct the six stale claims**
+
+Three say the Partner API limit is 4 req/s; live is **3** (`main.go:233` applies `WithRequestsPerSecond(cfg.Shopify.RateLimitRPS)` unconditionally over the struct default, and `config.go:175` is `3.0`). Two call the ledger rebuild non-atomic; `ReplaceForApp` is one transaction (`subscription_repository.go:114-140`). `CLAUDE.md` §8 still describes delete-then-replay.
+
+Do not simply overwrite — add a dated correction line in each, matching how CLAUDE.md §9 and §13 already record their own corrections.
+
+- [ ] **Step 2: Write `docs/derivations/mutual-exclusion.md`**
+
+Follow the `derivations` skill: one fenced slab holding the whole `WANT → need → ADD` chain, every ADD citing `file:line`, hazards as `⚠` one-liners in the slab with depth in `## Detail` toggles, then `## The reusable core = N pieces` and `## What this does not include`.
+
+The chain runs: one app must not be rebuilt twice → the per-`(appID, syncType)` lock (`lock.go:46`) → a crashed holder must not block forever → `lockTTL` (`:13`) → a slow holder must not lose its lock → heartbeat + `ExtendLockIfOwner` (`:77`, `worker.go:374`) → a dead holder's lock must be reclaimable → `StealLock` gated on `HasHeartbeat` (`:94`, `worker.go:210-216`) → a crashed *process* leaves jobs with no holder at all → the recovery sweep (`recovery.go:51`) → **the sweep must not reclaim a live job** → Task 3's `ReleaseLockIfNoHeartbeat` → **two sweeps must not run at once** → Task 4's lease.
+
+The centrepiece section is the one that earns the document: **what each mechanism defends against, and what breaks if you remove it.** The last two steps are the ones that did not exist before this plan, and the derivation must say so in the step.
+
+- [ ] **Step 3: Review the derivation before committing**
+
+Per the skill, dispatch a fresh reader as *a staff engineer joining next week who has to answer "can two workers rebuild one app at once?"*, with the repo and the draft, and ask them to verify each ADD against the code rather than assess the writing. Every derivation written for this repo so far has had a real defect found this way. Fold corrections in as dated lines in the step.
+
+- [ ] **Step 4: Update the project's own records**
+
+`docs/derivations/README.md` gets a table row matching the existing format (including the commit verified against). `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md` and `TEST_PLAN.md` per CLAUDE.md's pre-commit checklist.
+
+- [ ] **Step 5: Commit**
+
+Message: `docs: correct six stale claims and derive mutual exclusion`.
+
+---
+
+## Out of scope — do not build these
+
+Listed because each is adjacent enough that an implementer might reach for it:
+
+- **Fencing.** Task 2 makes a lost lock *visible*; it must not cancel the job. Monotonic write tokens are spec §5, deliberately deferred.
+- **The `ROLE` split, scheduler leases for the five schedulers, the Redis Partner API limiter, nginx.** Phases 2 and 3.
+- **Deleting `SyncScheduler` or `ForceReleaseLock`.** Both stay; Task 8 guards one and Task 3 leaves the other as the operator-force primitive.
+- **Shopify webhook dedupe.** Task 9 builds a provider-generic claim but wires only Razorpay; the Shopify endpoints are dark by default.
+- **`sent_notifications`, `MaxConns`/`MinConns` as config.** Approved for phase 2 only, or not yet approved.

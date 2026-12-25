@@ -685,9 +685,10 @@ boundary should follow them.
 
 ## 9. Decisions needed
 
-1. **Schema changes** under CLAUDE.md §6 — `sent_notifications` (§4.4),
-   `scheduler_runs` (§4.5), `processed_webhooks` (§4.12), and `MaxConns`/`MinConns` as
-   config (§4.10).
+1. ~~**Schema changes** under CLAUDE.md §6~~ — **`scheduler_runs` (§4.5) and
+   `processed_webhooks` (§4.12) APPROVED 2026-12-25**, both phase 1. Still open and not
+   blocking: `sent_notifications` (§4.4, phase 2) and `MaxConns`/`MinConns` as config
+   (§4.10, phase 2).
 2. **§4.2 fail-open or fail-closed** on a Redis error. Proposal: fail-closed. This is the
    single most consequential unresolved decision in the document.
 3. ~~**`sync_scheduler`** — delete, or refuse-to-start guard~~ — **DECIDED: guard** (§4.6).
@@ -696,8 +697,10 @@ boundary should follow them.
 5. **Shopify's actual documented per-org rate limit** — unsourced anywhere in this repo
    (§2). Confirm before building §4.2.
 6. **The checkoutmate nginx change** (§4.10) touches another product's production ingress.
-7. **Where specs live** — add `docs/superpowers/specs/` to CLAUDE.md, or move this
-   document under `docs/plans/` (§4.14c).
+7. ~~**Where specs live**~~ — **RESOLVED 2026-12-25**: CLAUDE.md's doc table now lists
+   `docs/superpowers/specs/` and `docs/superpowers/plans/`. This was a pre-existing gap,
+   not one this work introduced — `plans/` already held 18 files and CLAUDE.md had zero
+   mentions of "superpowers".
 
 ---
 

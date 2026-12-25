@@ -19,6 +19,7 @@ Update these files when relevant changes occur:
 | `prompts.md` | Log every prompt executed |
 | `future.md` | Postponed features/ideas |
 | `verification.md` | Append verification checklist from every plan |
+| `docs/superpowers/specs/` + `docs/superpowers/plans/` | Design docs and implementation plans (brainstorming → writing-plans) |
 | `IMPLEMENTATION_LOG.md` | Backend feature implementations |
 | `marketing/REQUIREMENTS.md` | Marketing site changes |
 | `frontend/REQUIREMENTS.md` | Frontend app changes |

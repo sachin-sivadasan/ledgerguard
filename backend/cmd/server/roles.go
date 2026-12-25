@@ -14,6 +14,19 @@ const (
 	RoleAll       Role = "all"
 )
 
+// allRoles returns every role this process understands.
+//
+// It is the single enumeration of the roles: parseRole matches against it, and
+// the tests iterate it. Before this existed, parseRole had its own switch and
+// each test had its own literal []Role{...}, so adding a fifth role meant
+// remembering three places — and a test iterating a stale literal passes while
+// checking nothing about the new role. A role declared in the const block above
+// and missing here is caught by TestAllRolesCoversEveryDeclaredRole, which
+// discovers the declarations from the source rather than trusting this slice.
+func allRoles() []Role {
+	return []Role{RoleAPI, RoleWorker, RoleScheduler, RoleAll}
+}
+
 // parseRole parses a role string and returns a Role and an error.
 // Empty string returns RoleAll (default).
 // An unrecognised non-empty string returns an error.
@@ -25,18 +38,18 @@ func parseRole(s string) (Role, error) {
 		return RoleAll, nil
 	}
 
-	switch s {
-	case "api":
-		return RoleAPI, nil
-	case "worker":
-		return RoleWorker, nil
-	case "scheduler":
-		return RoleScheduler, nil
-	case "all":
-		return RoleAll, nil
-	default:
-		return "", fmt.Errorf("unrecognised role: %q (expected: api, worker, scheduler, all)", s)
+	known := allRoles()
+	for _, r := range known {
+		if string(r) == s {
+			return r, nil
+		}
 	}
+
+	names := make([]string, 0, len(known))
+	for _, r := range known {
+		names = append(names, string(r))
+	}
+	return "", fmt.Errorf("unrecognised role: %q (expected: %s)", s, strings.Join(names, ", "))
 }
 
 // ServesHTTP reports whether this role should start the HTTP server.
@@ -54,8 +67,15 @@ func (r Role) ServesHTTP() bool {
 // ServesOnlyHealth reports whether this role serves only the /health endpoint
 // (no authenticated routes).
 //
-// It is the exact complement of ServesHTTP over the four known roles, and that
-// is load-bearing rather than tidy: EVERY role needs a listener.
+// Over the roles allRoles() lists, this is true wherever ServesHTTP is false —
+// not because the two are complementary by construction (they are not: an
+// unparsed Role answers false to both, like every other predicate here), but
+// because EVERY role needs a listener and these are the only two that provide
+// one. parseRole is what keeps an unparsed Role out of run(): it refuses an
+// unrecognised value rather than defaulting, so the process does not boot with
+// a Role that answers false to everything. The invariant is asserted over
+// allRoles() by TestEveryRoleHasAListener, which is where to add a sixth role.
+// It is load-bearing rather than tidy:
 // deploy/cohost/docker-compose.cohost.yml:146 probes
 // `wget http://localhost:8080/health` and every service is
 // `restart: unless-stopped`, so a role with no listener at all is permanently

@@ -1,8 +1,11 @@
 package persistence
 
 import (
+	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"path/filepath"
 	"testing"
@@ -498,14 +501,8 @@ func TestEverySubsystemIsGatedOnRole(t *testing.T) {
 	for _, s := range subsystems {
 		t.Run(s.varName, func(t *testing.T) {
 			ifStmt := findIfStmtGuardingCallOnVar(t, run, s.varName, s.startCall)
-			paths := collectSelectorPaths(ifStmt.Cond)
-			want := roleVar + "." + s.predicate
-			if !containsPath(paths, want) {
-				t.Fatalf("the if-statement guarding %s.%s(...) does not read %s "+
-					"(found %v); without it this subsystem starts on every role, "+
-					"which is the un-split process the role flag exists to end",
-					s.varName, s.startCall, want, paths)
-			}
+			requireRoleGate(t, ifStmt.Cond, roleVar, s.predicate,
+				fmt.Sprintf("%s.%s(...)", s.varName, s.startCall))
 		})
 	}
 }
@@ -522,12 +519,120 @@ func TestHealthOnlyRouterIsChosenByRole(t *testing.T) {
 	roleVar := discoverVarAssignedFromCall(t, run, "parseRole")
 
 	ifStmt := findIfStmtGuardingCall(t, run, "NewHealthOnly")
-	paths := collectSelectorPaths(ifStmt.Cond)
-	want := roleVar + ".ServesOnlyHealth"
-	if !containsPath(paths, want) {
-		t.Fatalf("the if-statement guarding router.NewHealthOnly(...) does not "+
-			"read %s (found %v)", want, paths)
+	requireRoleGate(t, ifStmt.Cond, roleVar, "ServesOnlyHealth", "router.NewHealthOnly(...)")
+}
+
+// requireRoleGate asserts that cond IS the role gate, not merely that it
+// mentions one.
+//
+// The first version of this guard collected the dotted selector paths in cond
+// and checked that "role.RunsSchedulers" was among them. That tests for the
+// PRESENCE of the identifier and says nothing about polarity or structure, so
+// every one of these passed it:
+//
+//	if !role.RunsSchedulers() { ... }          // inverted: runs on api, not scheduler
+//	if role.RunsSchedulers() || true { ... }   // disabled, verbosely
+//	if role.RunsSchedulers() || db != nil { }  // satisfiable without the role
+//
+// An inverted gate is the worst of the three and the easiest to write: the FX
+// fetch-and-write loop then runs on every api instance and on no scheduler,
+// and the process boots clean. The 13 mutations behind the first commit
+// covered removal and re-keying and none covered inversion — which is the same
+// family of mistake as a check that matched a list of trailer labels instead
+// of the shape of a trailer.
+//
+// So: the condition must be a conjunction (&&) of which EXACTLY ONE conjunct is
+// the bare call roleVar.Predicate(), with the predicate named nowhere else in
+// it. An && with nil-checks is the legitimate shape and still passes; a ||
+// anywhere is rejected outright, because a disjunct can satisfy the gate on its
+// own.
+func requireRoleGate(t *testing.T, cond ast.Expr, roleVar, predicate, subject string) {
+	t.Helper()
+
+	want := roleVar + "." + predicate
+
+	// Any || makes the gate satisfiable without the predicate. There is no
+	// legitimate use of one in a role gate, so this is a flat rejection rather
+	// than an attempt to reason about which branch dominates.
+	ast.Inspect(cond, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok && bin.Op == token.LOR {
+			t.Fatalf("the gate on %s contains a || (%s); a disjunct can satisfy the "+
+				"condition on its own, so the role no longer decides whether this "+
+				"subsystem starts", subject, exprText(cond))
+		}
+		return true
+	})
+
+	// Exactly one conjunct must be the bare call. A !role.Predicate() conjunct
+	// is an *ast.UnaryExpr and so is not one, which is how inversion is caught.
+	var bare int
+	for _, c := range flattenConjuncts(cond) {
+		if isBarePredicateCall(c, roleVar, predicate) {
+			bare++
+		}
 	}
+	if bare != 1 {
+		t.Fatalf("the gate on %s is not a bare %s() conjunct (found %d; condition is "+
+			"`%s`). An inverted or wrapped gate compiles and starts this subsystem on "+
+			"exactly the roles that must not run it", subject, want, bare, exprText(cond))
+	}
+
+	// ...and the predicate must appear nowhere else, so
+	// `role.P() && !role.P()` cannot pass on the strength of its first half.
+	var mentions int
+	for _, p := range collectSelectorPaths(cond) {
+		if p == want {
+			mentions++
+		}
+	}
+	if mentions != 1 {
+		t.Fatalf("the gate on %s mentions %s %d times (condition is `%s`); this guard "+
+			"assumed one and will not guess which mention decides", subject, want,
+			mentions, exprText(cond))
+	}
+}
+
+// flattenConjuncts splits e over && (descending through parentheses) and
+// returns the operands. A condition with no && is a single conjunct.
+func flattenConjuncts(e ast.Expr) []ast.Expr {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return flattenConjuncts(x.X)
+	case *ast.BinaryExpr:
+		if x.Op == token.LAND {
+			return append(flattenConjuncts(x.X), flattenConjuncts(x.Y)...)
+		}
+	}
+	return []ast.Expr{e}
+}
+
+// isBarePredicateCall reports whether e is exactly `roleVar.Predicate()` — a
+// zero-argument call, not negated, not wrapped in anything but parentheses.
+func isBarePredicateCall(e ast.Expr, roleVar, predicate string) bool {
+	if paren, ok := e.(*ast.ParenExpr); ok {
+		return isBarePredicateCall(paren.X, roleVar, predicate)
+	}
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != predicate {
+		return false
+	}
+	recv, ok := sel.X.(*ast.Ident)
+	return ok && recv.Name == roleVar
+}
+
+// exprText renders an expression back to source for a failure message. A guard
+// that reports "the condition is wrong" without showing the condition sends the
+// reader back to the file to find out what it caught.
+func exprText(e ast.Expr) string {
+	var buf bytes.Buffer
+	if err := printer.Fprint(&buf, token.NewFileSet(), e); err != nil {
+		return "<unprintable>"
+	}
+	return buf.String()
 }
 
 // findIfStmtGuardingCallOnVar finds the (only) *ast.IfStmt inside fn whose

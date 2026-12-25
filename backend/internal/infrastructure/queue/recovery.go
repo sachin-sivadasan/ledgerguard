@@ -51,8 +51,16 @@ const sweepLeaseName = "recovery-sweep"
 // outcome for every instance but one running the same sweep concurrently —
 // it is logged at Info, never Error, and fn does not run.
 func (rs *RecoveryService) withSweepLease(ctx context.Context, fn func(ctx context.Context)) {
-	holder := instanceID()
+	// The holder is per-SWEEP, not per-instance. With a bare instanceID()
+	// (the hostname) a sweep that outran sweepLeaseTTL would lose the lease,
+	// the same host's NEXT sweep would acquire it, and the first sweep's
+	// deferred ReleaseSweepLease would then match on hostname and delete the
+	// LIVE sweep's lease — handing a third sweep the right to run
+	// concurrently with it, which is precisely what this lease exists to
+	// prevent. Appending the sweep id makes the compare-and-delete identify
+	// the one sweep that acquired it.
 	sweepID := uuid.NewString()
+	holder := instanceID() + "-" + sweepID
 	ctx = logging.ContextWithLogger(ctx, logging.FromContext(ctx).With(
 		zap.String("request_id", sweepID),
 		zap.String("sweep", sweepLeaseName),

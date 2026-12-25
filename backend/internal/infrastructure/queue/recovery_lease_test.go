@@ -390,3 +390,67 @@ func TestSweepLogEntriesCarryCorrelationID(t *testing.T) {
 		}
 	})
 }
+
+// TestAnOverrunSweepCannotReleaseTheNextSweepsLease pins the sweep lease's
+// holder identity.
+//
+// The holder used to be instanceID() alone — the hostname — while the sweep
+// id generated beside it was used only for logging. ReleaseSweepLease is a
+// compare-and-delete on that value, so for a sweep that outran
+// sweepLeaseTTL the sequence was: the lease expires, the SAME host's next
+// sweep acquires it, and the first sweep's deferred release matches on
+// hostname and deletes the LIVE sweep's lease. A third sweep could then run
+// concurrently with it over the same `pending` rows, which is the
+// double-enqueue the lease exists to prevent.
+//
+// Both sweeps go through withSweepLease, so both mint their holder exactly
+// the way production does — the whole bug is that those two holders used to
+// be the same string. The overrun is simulated by expiring the lease from
+// inside the first sweep's body, which is the state a slow sweep reaches.
+func TestAnOverrunSweepCannotReleaseTheNextSweepsLease(t *testing.T) {
+	mr, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+	rs1 := NewRecoveryService(newExtendedMockRepo(), client, lm, 10*time.Minute)
+	rs2 := NewRecoveryService(newExtendedMockRepo(), client, lm, 10*time.Minute)
+
+	nextAcquired := make(chan struct{})
+	holdNext := make(chan struct{})
+	nextDone := make(chan struct{})
+	var nextRan atomic.Bool
+
+	rs1.withSweepLease(ctx, func(context.Context) {
+		// rs1 has now been running longer than sweepLeaseTTL: its lease is gone.
+		mr.FastForward(sweepLeaseTTL + time.Second)
+
+		// The same host's next sweep picks the lease up and is still
+		// running when rs1 finishes.
+		go func() {
+			defer close(nextDone)
+			rs2.withSweepLease(ctx, func(context.Context) {
+				nextRan.Store(true)
+				close(nextAcquired)
+				<-holdNext
+			})
+		}()
+		<-nextAcquired
+	})
+	// rs1's deferred ReleaseSweepLease has now run, while rs2 is mid-sweep.
+
+	if !nextRan.Load() {
+		t.Fatal("setup: the next sweep never acquired the expired lease")
+	}
+
+	got, err := mr.Get(sweepLeaseKey(sweepLeaseName))
+	close(holdNext)
+	<-nextDone
+
+	if err != nil {
+		t.Fatalf("the overrun sweep deleted the LIVE sweep's lease on its way out "+
+			"(key %q is gone); a third sweep can now run concurrently with it",
+			sweepLeaseKey(sweepLeaseName))
+	}
+	if got == "" {
+		t.Fatal("sweep lease holder is empty")
+	}
+}

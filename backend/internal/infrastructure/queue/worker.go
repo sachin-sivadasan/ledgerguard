@@ -262,8 +262,21 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 		if existingHolder != "" {
 			existingJob, _ := wp.syncJobRepo.FindActiveByAppIDAndType(ctx, payload.AppID, payload.JobType)
 			if existingJob != nil && existingJob.ID != jobID {
-				hasHB, _ := wp.lockManager.HasHeartbeat(ctx, existingJob.ID)
-				if !hasHB {
+				// A HasHeartbeat error must NOT be treated as "no heartbeat" — that
+				// would steal from a live holder, since StealLock only compares the
+				// holder token and the token still matches. This mirrors releaseIfDead
+				// in recovery.go: "a release this call cannot confirm is not a
+				// release." Here the parallel rule is "a steal this call cannot
+				// confirm is dead must not proceed" — on error, assume alive and do
+				// not steal. Keep the two policies in sync if either changes.
+				hasHB, err := wp.lockManager.HasHeartbeat(ctx, existingJob.ID)
+				if err != nil {
+					logging.FromContext(ctx).Error("could not determine existing holder's heartbeat; assuming alive and not stealing",
+						zap.String("worker_id", workerID),
+						zap.String("job_id", jobID.String()),
+						zap.String("existing_job_id", existingJob.ID.String()),
+						zap.Error(err))
+				} else if !hasHB {
 					// Bug 4 fix: Atomic steal instead of separate release+acquire
 					locked, _ = wp.lockManager.StealLock(ctx, payload.AppID, payload.JobType, existingHolder, workerID)
 				}

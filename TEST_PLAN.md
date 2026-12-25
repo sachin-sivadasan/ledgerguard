@@ -2037,3 +2037,55 @@ discovering them).
 - Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
   passing subtests (unchanged from fix1 — the completeness check runs inline inside the
   existing test function and adds no new `t.Run` subtests).
+
+### Task 10: Redis Partner API rate limiter, fleet-wide per org (2026-12-26)
+
+See ADR-061 (`DECISIONS.md`) for the eight decisions and
+`internal/infrastructure/external/partner_rate_limiter.go` /
+`partner_rate_limiter_test.go`.
+
+- **Shared budget across instances.** `TestRedisRateLimiter_SharesBudgetAcrossInstances`:
+  two `RedisRateLimiter` values built from two separate `*redis.Client` connections to one
+  `miniredis` server (two "instances" sharing one Redis, same convention this repo's queue
+  tests already use). Instance A exhausts a burst of 2 for one org; instance B must then
+  find the budget exhausted, proven by a short `context.WithTimeout` actually expiring
+  (`context.DeadlineExceeded`) rather than returning a free token immediately.
+- **Fail closed on a Redis error.** `TestRedisRateLimiter_FailsClosedOnRedisError`: kills the
+  backing `miniredis`, asserts `Wait` returns a non-nil error rather than letting the
+  request through unlimited.
+- **Fleet-wide 429 penalty.** `TestRedisRateLimiter_PenaltyBlocksFleet`: instance A calls
+  `Penalize`; instance B, which never called it, must still be blocked for roughly the
+  penalty duration on the SAME org, and must NOT be blocked on a different org.
+  `TestRedisRateLimiter_PenalizeZeroIsNoop` covers the zero/negative-duration no-op case.
+- **Metric continuity.** `TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`:
+  the Redis-backed limiter must report blocked time to the SAME
+  `partner_api_rate_limit_wait_seconds_total` CounterVec (labeled `partner_org_id`, with the
+  same `"unknown"` fallback for an empty org) that the in-process `tokenBucket` already used
+  (task 8) — proves the series stays continuous rather than resetting under a new name.
+- **Empty org id (decision 6) and 429→Penalize wiring (decision 5) at the
+  `executeWithRetry` call site**, not just inside `RedisRateLimiter` itself:
+  `TestExecuteWithRetry_PassesOrgIDThroughToLimiter` (asserts `Wait` is called with `""`
+  for the no-context-org path — `AppHandler`'s — and with the real org ID when
+  `WithOrganizationID` is set) and `TestExecuteWithRetry_429PenalizesTheInstalledLimiter`
+  (asserts exactly one `Penalize` call, for the right org, after one 429), both using a
+  `fakeRateLimiter` that records every call's `orgID`.
+- **Mutations run and reverted:**
+  1. `RedisRateLimiter.Wait` made to fail open on a Redis error (`return nil` instead of the
+     wrapped error) → `TestRedisRateLimiter_FailsClosedOnRedisError` failed:
+     `GUARD FAILED TO DISCOVER ITS SUBJECT: Wait returned nil after the backing Redis was
+     closed — a Redis failure must fail closed (return an error), not let the request
+     through unlimited`.
+  2. The Lua bucket keyed by a random per-`RedisRateLimiter`-instance id in addition to org
+     (`redisBucketKeyPrefix + instanceID + ":" + orgID`) → `TestRedisRateLimiter_SharesBudgetAcrossInstances`
+     failed: `GUARD FAILED TO DISCOVER ITS SUBJECT: instance B's Wait returned nil (a free
+     token) after instance A exhausted the shared burst of 2 — the two instances are not
+     sharing one budget (elapsed 770.917µs)`.
+  3. `executeWithRetry`'s 429 branch's `Penalize` call dropped →
+     `TestExecuteWithRetry_429PenalizesTheInstalledLimiter` failed: `GUARD FAILED TO
+     DISCOVER ITS SUBJECT: expected exactly 1 Penalize call after one 429, got 0`.
+  All three reverted via backup-file `diff`; confirmed byte-identical to pre-mutation.
+- `git status --porcelain` clean before committing — only the two new files and
+  `cmd/server/main.go` + `shopify_partner_client.go` changed.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1690
+  passing subtests (BASE `2a4aa0f`: 1683; +7 new top-level tests in
+  `partner_rate_limiter_test.go`, none with `t.Run` subtests).

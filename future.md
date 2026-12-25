@@ -1262,3 +1262,12 @@ for the regression guard, and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md` for the full
 writeup. The `RateLimitWaitSeconds`/queue-depth aside above was also correct as written and
 is unaffected.
+
+## Partner API rate limiter: request-count accounting, no per-org rate override (2026-12-26, task 10)
+
+ADR-061 moved the Shopify Partner API rate limiter to a fleet-wide Redis bucket (decision 8:
+request count, not Shopify's GraphQL "cost" points — nothing in this codebase reads or
+tracks that today). Real cost-based accounting, and a per-org rate override table (decision
+7 made this cheap to add later — rate/burst are already passed per-call, not baked into
+Redis state at bucket creation — but no such table exists yet), are both out of scope and
+deferred here.

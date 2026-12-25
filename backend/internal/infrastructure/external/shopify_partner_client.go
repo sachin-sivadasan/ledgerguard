@@ -156,6 +156,13 @@ type ShopifyPartnerClient struct {
 	// time to, labeled by partner_org_id. nil is a valid, common state (no
 	// metrics.Registry wired) and every caller must tolerate it.
 	rateLimitWait *prometheus.CounterVec
+	// partnerLimiter, when set (WithPartnerRateLimiter), is the fleet-wide
+	// limiter executeWithRetry uses instead of the in-process map/rateLimiter
+	// above. nil means no Redis was available at startup — ROLE=all, local
+	// dev, or any deployment with no Redis — and executeWithRetry falls back
+	// to the legacy in-process tokenBucket logic, which this field does not
+	// replace or remove.
+	partnerLimiter PartnerRateLimiter
 }
 
 // ShopifyPartnerClientOption is a functional option for configuring the client
@@ -204,6 +211,19 @@ func WithRequestsPerSecond(rps float64) ShopifyPartnerClientOption {
 func WithRateLimitWaitMetric(counter *prometheus.CounterVec) ShopifyPartnerClientOption {
 	return func(c *ShopifyPartnerClient) {
 		c.rateLimitWait = counter
+	}
+}
+
+// WithPartnerRateLimiter installs a fleet-wide PartnerRateLimiter (in
+// practice, a RedisRateLimiter) in place of the legacy in-process
+// map/tokenBucket, so every process sharing the given backing store
+// respects one budget per org — see PartnerRateLimiter's doc comment for
+// why that is a correctness requirement for running more than one worker.
+// Not setting this option (no Redis at startup) keeps the legacy in-process
+// behavior.
+func WithPartnerRateLimiter(limiter PartnerRateLimiter) ShopifyPartnerClientOption {
+	return func(c *ShopifyPartnerClient) {
+		c.partnerLimiter = limiter
 	}
 }
 
@@ -273,6 +293,17 @@ func (c *ShopifyPartnerClient) getLimiterForPartner(orgID string) *tokenBucket {
 	return limiter
 }
 
+// partnerRateLimiter returns the fleet-wide limiter installed via
+// WithPartnerRateLimiter, or the legacy in-process adapter if none was set
+// — e.g. ROLE=all / local dev with no Redis, and every pre-existing test
+// that constructs a ShopifyPartnerClient directly without it.
+func (c *ShopifyPartnerClient) partnerRateLimiter() PartnerRateLimiter {
+	if c.partnerLimiter != nil {
+		return c.partnerLimiter
+	}
+	return &legacyInProcessLimiter{c: c}
+}
+
 // executeWithRetry executes an HTTP request with rate limiting and exponential backoff
 func (c *ShopifyPartnerClient) executeWithRetry(ctx context.Context, req *http.Request) (*http.Response, []byte, error) {
 	var lastErr error
@@ -283,24 +314,17 @@ func (c *ShopifyPartnerClient) executeWithRetry(ctx context.Context, req *http.R
 		maxRetries = 0 // No retries when rate limiter not initialized
 	}
 
-	// Get per-partner rate limiter if org ID is in context
-	var limiter *tokenBucket
-	if orgID := c.getOrganizationID(ctx); orgID != "" && c.limiters != nil {
-		limiter = c.getLimiterForPartner(orgID)
-	} else {
-		// Fallback to global limiter for backward compatibility
-		limiter = c.rateLimiter
-		if limiter != nil {
-			limiter.setWaitRecorder(c.waitCounterFor(""))
-		}
-	}
+	// orgID drives both which bucket Wait blocks on and which bucket a 429
+	// penalizes (decision 6: empty orgID — e.g. anything reached through
+	// AppHandler, which never sets one — still gets a real, shared limiter
+	// via legacyInProcessLimiter/RedisRateLimiter's own empty-org handling,
+	// not skipped).
+	orgID := c.getOrganizationID(ctx)
+	limiter := c.partnerRateLimiter()
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		// Wait for rate limiter (skip if not initialized)
-		if limiter != nil {
-			if err := limiter.wait(ctx); err != nil {
-				return nil, nil, err
-			}
+		if err := limiter.Wait(ctx, orgID); err != nil {
+			return nil, nil, err
 		}
 
 		// Execute request. Clone per attempt AND rewind the body: the body is a
@@ -343,13 +367,34 @@ func (c *ShopifyPartnerClient) executeWithRetry(ctx context.Context, req *http.R
 				zap.Int("attempt", attempt+1),
 				zap.Int("max_attempts", c.config.MaxRetries+1))
 			lastErr = ErrRateLimited
+
+			// Decision 5: a 429 penalizes the whole fleet sharing this
+			// org's bucket, not just this attempt/process — otherwise a
+			// Redis-backed bucket is only a token bucket that happens to
+			// live in Redis. Retry-After, when Shopify sends one, is also
+			// the fleet-wide penalty duration; c.config.BaseBackoff is the
+			// floor when it does not.
+			penalty := c.config.BaseBackoff
+			var retryAfterDuration time.Duration
+			var haveRetryAfter bool
+			if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+				if seconds, perr := time.ParseDuration(retryAfter + "s"); perr == nil {
+					retryAfterDuration = seconds
+					haveRetryAfter = true
+					penalty = seconds
+				}
+			}
+			if penalizer, ok := limiter.(RateLimitPenalizer); ok {
+				if perr := penalizer.Penalize(ctx, orgID, penalty); perr != nil {
+					logging.FromContext(ctx).Warn("partner rate limiter: failed to apply fleet-wide 429 penalty",
+						zap.Error(perr))
+				}
+			}
+
 			if attempt < c.config.MaxRetries {
-				// Check for Retry-After header
-				if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
-					if seconds, err := time.ParseDuration(retryAfter + "s"); err == nil {
-						time.Sleep(seconds)
-						continue
-					}
+				if haveRetryAfter {
+					time.Sleep(retryAfterDuration)
+					continue
 				}
 				c.backoff(ctx, attempt)
 				continue

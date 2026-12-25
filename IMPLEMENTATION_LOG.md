@@ -6130,3 +6130,60 @@ but the ADR's own documented consequence (the two instruments permanently unread
 made that the only option that actually closes the gap. `future.md`'s "FullSyncDuration
 is write-only..." entry marked `~~struck~~` / FIXED with a pointer to this entry, per
 CLAUDE.md's convention for closed findings, rather than deleted.
+
+## Task 10: Redis Partner API rate limiter, fleet-wide per org (2026-12-26)
+
+**Why.** The Shopify Partner API rate limiter is keyed by org
+(`shopify_partner_client.go`'s `getLimiterForPartner`), but the sync lock is keyed by app
+(`queue.LockManager`). Two apps of one partner org are allowed to sync concurrently by
+design — at one process they share an in-memory bucket and respect one budget; at two
+processes they are two private buckets against one real Shopify quota. This was the last
+correctness barrier to running a second `worker` instance, not a throughput feature.
+
+**What changed.**
+- New `internal/infrastructure/external/partner_rate_limiter.go`: `PartnerRateLimiter`
+  interface (`Wait(ctx, orgID) error`), optional `RateLimitPenalizer` interface
+  (`Penalize(ctx, orgID, d) error`), `RedisRateLimiter` (atomic Lua token bucket, fleet-wide,
+  keyed `lg:ratelimit:partner:<orgID>`, using Redis's own `TIME` for clock consistency across
+  instances), and `legacyInProcessLimiter` (a zero-behavior-change adapter of the
+  pre-existing in-process map/`tokenBucket` to the same interface).
+- `shopify_partner_client.go`: added `partnerLimiter PartnerRateLimiter` field and
+  `WithPartnerRateLimiter` option; `executeWithRetry` now has one call site
+  (`limiter.Wait(ctx, orgID)`) instead of branching on the per-org map vs. the process-global
+  fallback, and its 429 branch calls `Penalize` (via a type assertion to
+  `RateLimitPenalizer`) with the `Retry-After` duration when present, else `BaseBackoff`.
+  The old map/`tokenBucket` code (`getLimiterForPartner`, `newTokenBucket`, etc.) is
+  UNCHANGED and still backs `legacyInProcessLimiter` — ROLE=all / local dev / no-Redis
+  deployments are unaffected.
+- `cmd/server/main.go`: when `redisClient != nil`, installs a `RedisRateLimiter` via
+  `WithPartnerRateLimiter`, passing `metricsRegistry.RateLimitWaitSeconds` to
+  `WithRedisRateLimiterMetric` — the same CounterVec the in-process path already reports to,
+  so `partner_api_rate_limit_wait_seconds_total` (task 8) is continuous across the switch.
+
+**Eight decisions recorded in ADR-061** (`DECISIONS.md`): all eight took the brief's stated
+default — fail closed on a Redis error, fleet-global burst, full initial fill, Lua
+wait-until with a single sleep (not a poll loop), fleet-wide 429 penalty, empty org id
+falls back to one shared bucket (covered for both limiter kinds), rate/burst supplied
+per-call (not baked into Redis state at bucket creation, so a future per-org override needs
+no interface change), and request-count (not GraphQL cost-point) accounting.
+
+**Tests** (`partner_rate_limiter_test.go`, 7 new top-level tests, `miniredis`-backed per this
+repo's existing convention — two "instances" are two `*redis.Client` connections to one
+`miniredis`, not two servers): shared-budget-across-instances (proven via a
+`context.DeadlineExceeded` on the second instance, not a timing guess), fail-closed on a
+killed Redis, fleet-wide penalty (and that it does not leak across orgs), penalize-zero is a
+no-op, wait-metric continuity with the existing series (including the `"unknown"` label
+fallback), and the empty-org / 429-penalize wiring at the `executeWithRetry` call site via a
+`fakeRateLimiter`.
+
+**Mutations run and reverted** — see `TEST_PLAN.md` §Task 10 for verbatim failure messages:
+(a) `Wait` made to fail open, (b) the Lua bucket keyed per-instance instead of fleet-wide,
+(c) the 429 branch's fleet-wide `Penalize` call dropped. Each failed its target test by name
+before being reverted; `git diff` confirmed byte-identical to pre-mutation in every case.
+
+**Full suite.** `go build ./... && go vet ./... && go test ./... -count=1` green. 1690
+passing subtests (BASE `2a4aa0f`: 1683; +7 new top-level tests, no new `t.Run` subtests).
+
+**Out of scope** (filed to `future.md`): real GraphQL-cost-point accounting instead of
+request-count; a per-org rate override table (decision 7 makes adding one cheap, but none
+exists yet).

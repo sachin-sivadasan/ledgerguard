@@ -366,6 +366,24 @@ func run() error {
 	if cfg.Shopify.PartnerAPIURL != "" {
 		partnerClientOpts = append(partnerClientOpts, external.WithBaseURL(cfg.Shopify.PartnerAPIURL))
 	}
+	// A fleet-wide (Redis-backed) limiter replaces the legacy in-process one
+	// whenever Redis is available. Two apps belonging to the same partner
+	// org sync concurrently by design (the sync lock is keyed by app, the
+	// rate limiter by org — see PartnerRateLimiter's doc comment), so with
+	// more than one process the in-process bucket alone is no longer
+	// correct. redisClient == nil (ROLE=all / local dev / no Redis
+	// configured) keeps the legacy behavior.
+	if redisClient != nil {
+		burst := int(cfg.Shopify.RateLimitRPS)
+		if burst < 1 {
+			burst = 1
+		}
+		partnerClientOpts = append(partnerClientOpts, external.WithPartnerRateLimiter(
+			external.NewRedisRateLimiter(redisClient, cfg.Shopify.RateLimitRPS, burst,
+				external.WithRedisRateLimiterMetric(metricsRegistry.RateLimitWaitSeconds),
+			),
+		))
+	}
 	partnerClient := external.NewShopifyPartnerClient(partnerClientOpts...)
 
 	var appHandler *handler.AppHandler

@@ -3038,3 +3038,87 @@ processes, which remains out of scope (Prometheus's own model is to scrape each 
 See `future.md` ("~~FullSyncDuration is write-only on worker and permanently empty on
 api~~ — FIXED 2026-12-26") and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md`.
+
+### ADR-061: The Shopify Partner API rate limiter moves to Redis, fleet-wide per org
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the correctness prerequisite for
+a second `worker` instance (multi-instance phase 2/3, task 10)
+
+**Context.** The rate limiter is keyed by partner **org**
+(`shopify_partner_client.go`'s `getLimiterForPartner`); the sync lock is keyed by **app**
+(`queue.LockManager`, `lock.go:36-38`). Two apps belonging to one org are therefore allowed
+to sync concurrently by design — that is how the locking is meant to work, not a bug. With
+one process, both apps' syncs share `c.limiters[orgID]` and respect one real budget. With two
+processes, they are two private in-memory token buckets each granting a full budget against
+one real Shopify quota, and nothing notices until Shopify starts returning 429s. **A second
+worker is illegal until this is fixed** — this is the framing the brief insists on, and it is
+correct: this ADR is a correctness fix, not a throughput one.
+
+**Decision: eight sub-decisions, each made explicitly.**
+
+| # | Decision | Chosen | Why |
+|---|---|---|---|
+| 1 | Redis error → fail open/closed | **Closed** | Took the brief's default. Phase 1 already made Redis a hard dependency for syncing (locks, queue, heartbeats); letting requests through unlimited on a Redis hiccup risks the Partner API access the whole product depends on. `RedisRateLimiter.Wait` returns the Redis error verbatim (wrapped), and `executeWithRetry` already aborts the whole request on any non-nil `Wait` error — no new plumbing needed. |
+| 2 | Burst: fleet-global or per-instance | **Fleet-global** | Took the default — it is the entire point of the change. One Redis hash per org (`lg:ratelimit:partner:<orgID>`) holds `tokens`/`ts`/`penalty_until`; every instance's `Wait` reads and writes the same key via one atomic Lua script. |
+| 3 | Initial fill on key creation | **Full** | Took the default, stated explicitly: a bucket born now (no existing Redis hash) starts at `burst` tokens, matching the pre-existing in-process `newTokenBucket`'s behavior (`tokens: float64(burst)`) so switching backing stores does not change an org's very first burst. |
+| 4 | Wait strategy | **Lua returns a precise wait-until; the caller sleeps once** | Took the default. `waitScript` computes `(1 - tokens) / refill_rate` and returns it as a string; `RedisRateLimiter.Wait` sleeps exactly that long (respecting `ctx.Done()`) and then re-evaluates once, rather than polling Redis every ~333ms like the in-process poll interval would cost here. A second round trip only recurs under genuine cross-instance contention for the token that just became available — that is the shared budget working, not a design flaw. |
+| 5 | 429 feedback | **Fleet-wide penalty** | Took the default. `RateLimitPenalizer.Penalize` (implemented by `RedisRateLimiter`, no-op on the legacy in-process adapter — a single process already IS the whole fleet) runs `penalizeScript`, which monotonically extends `penalty_until` on the shared bucket. `waitScript` checks `penalty_until` before granting a token even when ordinary refill would otherwise allow one through, so the penalty actually withholds requests fleet-wide rather than just resetting the bucket. `executeWithRetry`'s 429 branch calls `Penalize` with the `Retry-After` value when Shopify sends one, else `c.config.BaseBackoff`. |
+| 6 | Empty org id | **Falls back to one shared bucket, same as before** | Took the default, covered for both limiter kinds: `legacyInProcessLimiter.Wait` and `RedisRateLimiter.Wait` both accept `orgID == ""` and route it to one shared bucket (the Redis-backed analogue of the legacy process-global `rateLimiter`) rather than skipping rate limiting — this is `AppHandler`'s path, which never calls `WithOrganizationID`. Covered by `TestExecuteWithRetry_PassesOrgIDThroughToLimiter`. |
+| 7 | Rate source | **Per-call** | Took the default. `RedisRateLimiter` holds one fleet-wide `requestsPerSecond`/`burstSize` today, but `Wait` passes them to `waitScript` as `ARGV` on every invocation rather than baking them into the Redis hash at bucket creation — a future per-org override table is a lookup before the call, no interface or script change, and no migration of already-created buckets. |
+| 8 | Cost vs request count | **Request count** | Took the default, stated explicitly: the bucket decrements by 1 per HTTP request, not by Shopify's GraphQL "cost" points — the same unit the pre-existing in-process `tokenBucket` used. Nothing in this codebase reads or tracks Shopify's returned cost today; adopting real cost-based accounting is future work (see `future.md`) and was out of scope here. |
+
+**What was built.** `internal/infrastructure/external/partner_rate_limiter.go`:
+- `PartnerRateLimiter` interface (`Wait(ctx, orgID) error`) and the optional
+  `RateLimitPenalizer` interface (`Penalize(ctx, orgID, d) error`) — separate from
+  `PartnerRateLimiter` because the legacy in-process limiter has nothing fleet-wide to do
+  and should not be forced to implement a no-op method to satisfy a required interface.
+- `RedisRateLimiter`, backed by `waitScript` and `penalizeScript` (both `redis.NewScript`,
+  atomic, keyed by `lg:ratelimit:partner:<orgID>`, using Redis's own `TIME` command so
+  refill math is correct even if instances' wall clocks are skewed).
+- `legacyInProcessLimiter`, a zero-behavior-change adapter of the pre-existing
+  `ShopifyPartnerClient.limiters` map / `rateLimiter` field to the same interface, so
+  `executeWithRetry` has exactly one call site (`limiter.Wait(ctx, orgID)`) regardless of
+  which backing store is active. **The in-process tokenBucket is not deleted** — ROLE=all,
+  local dev, and any deployment with no Redis still work exactly as before.
+- `ShopifyPartnerClient.partnerLimiter` (set via the new `WithPartnerRateLimiter` option)
+  selects which implementation `executeWithRetry` uses; nil (no option passed) falls back
+  to `legacyInProcessLimiter`.
+- `cmd/server/main.go` installs `RedisRateLimiter` via `WithPartnerRateLimiter` whenever
+  `redisClient != nil`, passing `metricsRegistry.RateLimitWaitSeconds` to
+  `WithRedisRateLimiterMetric` — **the same `*prometheus.CounterVec`** the in-process path
+  already reported to via `WithRateLimitWaitMetric`, so the
+  `partner_api_rate_limit_wait_seconds_total` series (labeled `partner_org_id`, task 8) is
+  continuous across this change rather than resetting under a new name.
+  `redisClient == nil` (no Redis configured) keeps the legacy in-process limiter.
+
+**Tests** (`partner_rate_limiter_test.go`), using `miniredis` per this repo's existing
+convention (`internal/infrastructure/queue`'s tests): two "instances" are two separate
+`*redis.Client` connections to ONE `miniredis` server, not two `miniredis` servers.
+- `TestRedisRateLimiter_SharesBudgetAcrossInstances` — instance A exhausts a burst of 2 on
+  one org; instance B (a different connection) must then block, proven by a short
+  `context.WithTimeout` expiring (`context.DeadlineExceeded`), not by returning free.
+- `TestRedisRateLimiter_FailsClosedOnRedisError` — kills the backing `miniredis`, asserts
+  `Wait` returns a non-nil error.
+- `TestRedisRateLimiter_PenaltyBlocksFleet` — instance A calls `Penalize`; instance B (never
+  called it) must still block for roughly the penalty duration on the same org, and must
+  NOT block on a different org.
+- `TestRedisRateLimiter_PenalizeZeroIsNoop`, `TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`
+  (asserts the `"unknown"` label fallback matches `ShopifyPartnerClient.waitCounterFor`'s).
+- `TestExecuteWithRetry_PassesOrgIDThroughToLimiter` and
+  `TestExecuteWithRetry_429PenalizesTheInstalledLimiter` — cover decision 6 (empty org) and
+  decision 5 (429 → `Penalize`) at the `executeWithRetry` call site, using a `fakeRateLimiter`
+  that records every `Wait`/`Penalize` call's `orgID`.
+
+**Mutations run and reverted** (see task-10-report.md for verbatim failure output):
+(a) `Wait` made to fail open on a Redis error → `TestRedisRateLimiter_FailsClosedOnRedisError`
+failed, naming the defect. (b) the Lua bucket keyed by a per-`RedisRateLimiter`-instance ID
+rather than org alone → `TestRedisRateLimiter_SharesBudgetAcrossInstances` failed, naming the
+defect. (c) the 429 branch's `Penalize` call dropped →
+`TestExecuteWithRetry_429PenalizesTheInstalledLimiter` failed, naming the defect. All three
+reverted; `git diff` confirmed byte-identical to pre-mutation.
+
+**Out of scope, filed to `future.md`:** real GraphQL-cost-based accounting (decision 8, point
+2); a per-org rate override table (decision 7 makes this cheap later, but no table exists
+yet); draining/compacting `lg:ratelimit:partner:*` keys for orgs that stop syncing — the 1
+hour TTL (refreshed on every call) already bounds this, so it was not treated as a gap worth
+a dedicated mechanism.

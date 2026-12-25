@@ -2567,3 +2567,31 @@ report: what changed in each diagram, the derivation's citation-verification out
 ADRs written and the one found to already exist (ADR-076), the diagram-audit scope decision,
 and the `FullSyncDuration`-is-empty-on-api finding recorded in `future.md` while writing
 ADR-078.
+
+## 2026-12-26 — Task 10: Redis Partner API rate limiter (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 10 from
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-brief.md` — move the Shopify
+Partner API rate limiter behind a `PartnerRateLimiter` interface with a Redis-backed
+fleet-wide implementation, keeping the existing in-process one for no-Redis deployments.
+Eight open decisions, each to be made explicitly and recorded in an ADR. Required mutations:
+fail-open, per-instance bucket, dropped 429 penalty.
+
+**Improved prompt:** Add `internal/infrastructure/external/partner_rate_limiter.go` defining
+`PartnerRateLimiter` (`Wait`) and `RateLimitPenalizer` (`Penalize`), with `RedisRateLimiter`
+(atomic Lua token bucket keyed by org, using Redis's own clock) and a
+`legacyInProcessLimiter` adapter over the pre-existing map/`tokenBucket`. Wire
+`shopify_partner_client.go`'s `executeWithRetry` to one call site via a new
+`WithPartnerRateLimiter` option, with the 429 branch calling `Penalize` through a
+`RateLimitPenalizer` type assertion. Wire `main.go` to install the Redis limiter whenever
+`redisClient != nil`, passing the SAME `RateLimitWaitSeconds` CounterVec the in-process path
+already used, so the metric stays continuous. Take the brief's stated default for each of
+the eight decisions unless the code says otherwise; record all eight in ADR-061
+(`DECISIONS.md`). Write `miniredis`-backed tests proving the shared budget (two
+`*redis.Client` connections to one `miniredis`), fail-closed behavior, the fleet-wide 429
+penalty, and the empty-org / 429 wiring at `executeWithRetry`. Run and revert three
+mutations against named tests, with verbatim failure messages. Update `TEST_PLAN.md`,
+`IMPLEMENTATION_LOG.md`, `verification.md` per the pre-commit checklist.
+
+See `DECISIONS.md` ADR-061, `TEST_PLAN.md` "Task 10", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-report.md` for the full report.

@@ -1464,3 +1464,32 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `TEST_PLAN.md`, `verification.md` updated per CLAUDE.md's pre-commit checklist.
       `future.md` checked for a deferred note about this exhaustiveness gap — none found,
       so nothing to amend there.
+
+## Plan: Task 10 — Redis Partner API rate limiter, fleet-wide per org
+**Date:** 2026-12-26
+
+- [x] `PartnerRateLimiter` interface produced (`Wait(ctx, orgID) error`), with a Redis
+      implementation and the existing in-process one kept behind the same interface
+      (`legacyInProcessLimiter` — the old map/`tokenBucket` code is untouched).
+- [x] Two "instances" against one `miniredis` share one fleet-wide budget per org
+      (`TestRedisRateLimiter_SharesBudgetAcrossInstances`).
+- [x] A Redis error fails closed, not open (`TestRedisRateLimiter_FailsClosedOnRedisError`).
+- [x] A 429 penalizes the fleet, not just the attempt/process that saw it
+      (`TestRedisRateLimiter_PenaltyBlocksFleet`), and does not leak across orgs.
+- [x] The empty-org path (AppHandler, no `WithOrganizationID`) still gets a real, shared
+      limiter rather than being skipped (`TestExecuteWithRetry_PassesOrgIDThroughToLimiter`).
+- [x] The existing `partner_api_rate_limit_wait_seconds_total` metric (task 8) stays
+      continuous — same CounterVec, same `partner_org_id` label, same `"unknown"` fallback
+      (`TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`).
+- [x] All eight decisions recorded in ADR-061, with the brief's default taken for each.
+- [x] Mutations (a) fail-open, (b) per-instance bucket, (c) dropped 429 penalty — each made
+      its named test fail with a message naming the defect; all reverted, `git diff`
+      byte-identical to pre-mutation.
+- [x] `git status --porcelain` clean before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green — 1690 passing
+      subtests (BASE: 1683).
+- [x] stdlib-only assertions; no testify. No new external dependency (`go-redis/v9` and
+      `miniredis` already present).
+- [x] No Docker, no live Redis/DB — `miniredis` only.
+- [x] `DECISIONS.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`,
+      `prompts.md` updated per CLAUDE.md's pre-commit checklist.

@@ -56,15 +56,22 @@ func AllLeaseNeeds() []leaseNeed {
 			UnsafeAtN: true,
 			Why: "The only one unsafe at N by itself. Its 'already handled this hour' state is the " +
 				"in-memory lastCheckedHour field and every instance keeps its own copy, so N instances " +
-				"send N copies of every daily summary -- N real emails and pushes to a real user.",
+				"send N copies of every daily summary -- N real emails and pushes to a real user. " +
+				"The lease closes the CONCURRENT case only, not the HANDOVER case: a new holder starts " +
+				"at lastCheckedHour == -1 and runs a pass immediately on acquiring, so a scheduler " +
+				"rolled at 09:02 re-sends the 09:00 hour. Closing that needs the durable " +
+				"per-user-per-hour marker in sent_notifications (task 5 of this plan), not a lease. " +
+				"See future.md, 'The notification lease does not survive a handover'.",
 		},
 		{
 			Name:      LeaseNameDailyCatchup,
 			UnsafeAtN: true,
 			Why: "The durable watermark in scheduler_runs narrows the window but does not close it: " +
 				"LastRunDate and ClaimRun are a read-then-write with no lock between them, so two " +
-				"instances passing the read gate together both run the whole per-app sweep. Parked as a " +
-				"known race in future.md; the lease is what closes it in practice.",
+				"instances passing the read gate together both run the whole per-app sweep. Parked in " +
+				"future.md under \"DailyCatchupScheduler's watermark race at N instances (ADR-071)\"; " +
+				"the lease is what closes it in practice, and DuplicateActiveJobError absorbs the " +
+				"duplicate downstream if it ever happens.",
 		},
 		{
 			Name:      LeaseNameFXRate,
@@ -357,6 +364,18 @@ func (l *LeasedScheduler) workLoop(ctx context.Context) {
 // run the job and never runs it, which is strictly worse than crashing.
 func (l *LeasedScheduler) runPass(ctx context.Context) {
 	defer logging.Recover(ctx, "leased-scheduler-"+l.name)
+	// Redundant with the workLoop ticker's gate TODAY, and deliberately kept.
+	// runPass has two callers and only one of them is gated: the runNow path
+	// is ungated here because it is only ever pushed immediately after a
+	// successful acquire. The day anything else pushes runNow -- an admin
+	// trigger, a retry, a test hook -- this check is the only thing standing
+	// between that signal and a pass run without the lease.
+	//
+	// Honest about the cost: removing EITHER check alone leaves the whole
+	// suite green, because the two are behaviourally equivalent while runNow
+	// has exactly one producer. Only removing both is detectable
+	// (TestAStandbyNeverRunsWorkOnItsOwnTicker). A refactor that deletes just
+	// this one is therefore invisible to the tests -- see verification.md.
 	if !l.held.Load() {
 		return
 	}

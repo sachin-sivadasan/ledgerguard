@@ -1132,6 +1132,19 @@ un-claim on partial failure (so one app's `DuplicateActiveJobError` or a mid-loo
 doesn't strand the rest of that night unretried) — out of scope for phase 1. Revisit if
 N-instance exactness (not just a tolerated duplicate) becomes a real requirement.
 
+**Updated 2026-12-25 (phase 2 task 4, ADR-076).** The scheduler lease closes this **in
+practice** — of N scheduler instances only one runs the pass at all — but not **in
+principle**: the lease can change hands between the watermark read and the claim, which is
+exactly why `enqueueAll` now aborts mid-pass at every unit of work. The downstream
+absorption above still applies to whatever slips through, so this stays a tolerated
+duplicate rather than corruption.
+
+*(This entry was briefly duplicated. Task 4's brief said the race was already parked here;
+a case-sensitive grep for "catchup" missed this heading's "DailyCatchupScheduler", so a
+second entry was written claiming nothing was parked. Merged back into this one, which is
+the original. The lesson is the grep, not the race: searching for a snake_case identifier
+will not find its CamelCase spelling.)*
+
 ### DemoService.Enable can leave two demo apps for one partner account (found tracing Task 12)
 
 `Enable` calls `Disable` (list apps, delete the `IsDemo` ones) and then creates a fresh demo
@@ -1183,23 +1196,31 @@ Not fixed during the phase-2 plan: it is a test-only defect in already-merged ph
 and changing it from a phase-2 branch mixes concerns. The diagnosis above is the whole job;
 the edit is a few lines.
 
-## `daily_catchup`'s watermark is a read-then-write, and the lease is what closes it
+## The notification lease does not survive a handover (phase 2 task 4, ADR-076)
 
-*(Recorded 2026-12-25, multi-instance phase 2 task 4.)* The brief for that task described
-this race as already parked here. It was not — searching `future.md` for it returns
-nothing — so it is recorded now rather than assumed.
+The scheduler lease makes exactly one instance the active one, which closes the
+**concurrent** N-copies hazard for `NotificationScheduler`. It does **not** close the
+**handover** case, and ADR-076 originally read as though it closed both.
 
-`DailyCatchupScheduler.check` reads `LastRunDate` to decide whether tonight is done and
-calls `ClaimRun` only **after** the per-app sweep, deliberately, so a partial run is
-retried later the same day. There is no lock between the read and the write, so two
-instances whose ticks land together both pass the read gate and both run the entire
-per-app sweep; the second `ClaimRun` then returns `claimed=false` and logs the Warn that
-already names this ("watermark was already claimed by another run for today").
+`lastCheckedHour` is per-process and a freshly-constructed scheduler starts at `-1`, while
+`renewOrAcquire` pushes `runNow` so a new holder runs a pass the moment it acquires — on
+purpose, because the work tickers are boot-relative and a standby would otherwise be up to
+a work interval late. Put together:
 
-ADR-076's lease closes it **in practice** — of N scheduler instances only one runs the
-pass at all — but not **in principle**: the lease can change hands between the read and
-the claim, which is exactly why `enqueueAll` now aborts mid-pass. A principled fix is to
-claim conditionally *before* the sweep and release the claim on a partial run, or to make
-the claim itself the gate (`ClaimRun` first, `ON CONFLICT DO NOTHING`, sweep only if
-claimed, un-claim on failure). Not done here: it changes the retry semantics the current
-ordering exists to provide, and it needs its own test matrix.
+> A user's daily summary hour is 09:00. Holder A sends at 09:00. The scheduler service is
+> rolled at 09:02 — which is how N instances get deployed in the first place. A releases
+> its lease on shutdown, B acquires within one renewal interval and runs immediately, B's
+> `lastCheckedHour == -1 != 9`, and **every user in that hour gets a second real email and
+> push.**
+
+Not a regression: the pre-lease `run()` also ticked immediately on start, so a restart
+always did this. What changed is that the lease is now the thing being pointed at as the
+fix, and it is the wrong shape for this half of the problem — no lease can help, because
+the two passes never overlap.
+
+**The closer is task 5 of this plan, not new code here.** `sent_notifications`, keyed
+`(user_id, app_id, sent_date, hour, kind)`, is exactly the durable per-user-per-hour marker
+this needs: the gate stops being "did *this process* already handle hour 9" and becomes
+"was this user's hour-9 summary already sent, by anyone". Deliberately not built in task 4
+— task 5 owns the table, and a second in-memory workaround would be a third place to get
+this wrong.

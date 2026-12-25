@@ -1058,9 +1058,32 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       only on `FastForward`, so the graceful test is driven entirely by `Stop`'s release.)
 - [x] **A standby never runs work on its own ticker.** 20ms work interval, 2s TTL: the
       standby runs 0 passes while the holder runs ≥2 over the same window. Mutation:
-      removing the work-loop gate → "the standby ran the job 20 times". This mutation
-      SURVIVED the first round — the failover test's 24h interval means its ticker never
-      fires — and the test was added for it.
+      removing **both** held-checks (the `workLoop` ticker gate and `runPass`'s own) → "the
+      standby ran the job 20 times". This mutation SURVIVED the first round — the failover
+      test's 24h interval means its ticker never fires — and the test was added for it.
+      **Reclassified in review:** removing either check ALONE leaves the whole suite green.
+      They are equivalent mutants while `runNow` has exactly one producer (a successful
+      acquire), so there is no live defect — but **a refactor that deletes only `runPass`'s
+      check is currently undetectable**, and the earlier wording ("drop the work-loop gate
+      → FAIL") claimed a per-site guarantee the tests do not provide. Both checks are kept
+      deliberately; the reason is in the comment on `runPass`.
+- [x] **`Stop()` is safe on a scheduler that was never started**, for all five, and safe
+      twice. The leased path never calls their `Start`, and the drain has no timeout, so
+      the failure mode here is a panic or a hang to SIGKILL rather than a wrong value.
+      Mutations: reverting `AuditRetentionScheduler.Stop`'s guard → `panic: close of closed
+      channel`; reverting `NotificationScheduler`'s → "Stop() blocked ... hangs to SIGKILL".
+- [x] **The lease's limit is written down, not implied.** ADR-076 originally presented the
+      lease as closing the N-copies hazard for `notification`; it closes the concurrent case
+      only. The handover case — a rolled deployment re-sending an hour, because a new holder
+      starts at `lastCheckedHour == -1` and runs immediately — is corrected in ADR-076 and
+      in `AllLeaseNeeds()`'s `Why`, and parked in `future.md` pointing at task 5's
+      `sent_notifications` as the closer. Not fixed here: task 5 owns that table.
+- [x] **`future.md` no longer carries two entries for the catch-up watermark race.** The
+      duplicate was written because a case-sensitive grep for `catchup` missed the existing
+      heading's `DailyCatchupScheduler`; merged into the original (ADR-071), keeping the
+      lease-handover nuance and its note that `DuplicateActiveJobError` absorbs the
+      duplicate downstream. The false "searching `future.md` returns nothing" claim is
+      removed from `future.md`, `DECISIONS.md`, `lease.go` and `task-4-report.md`.
 - [x] **A refused renewal makes the holder stand down**; its work stops, not just its
       flag. Mutation: not clearing `held` → "timed out waiting for the old holder to
       notice". Also survived the first round; test added.

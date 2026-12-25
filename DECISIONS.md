@@ -2849,8 +2849,8 @@ Three further properties:
 
 | Scheduler | Unsafe at N? | Why |
 |---|---|---|
-| notification | **yes** | `lastCheckedHour` is per-process, so N instances send N copies of every daily summary — N real emails to a real user |
-| daily_catchup | **yes** | `LastRunDate`/`ClaimRun` is a read-then-write with no lock between; parked in `future.md` |
+| notification | **yes** | `lastCheckedHour` is per-process, so N instances send N copies of every daily summary — N real emails to a real user. **The lease closes the concurrent case only** — see the correction below |
+| daily_catchup | **yes** | `LastRunDate`/`ClaimRun` is a read-then-write with no lock between; parked in `future.md` under "DailyCatchupScheduler's watermark race at N instances (ADR-071)", and `DuplicateActiveJobError` absorbs the duplicate downstream |
 | fx_rate | **yes** | **not** "safe — append-only", as the earlier spec text claimed: `fx_rates` PK is `(base, quote, rate_date, observed_at)` with `observed_at DEFAULT NOW()`, so two instances inserting the same ECB rate write two rows and `ON CONFLICT DO NOTHING` never fires |
 | audit_retention | no | idempotent `DELETE WHERE`; wrapped for uniformity, though N passes are N concurrent large DELETEs |
 | sync | — | **not wrapped.** `SyncScheduler.Start` unconditionally returns an error and `run()` has no callers (ADR-073), so there is no loop to gate; wrapping it would read as coverage it does not have |
@@ -2876,3 +2876,32 @@ method is compare-and-`PEXPIRE`, mirroring the existing `ExtendLockIfOwner`.
 - `TestNoSchedulerStartsOutsideItsLease` pins the mistake that actually matters:
   re-adding a bare `notificationScheduler.Start(ctx)` next to the leased start compiles,
   boots, passes every scheduler test, and is invisible until a second replica exists.
+
+**Corrected in review, 2026-12-25 — the lease bounds concurrency, and this ADR claimed
+more than that.** The table above recorded `notification` as the one scheduler unsafe at N
+and presented the lease as its fix. The lease closes the **concurrent** case; it does
+nothing for the **handover** case, and no lease can, because the two passes never overlap:
+
+> `lastCheckedHour` is per-process and a new holder starts at `-1`, while `renewOrAcquire`
+> pushes `runNow` so it runs a pass immediately on acquiring. A user's summary hour is
+> 09:00, holder A sends at 09:00, the scheduler service is rolled at 09:02 — which is how N
+> instances get deployed — A releases, B acquires within a renewal interval, runs
+> immediately, `lastCheckedHour == -1 != 9`, and **every user in that hour gets a second
+> real email and push.**
+
+Not a regression (the pre-lease `run()` also ticked immediately on start), and not fixable
+by anything in this ADR. The closer is **task 5's `sent_notifications` table**, keyed
+`(user_id, app_id, sent_date, hour, kind)` — a durable per-user-per-hour marker turns the
+gate from "did *this process* already handle hour 9" into "was this user's hour-9 summary
+already sent, by anyone". Recorded in `future.md` under "The notification lease does not
+survive a handover"; deliberately not built here, because task 5 owns that table and a
+second in-memory workaround would be a third place to get this wrong.
+
+**Also corrected: the two lease gates in `LeasedScheduler` are equivalent mutants.** The
+ticker gate in `workLoop` and `runPass`'s own `held` check are both kept — `runPass` has
+two callers and the `runNow` path is ungated, so that check is the only thing standing
+between a future second producer of `runNow` and a pass run without the lease. But while
+`runNow` has exactly one producer the two are behaviourally identical: **removing either
+one alone leaves the whole suite green**, and only removing both is detected. A refactor
+deleting just one is invisible to the tests, which is now stated in `verification.md`
+rather than implied by a row reading as though each site were pinned.

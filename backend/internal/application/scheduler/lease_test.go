@@ -532,3 +532,43 @@ func TestARenewalERRORKeepsTheLease(t *testing.T) {
 		return !l.HoldsLease()
 	})
 }
+
+// TestStopIsSafeWithoutStart covers every scheduler the shutdown drain calls
+// Stop on, now that the leased path (ADR-076) drives their work directly and
+// never calls Start.
+//
+// Each variant is a panic or a permanent block, not a wrong value: an
+// unguarded close(stopCh) panics on the second call, and `close(stopCh);
+// <-doneCh` on a loop that never ran blocks forever -- and the drain has no
+// timeout, so that is a hang to SIGKILL. The subtests run under a watchdog so
+// a regression fails the test rather than wedging the suite.
+func TestStopIsSafeWithoutStart(t *testing.T) {
+	cases := map[string]func() interface{ Stop() }{
+		"audit_retention": func() interface{ Stop() } { return NewAuditRetentionScheduler(nil) },
+		"daily_catchup": func() interface{ Stop() } {
+			return NewDailyCatchupScheduler(&stubEnqueuer{}, &stubAppRepo{}, &stubPartnerRepo{}, &fakeRunClaimer{})
+		},
+		"fx_rate": func() interface{ Stop() } { return NewFXRateScheduler(nil, nil) },
+		"notification": func() interface{ Stop() } {
+			return NewNotificationScheduler(&stubSummarySender{}, &stubPrefsRepo{}, &stubSnapshotRepo{}, &stubAppRepo{}, &stubPartnerRepo{})
+		},
+		"sync": func() interface{ Stop() } { return NewSyncScheduler(nil, nil) },
+	}
+
+	for name, build := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := build()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.Stop()
+				s.Stop() // twice: the drain is a list, and lists get edited
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("Stop() blocked on a scheduler that was never started; the shutdown drain has no timeout, so this hangs to SIGKILL")
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,9 +65,44 @@ type DailyCatchupScheduler struct {
 	// callers get time.Now().UTC() via NewDailyCatchupScheduler.
 	now func() time.Time
 
+	// leaseGate reports whether this instance still holds the scheduler
+	// lease. nil means unleased (a single-instance deployment, or a test),
+	// in which case every unit of work proceeds.
+	//
+	// Consulted BETWEEN units of work inside enqueueAll, not only at entry:
+	// the sweep walks every partner and every app, and a lease lost at app 4
+	// of 7 means another instance has already started its own pass. Finishing
+	// ours from there is exactly the overlapping double-enqueue the lease
+	// exists to prevent.
+	leaseGate func() bool
+
 	stopCh chan struct{}
 	doneCh chan struct{}
+
+	// started reports whether run() ever began (and will therefore ever
+	// close doneCh). See Stop.
+	started atomic.Bool
 }
+
+// WithLeaseGate installs the mid-pass lease check. See the leaseGate field.
+func (s *DailyCatchupScheduler) WithLeaseGate(gate func() bool) *DailyCatchupScheduler {
+	s.leaseGate = gate
+	return s
+}
+
+// holdsLease reports whether work may continue. An absent gate means yes.
+func (s *DailyCatchupScheduler) holdsLease() bool {
+	return s.leaseGate == nil || s.leaseGate()
+}
+
+// CheckOnce performs exactly one scheduled pass: the targetHour floor, the
+// watermark read, the per-app sweep and the claim.
+//
+// Exported so LeasedScheduler can drive the pass while owning the ticker
+// itself -- which is what lets a standby run the moment it acquires the lease
+// instead of waiting for its own boot-relative tick. Not RunOnce: that one is
+// the manual/admin trigger and deliberately bypasses both gates.
+func (s *DailyCatchupScheduler) CheckOnce(ctx context.Context) { s.check(ctx) }
 
 // NewDailyCatchupScheduler creates a new DailyCatchupScheduler.
 func NewDailyCatchupScheduler(
@@ -89,18 +125,30 @@ func NewDailyCatchupScheduler(
 	}
 }
 
+// Interval is the scheduler's work interval, for a LeasedScheduler wrapping it.
+func (s *DailyCatchupScheduler) Interval() time.Duration { return s.checkInterval }
+
 // Start begins the scheduler loop.
 func (s *DailyCatchupScheduler) Start(ctx context.Context) {
 	go s.run(ctx)
 }
 
-// Stop gracefully stops the scheduler.
+// Stop gracefully stops the scheduler. It returns immediately if the loop was
+// never started: LeasedScheduler drives the pass itself and never calls
+// Start, so nothing listens on stopCh and nothing will ever close doneCh --
+// and the shutdown drain calls Stop on every scheduler it constructed, with
+// no timeout. Without this guard that is a hang to SIGKILL. Same reasoning
+// as SyncScheduler.Stop.
 func (s *DailyCatchupScheduler) Stop() {
+	if !s.started.Load() {
+		return
+	}
 	close(s.stopCh)
 	<-s.doneCh
 }
 
 func (s *DailyCatchupScheduler) run(ctx context.Context) {
+	s.started.Store(true)
 	defer close(s.doneCh)
 
 	// Per-iteration recovery: a recover at the top of run() would RETURN, silently
@@ -220,6 +268,12 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 	skipped := 0
 	failed := 0
 	for _, partnerID := range partnerIDs {
+		if !s.holdsLease() {
+			logging.FromContext(ctx).Warn("daily catchup: lease lost mid-pass; abandoning the rest of the sweep",
+				zap.Int("partners_total", len(partnerIDs)), zap.Int("enqueued_so_far", jobCount))
+			return jobCount
+		}
+
 		partner, err := s.partnerRepo.FindByID(ctx, partnerID)
 		if err != nil {
 			logging.FromContext(ctx).Warn("failed to find partner", zap.String("partner_id", partnerID.String()), zap.Error(err))
@@ -233,6 +287,15 @@ func (s *DailyCatchupScheduler) enqueueAll(ctx context.Context, lookbackDays int
 		}
 
 		for _, app := range apps {
+			// Between apps as well as between partners: one partner can own
+			// every app in the account, so a per-partner check alone leaves
+			// the whole sweep ungated in the common single-partner case.
+			if !s.holdsLease() {
+				logging.FromContext(ctx).Warn("daily catchup: lease lost mid-pass; abandoning the rest of the sweep",
+					zap.Int("enqueued_so_far", jobCount))
+				return jobCount
+			}
+
 			// A demo app has no Shopify app behind it, so a catch-up sync would fetch
 			// nothing and rebuild its ledger against TODAY while the seeded charges stay
 			// fixed at the instant of seeding — re-aging every store one day further

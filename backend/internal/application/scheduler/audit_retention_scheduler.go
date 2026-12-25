@@ -24,6 +24,18 @@ func NewAuditRetentionScheduler(svc *service.AuditRetentionService) *AuditRetent
 	}
 }
 
+// PruneOnce performs exactly one prune pass.
+//
+// Exported so LeasedScheduler can drive the pass while owning the ticker --
+// which is what lets a standby prune promptly after a failover instead of
+// waiting out its own boot-relative 24-hour tick.
+func (s *AuditRetentionScheduler) PruneOnce(ctx context.Context) {
+	s.svc.PruneOnce(ctx, time.Now().UTC())
+}
+
+// Interval is the scheduler's work interval, for a LeasedScheduler wrapping it.
+func (s *AuditRetentionScheduler) Interval() time.Duration { return s.interval }
+
 // Start runs an initial prune, then prunes every interval until Stop or ctx is done.
 func (s *AuditRetentionScheduler) Start(ctx context.Context) {
 	logging.FromContext(ctx).Info("audit retention scheduler started (daily)")

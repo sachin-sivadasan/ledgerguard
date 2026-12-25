@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,8 +28,20 @@ type NotificationScheduler struct {
 	partnerRepo     repository.PartnerAccountRepository
 	checkInterval   time.Duration
 	lastCheckedHour int
-	stopCh          chan struct{}
-	doneCh          chan struct{}
+
+	// leaseGate reports whether this instance still holds the scheduler
+	// lease; nil means unleased and everything proceeds. Consulted between
+	// users inside checkAndSend, not only at entry: this loop sends one real
+	// email or push PER USER PER APP, so a lease lost halfway means the
+	// instance that took it is already sending the same batch again.
+	leaseGate func() bool
+
+	stopCh chan struct{}
+	doneCh chan struct{}
+
+	// started reports whether run() ever began (and will therefore ever
+	// close doneCh). See Stop.
+	started atomic.Bool
 }
 
 // NewNotificationScheduler creates a new NotificationScheduler
@@ -52,18 +65,49 @@ func NewNotificationScheduler(
 	}
 }
 
+// WithLeaseGate installs the mid-pass lease check. See the leaseGate field.
+func (s *NotificationScheduler) WithLeaseGate(gate func() bool) *NotificationScheduler {
+	s.leaseGate = gate
+	return s
+}
+
+func (s *NotificationScheduler) holdsLease() bool {
+	return s.leaseGate == nil || s.leaseGate()
+}
+
+// CheckOnce performs exactly one scheduled check, honouring the once-per-hour
+// gate.
+//
+// Exported so LeasedScheduler can drive the pass while owning the ticker, which
+// is what lets a standby send the hour's summaries the moment it acquires the
+// lease instead of waiting for its own boot-relative tick. Deliberately NOT
+// RunOnce, which resets lastCheckedHour and so forces a resend.
+func (s *NotificationScheduler) CheckOnce(ctx context.Context) { s.checkAndSend(ctx) }
+
+// Interval is the scheduler's work interval, for a LeasedScheduler wrapping it.
+func (s *NotificationScheduler) Interval() time.Duration { return s.checkInterval }
+
 // Start begins the scheduler
 func (s *NotificationScheduler) Start(ctx context.Context) {
 	go s.run(ctx)
 }
 
-// Stop gracefully stops the scheduler
+// Stop gracefully stops the scheduler. It returns immediately if the loop was
+// never started: LeasedScheduler drives the pass itself and never calls
+// Start, so nothing listens on stopCh and nothing will ever close doneCh --
+// and the shutdown drain calls Stop on every scheduler it constructed, with
+// no timeout. Without this guard that is a hang to SIGKILL. Same reasoning
+// as SyncScheduler.Stop.
 func (s *NotificationScheduler) Stop() {
+	if !s.started.Load() {
+		return
+	}
 	close(s.stopCh)
 	<-s.doneCh
 }
 
 func (s *NotificationScheduler) run(ctx context.Context) {
+	s.started.Store(true)
 	defer close(s.doneCh)
 
 	// Per-iteration recovery: a recover at the top of run() would RETURN, silently
@@ -120,7 +164,12 @@ func (s *NotificationScheduler) checkAndSend(ctx context.Context) {
 	logging.FromContext(ctx).Info("found users for daily summary", zap.Int("count", len(userIDs)), zap.Int("hour", currentHour))
 
 	// Send daily summary to each user
-	for _, userID := range userIDs {
+	for i, userID := range userIDs {
+		if !s.holdsLease() {
+			logging.FromContext(ctx).Warn("notification scheduler: lease lost mid-pass; stopping before the remaining users",
+				zap.Int("sent_to", i), zap.Int("total", len(userIDs)))
+			return
+		}
 		s.sendDailySummaryToUser(ctx, userID)
 	}
 }

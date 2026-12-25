@@ -1421,3 +1421,46 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`, `future.md`,
       `DECISIONS.md` updated per CLAUDE.md's pre-commit checklist. No domain-layer files
       touched (DDD layering unaffected — this is router + cmd/server wiring only).
+
+## Task 8 (fix2): close the exhaustiveness gap in the metrics-reachability guard (2026-12-26)
+
+- [x] **Property used to identify instrument fields**: exported field on `metrics.Registry`
+      whose type implements `prometheus.Collector` (`reflect.Type.Implements`), via
+      `discoverInstrumentFieldNames(t)`. Read the struct first (`metrics.go:30-63`): the
+      only non-qualifying field is the unexported `reg *prometheus.Registry`, excluded by
+      `f.PkgPath != ""`, not by a name list. All 3 exported fields
+      (`RateLimitWaitSeconds`, `FullSyncDuration`, `QueueDepth`) qualify today — said so
+      explicitly rather than hand-filtering to make the count look discovered.
+- [x] **Empty-set guard**: `discoverInstrumentFieldNames` calls `t.Fatalf` if it finds
+      zero qualifying fields, so the guard cannot pass vacuously if the predicate or the
+      struct ever stop matching.
+- [x] **Mutation 1 (the one that matters)**: added `TestMutationCounter
+      prometheus.Counter` to `metrics.Registry` (registered like its neighbours), no
+      `cases` entry → failed naming it:
+      `metrics.Registry has an exported instrument field "TestMutationCounter" with no
+      entry in this test's \`cases\` (produces) table — a new instrument was added with no
+      producing-role mapping, so its reachability from the role that produces it is never
+      checked. Add a \`cases\` entry for "TestMutationCounter" naming the role whose
+      process produces it.` Added a `cases` entry (`RunsWorkers()`) → passed, 2 new
+      discovered subtests (`TestMutationCounter/worker`, `TestMutationCounter/all`).
+      Both reverted; `git diff backend/internal/infrastructure/metrics/metrics.go` empty
+      (byte-identical to BASE).
+- [x] **Mutation 2**: removed the `QueueDepth` entry from `cases` → failed naming it:
+      `metrics.Registry has an exported instrument field "QueueDepth" with no entry in
+      this test's \`cases\` (produces) table — ...`. Reverted; byte-identical.
+- [x] **Negative controls green throughout both mutations**: `RateLimitWaitSeconds/worker`,
+      `FullSyncDuration/worker`, `QueueDepth/worker`, `QueueDepth/scheduler`,
+      `TestHealthOnlyMetricsRequiresInternalKey`, `TestHealthOnlyHealthStaysUnauthenticated`.
+- [x] `git status --porcelain` clean before committing — only
+      `cmd/server/metrics_reachability_test.go` changed; no production code in the final
+      commit (mutation 1's `metrics.go` edit was made and reverted during verification
+      only, never staged).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green, 1683 passing
+      subtests (unchanged from fix1; the completeness check is inline in the existing
+      test function, not a new `t.Run`).
+- [x] stdlib-only assertions (plus `reflect` and `prometheus.Collector` for discovery); no
+      testify.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `TEST_PLAN.md`, `verification.md` updated per CLAUDE.md's pre-commit checklist.
+      `future.md` checked for a deferred note about this exhaustiveness gap — none found,
+      so nothing to amend there.

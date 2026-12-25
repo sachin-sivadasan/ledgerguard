@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/metrics"
@@ -22,6 +24,44 @@ import (
 // test that called router.New or router.NewHealthOnly directly without going
 // through this branch would not be testing the wiring decision this task is
 // about — only the mux it happened to pick.
+// discoverInstrumentFieldNames finds every exported field on metrics.Registry
+// whose type implements prometheus.Collector — the property that actually
+// distinguishes an instrument field (RateLimitWaitSeconds, FullSyncDuration,
+// QueueDepth today) from a non-instrument field (the unexported `reg
+// *prometheus.Registry`, which is excluded by being unexported, not by name).
+// This is the discovery half of the guard: it does not know or care which
+// role produces an instrument — only that the instrument EXISTS and must
+// therefore have an entry in the hand-written `produces` table below. The
+// producing-role mapping itself is not discoverable (see the comment on
+// TestMetricsReachableFromTheRoleThatProducesEachInstrument) and stays
+// hand-written on purpose.
+func discoverInstrumentFieldNames(t *testing.T) []string {
+	t.Helper()
+	collectorType := reflect.TypeOf((*prometheus.Collector)(nil)).Elem()
+	regType := reflect.TypeOf(metrics.Registry{})
+
+	var names []string
+	for i := 0; i < regType.NumField(); i++ {
+		f := regType.Field(i)
+		if f.PkgPath != "" {
+			// Unexported (e.g. `reg *prometheus.Registry`) — not part of the
+			// public instrument surface this test needs to cover.
+			continue
+		}
+		if f.Type.Implements(collectorType) {
+			names = append(names, f.Name)
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("discovered zero exported fields on metrics.Registry implementing " +
+			"prometheus.Collector — either Registry has no instruments left, or this " +
+			"predicate stopped matching them; a guard that passes on an empty subject " +
+			"set proves nothing, so this must fail loudly rather than let the test below " +
+			"pass vacuously")
+	}
+	return names
+}
+
 func buildRouterForRole(role Role, reg *metrics.Registry, internalMW func(http.Handler) http.Handler) http.Handler {
 	healthHandler := handler.NewHealthHandler(nil)
 	if role.ServesOnlyHealth() {
@@ -116,6 +156,27 @@ func TestMetricsReachableFromTheRoleThatProducesEachInstrument(t *testing.T) {
 			// (roles_test.go) already establishes is every declared role.
 			produces: func(r Role) bool { return r.ServesHTTP() || r.ServesOnlyHealth() },
 		},
+	}
+
+	// Completeness check: the `cases` table above is hand-written (the
+	// producing-role mapping cannot be derived from the code — see the
+	// doc comment above), but which INSTRUMENTS need an entry is
+	// discoverable, and must be discovered rather than assumed to still
+	// match the table's 3 entries. A fourth instrument added to
+	// metrics.Registry with no `cases` entry must fail HERE, by name,
+	// rather than compile, run, and pass silently forever.
+	produced := make(map[string]bool, len(cases))
+	for _, tc := range cases {
+		produced[tc.label] = true
+	}
+	for _, name := range discoverInstrumentFieldNames(t) {
+		if !produced[name] {
+			t.Errorf("metrics.Registry has an exported instrument field %q with no "+
+				"entry in this test's `cases` (produces) table — a new instrument was "+
+				"added with no producing-role mapping, so its reachability from the role "+
+				"that produces it is never checked. Add a `cases` entry for %q naming the "+
+				"role whose process produces it.", name, name)
+		}
 	}
 
 	checked := 0

@@ -1985,3 +1985,55 @@ but only the `api` role previously had a `/metrics` route at all.
   fix) stayed green throughout every mutation above.
 - Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
   passing subtests (BASE `c78c9ac`: 1671; +12 new).
+
+### Task 8 (fix2): close the exhaustiveness gap in the metrics-reachability guard (2026-12-26)
+
+`TestMetricsReachableFromTheRoleThatProducesEachInstrument` (fix1, above) works, but its
+instrument list was a hand-written 3-entry `cases` table matching `metrics.Registry`'s 3
+exported instrument fields only by coincidence — nothing forced the table to track the
+struct. A fourth instrument added later with no `cases` entry would compile, run, and
+pass silently, the guard quietly covering only the original three forever. This is the
+repo's single most repeated defect class (a guard that enumerates its subjects instead of
+discovering them).
+
+- **`discoverInstrumentFieldNames(t)`** (`cmd/server/metrics_reachability_test.go`) uses
+  `reflect` to enumerate `metrics.Registry`'s exported fields and keep the ones whose type
+  implements `prometheus.Collector` — the property that actually distinguishes an
+  instrument field (`RateLimitWaitSeconds *prometheus.CounterVec`, `FullSyncDuration
+  *prometheus.HistogramVec`, `QueueDepth *QueueDepthCollector`, all three `Collector`s)
+  from a non-instrument field (`reg *prometheus.Registry`, excluded automatically by being
+  unexported — `PkgPath != ""` — not by a name list). Today all 3 exported fields qualify.
+  `t.Fatalf`s if it discovers zero fields, so the guard cannot pass vacuously on an empty
+  subject set.
+- The main test now cross-checks: every name `discoverInstrumentFieldNames` returns must
+  appear as a `cases[i].label`; a discovered field missing from the table is `t.Errorf`'d
+  **by name**, saying a new instrument needs a producing-role entry. The hand-written
+  `produces` mapping itself is NOT derived — "which role's process calls the thing that
+  observes this instrument" is a dataflow fact (queue-processor registration,
+  `WorkerPool.Start`), not something reflection or AST can recover — so the mapping stays
+  hand-written, cited against the real call sites, exactly as fix1 left it. This change is
+  about completeness of the subject list, not about deriving the mapping.
+- **Mutation 1 (the one that matters):** added a fourth exported instrument field,
+  `TestMutationCounter prometheus.Counter`, to `metrics.Registry` (registered like its
+  neighbours via `reg.MustRegister`), with no `cases` entry. Failed:
+  `metrics.Registry has an exported instrument field "TestMutationCounter" with no entry
+  in this test's \`cases\` (produces) table — a new instrument was added with no
+  producing-role mapping, so its reachability from the role that produces it is never
+  checked. Add a \`cases\` entry for "TestMutationCounter" naming the role whose process
+  produces it.` Added a `cases` entry (`produces: func(r Role) bool { return
+  r.RunsWorkers() }`) → passed, with 2 new discovered subtests
+  (`TestMutationCounter/worker`, `TestMutationCounter/all`). Both the field and the table
+  entry were reverted afterward; `git diff` on `metrics.go` confirmed byte-identical to
+  BASE.
+- **Mutation 2:** removed the `QueueDepth` entry from the `cases` table. Failed:
+  `metrics.Registry has an exported instrument field "QueueDepth" with no entry in this
+  test's \`cases\` (produces) table — ...`. Reverted; byte-identical.
+- **Negative controls stayed green throughout both mutations:**
+  `RateLimitWaitSeconds/worker`, `FullSyncDuration/worker`, `QueueDepth/worker`,
+  `QueueDepth/scheduler`, `TestHealthOnlyMetricsRequiresInternalKey`,
+  `TestHealthOnlyHealthStaysUnauthenticated`.
+- `git status --porcelain` clean before committing — only
+  `cmd/server/metrics_reachability_test.go` changed; no production code.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
+  passing subtests (unchanged from fix1 — the completeness check runs inline inside the
+  existing test function and adds no new `t.Run` subtests).

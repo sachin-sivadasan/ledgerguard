@@ -455,6 +455,188 @@ func hasMethodCallOnVar(fn *ast.FuncDecl, varName, method string) bool {
 	return found
 }
 
+// --- Construction reachability guards (multi-instance phase 2, task 5b) -----
+//
+// TestEverySubsystemIsGatedOnRole (below) checks the GATE: that a start call
+// sits behind a role predicate. It says nothing about whether the thing being
+// started was ever CONSTRUCTED on that role in the first place — and
+// queueSyncHandler and dailyCatchupScheduler were both nil on a ROLE=api /
+// ROLE=scheduler process respectively, with every existing gate test green,
+// because they were built inside `if cfg.Queue.RunsWorkers && ... { ... }`
+// (a deployment-wide flag, independent of role) rather than reachable
+// whenever their dependencies exist. This is the gap task 5b closes: these
+// tests evaluate the enclosing if-conditions symbolically against a role's
+// actual config, so they fail on UNREACHABLE construction even though no
+// start call is gated wrong.
+
+// enclosingIfConditions returns the Cond of every *ast.IfStmt in fn whose
+// Body lexically contains pos — i.e. every if-statement that must evaluate
+// true for code at pos to run, found by range containment rather than parent
+// pointers (go/ast has none). Conditions are returned outer-to-inner-ish
+// (Inspect's pre-order), but callers AND them together so order doesn't
+// matter.
+func enclosingIfConditions(fn *ast.FuncDecl, pos token.Pos) []ast.Expr {
+	var conds []ast.Expr
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if pos > ifStmt.Body.Pos() && pos < ifStmt.Body.End() {
+			conds = append(conds, ifStmt.Cond)
+		}
+		return true
+	})
+	return conds
+}
+
+// evalCond symbolically evaluates cond against env, a map from a dotted
+// selector path (e.g. "cfg.Queue.OwnsSync") or a bare predicate call
+// (e.g. "role.RunsWorkers") to its boolean value for one named scenario.
+// Anything not present in env — a nil-check like `redisClient != nil`, or a
+// predicate this scenario does not care about — is assumed true: these tests
+// are about the role/queue-flag gating specifically, not about whether every
+// runtime dependency happens to be wired, which the nil-checks already cover
+// elsewhere.
+func evalCond(cond ast.Expr, env map[string]bool) bool {
+	switch e := cond.(type) {
+	case *ast.ParenExpr:
+		return evalCond(e.X, env)
+	case *ast.UnaryExpr:
+		if e.Op == token.NOT {
+			return !evalCond(e.X, env)
+		}
+		return true
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND:
+			return evalCond(e.X, env) && evalCond(e.Y, env)
+		case token.LOR:
+			return evalCond(e.X, env) || evalCond(e.Y, env)
+		default:
+			// A comparison such as `redisClient != nil`: not a role/queue-flag
+			// predicate, assumed satisfied.
+			return true
+		}
+	case *ast.CallExpr:
+		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
+			if recv, ok := sel.X.(*ast.Ident); ok {
+				if v, ok := env[recv.Name+"."+sel.Sel.Name]; ok {
+					return v
+				}
+			}
+		}
+		return true
+	case *ast.SelectorExpr:
+		if path, ok := buildSelectorPath(e); ok {
+			if v, ok := env[path]; ok {
+				return v
+			}
+		}
+		return true
+	default:
+		return true
+	}
+}
+
+// buildSelectorPath renders a dotted selector chain rooted at a plain
+// identifier (e.g. "cfg.Queue.OwnsSync"), mirroring collectSelectorPaths'
+// inner closure.
+func buildSelectorPath(e ast.Expr) (string, bool) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name, true
+	case *ast.SelectorExpr:
+		base, ok := buildSelectorPath(x.X)
+		if !ok {
+			return "", false
+		}
+		return base + "." + x.Sel.Name, true
+	default:
+		return "", false
+	}
+}
+
+// reachabilityCase is one role scenario: the cfg/role values that config and
+// ROLE env vars produce for it, and the construction that must be reachable
+// under it.
+type reachabilityCase struct {
+	name         string
+	env          map[string]bool
+	targetCallee string // the constructor call whose reachability is under test
+}
+
+// TestQueueDependentConstructionIsReachableByRole is the reachability guard
+// task 5b exists to add. For each scenario it finds the constructor call
+// structurally, collects every if-condition enclosing it, and evaluates them
+// against that scenario's cfg/role values — not merely checking that SOME
+// role predicate appears somewhere nearby, which is what let the original
+// defect hide behind a fully-green TestEverySubsystemIsGatedOnRole.
+func TestQueueDependentConstructionIsReachableByRole(t *testing.T) {
+	run := mainRunFunc(t)
+	roleVar := discoverVarAssignedFromCall(t, run, "parseRole")
+
+	cases := []reachabilityCase{
+		{
+			// The api role: QUEUE_OWNS_SYNC=true, QUEUE_RUNS_WORKERS=false,
+			// pinned by queue_flags_test.go. It must be able to SERVE
+			// /enqueue and /jobs even though it never drains anything.
+			name: "api role reaches queueSyncHandler",
+			env: map[string]bool{
+				"cfg.Queue.OwnsSync":        true,
+				"cfg.Queue.RunsWorkers":     false,
+				roleVar + ".RunsWorkers":    false,
+				roleVar + ".RunsSchedulers": false,
+			},
+			targetCallee: "NewQueueSyncHandler",
+		},
+		{
+			// The scheduler role must construct the daily catchup scheduler
+			// so its nightly ticker (gated separately on RunsSchedulers) and
+			// the admin-trigger consumer both have a non-nil handle.
+			name: "scheduler role reaches dailyCatchupScheduler",
+			env: map[string]bool{
+				"cfg.Queue.OwnsSync":        true,
+				"cfg.Queue.RunsWorkers":     false,
+				roleVar + ".RunsWorkers":    false,
+				roleVar + ".RunsSchedulers": true,
+			},
+			targetCallee: "NewDailyCatchupScheduler",
+		},
+		{
+			// Negative control: the legitimate "all roles in one process"
+			// deployment (QUEUE_ENABLED=true sets both flags; ROLE=all
+			// answers true to every predicate) must still reach both.
+			// A reachability test that always reports "unreachable" for any
+			// scenario touching role.RunsWorkers()/RunsSchedulers() would
+			// pass the two cases above for the wrong reason; this one would
+			// catch that.
+			name: "all role still reaches queueSyncHandler",
+			env: map[string]bool{
+				"cfg.Queue.OwnsSync":        true,
+				"cfg.Queue.RunsWorkers":     true,
+				roleVar + ".RunsWorkers":    true,
+				roleVar + ".RunsSchedulers": true,
+			},
+			targetCallee: "NewQueueSyncHandler",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			call := findCallByName(t, run, tc.targetCallee)
+			conds := enclosingIfConditions(run, call.Pos())
+			for _, cond := range conds {
+				if !evalCond(cond, tc.env) {
+					t.Fatalf("%s(...) is unreachable under %q: enclosing condition `%s` "+
+						"evaluates false against %v — construction, not just startup, "+
+						"must follow the role gate", tc.targetCallee, tc.name, exprText(cond), tc.env)
+				}
+			}
+		})
+	}
+}
+
 // --- Role gating guards (multi-instance phase 2, task 3) ---------------------
 //
 // Splitting one process into api/worker/scheduler roles is entirely a wiring

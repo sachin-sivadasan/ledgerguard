@@ -1030,7 +1030,23 @@ func run() error {
 	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
 	var adminTriggerConsumer *adminTriggerConsumer
 
-	if cfg.Queue.RunsWorkers && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
+	// CONSTRUCTION vs STARTUP, stated once for the whole block below.
+	//
+	// This outer condition decides CONSTRUCTION: does this deployment use the
+	// queue at all, for anything — enqueueing (OwnsSync) or draining
+	// (RunsWorkers)? It must be an OR. Keying it on RunsWorkers alone (the
+	// defect this task exists to fix) made it a deployment-wide "do workers
+	// run anywhere" switch, so a ROLE=api process (OwnsSync=true,
+	// RunsWorkers=false — queue_flags_test.go pins this exact pairing) built
+	// NONE of queueSyncService, queueSyncHandler or dailyCatchupScheduler:
+	// the router then mounted none of /enqueue, /jobs, /jobs/{id},
+	// /jobs/{id}/progress, /jobs/{id}/cancel (router.go's queueSyncHandler
+	// nil-check) with the legacy route already refusing on OwnsSync — no sync
+	// surface at all, while the live Flutter app calls /enqueue and /jobs.
+	// Each construction inside this block is commented with which side of
+	// the construction/startup line it sits on; `role.RunsWorkers()` and
+	// `role.RunsSchedulers()` below gate STARTUP only, never construction.
+	if (cfg.Queue.OwnsSync || cfg.Queue.RunsWorkers) && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
 		progressTracker := queue.NewProgressTracker(redisClient, syncJobRepo, 2*time.Second, 30*time.Second)
 		processorRegistry := queue.NewProcessorRegistry()
@@ -1104,12 +1120,15 @@ func run() error {
 		// sweep picks them up. Deliberately not retried or waited on here —
 		// that would trade a rare degraded boot for a guaranteed slow one.
 		//
-		// ROLE GATE. Recovery and both worker pools run only where workers
-		// run. cfg.Queue.RunsWorkers (the enclosing if) says this deployment
-		// uses the queue at all; role.RunsWorkers() says THIS process is the
-		// one that drains it. An api instance still needs everything above —
-		// the lock manager, the progress tracker and queueSyncService below —
-		// to ENQUEUE.
+		// STARTUP side of the line. Recovery and both worker pools are the
+		// one thing in this block that only a draining process may run: a
+		// second instance recovering stale locks or draining the same queue
+		// races the one already doing it. role.RunsWorkers() says THIS
+		// process is the drainer; the enclosing if (CONSTRUCTION, see the
+		// comment above it) only says the deployment uses the queue at all.
+		// An api instance still needs everything constructed above it — the
+		// lock manager, the progress tracker — and queueSyncService/
+		// queueSyncHandler below, to ENQUEUE.
 		if role.RunsWorkers() {
 			recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
 			recoveryService.RecoverOnStartup(ctx)
@@ -1129,23 +1148,34 @@ func run() error {
 			fullSyncWorkerPool.Start(ctx)
 		}
 
-		// Create queue sync service and handler
+		// CONSTRUCTION side of the line, deliberately NOT inside
+		// `if role.RunsWorkers()` above. An api instance (OwnsSync=true,
+		// RunsWorkers=false) must SERVE /enqueue and /jobs — it never drains
+		// a queue, but it is the thing that puts work on one — so
+		// queueSyncHandler must exist whenever this outer block's
+		// dependencies exist, independent of which role is doing the
+		// draining. This is the exact pair the task-5b review found still
+		// nested one level too deep, under the role gate meant only for
+		// worker pools/recovery.
 		queueSyncService = appservice.NewQueueSyncService(
 			syncJobRepo, appRepo, partnerRepo, redisClient, lockManager, progressTracker,
 		)
 		queueSyncService.SetTracker(tracker)
 		queueSyncHandler = handler.NewQueueSyncHandler(queueSyncService, partnerRepo, appRepo)
 
-		// Start daily catchup scheduler, driven by a durable watermark
-		// (scheduler_runs) rather than an in-memory lastRunDate — a process
-		// down across the whole of the target hour used to skip the night
-		// with no catch-up at all (Task 7). db is guaranteed non-nil here:
-		// syncJobRepo (checked above) is only constructed from db.Pool.
+		// CONSTRUCTION side of the line, same reasoning: the admin-trigger
+		// consumer and, on the scheduler role, the nightly ticker both need
+		// this handle, so it is built on every role that reaches this outer
+		// block. driven by a durable watermark (scheduler_runs) rather than
+		// an in-memory lastRunDate — a process down across the whole of the
+		// target hour used to skip the night with no catch-up at all (Task
+		// 7). db is guaranteed non-nil here: syncJobRepo (checked above) is
+		// only constructed from db.Pool.
 		//
-		// Constructed on any role (the admin-trigger consumer needs the handle),
-		// but the nightly ticker starts only on the scheduler role: N instances
-		// behind a load balancer would otherwise each enqueue the whole
-		// catch-up at 3 AM.
+		// STARTUP side of the line is the `if role.RunsSchedulers()` just
+		// below: only the scheduler role runs the nightly ticker itself — N
+		// instances behind a load balancer would otherwise each enqueue the
+		// whole catch-up at 3 AM.
 		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
 		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
 		if role.RunsSchedulers() {

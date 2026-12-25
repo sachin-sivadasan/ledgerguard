@@ -119,3 +119,39 @@ func (r Role) RunsSchedulers() bool {
 		return false
 	}
 }
+
+// requireSchedulerOwnsSync refuses to boot a dedicated scheduler process that
+// is configured in a way that makes its nightly catch-up sync silently never
+// run.
+//
+// cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers (main.go's construction gate
+// for queueSyncService / queueSyncHandler / dailyCatchupScheduler) are
+// independently operator-set env vars with nothing deriving them from ROLE.
+// So ROLE=scheduler without QUEUE_OWNS_SYNC=true boots healthy, passes its
+// health probe, and acquires the scheduler lease — but dailyCatchupScheduler
+// is never constructed, so the nightly catch-up silently never fires. That is
+// exactly the silent-failure shape this whole programme (multi-instance
+// phase 2) exists to remove, so it is refused at boot instead.
+//
+// The predicate deliberately checks `role == RoleScheduler`, NOT
+// `role.RunsSchedulers()`. This is NOT an oversight and must not be
+// "corrected" to use the predicate:
+//   - RoleAll also answers true to RunsSchedulers().
+//   - The live single-server Hetzner deploy sets no ROLE at all, so it
+//     parses to RoleAll (parseRole's documented default).
+//   - config.go defaults cfg.Queue.OwnsSync to false.
+//
+// Keying this check on RunsSchedulers() would therefore make today's
+// production configuration refuse to boot. RoleAll with the queue off is the
+// legitimate legacy in-process sync path (SyncScheduler, gated elsewhere on
+// !OwnsSync && !RunsWorkers) — it has a fallback a dedicated scheduler
+// process does not, which is exactly why only RoleScheduler is refused here.
+func requireSchedulerOwnsSync(role Role, ownsSync bool) error {
+	if role == RoleScheduler && !ownsSync {
+		return fmt.Errorf("ROLE=scheduler requires QUEUE_OWNS_SYNC=true: without it, " +
+			"the dailyCatchupScheduler is never constructed, so this process boots " +
+			"healthy, passes its health probe, and acquires the scheduler lease, but " +
+			"the nightly catch-up sync silently never runs; set QUEUE_OWNS_SYNC=true")
+	}
+	return nil
+}

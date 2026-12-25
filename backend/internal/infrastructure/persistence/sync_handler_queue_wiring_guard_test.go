@@ -475,6 +475,17 @@ func hasMethodCallOnVar(fn *ast.FuncDecl, varName, method string) bool {
 // pointers (go/ast has none). Conditions are returned outer-to-inner-ish
 // (Inspect's pre-order), but callers AND them together so order doesn't
 // matter.
+//
+// Blind spot: this only looks at *ast.IfStmt. It models the gating shape that
+// exists today in run() — nested `if`s — and nothing else. A `switch`, a
+// condition hoisted into a local bool and tested as `if ready { ... }`, or a
+// constructor moved into a helper function is invisible to it: pos would
+// simply not be lexically inside any IfStmt.Body, so this returns an empty
+// slice, and (see evalCond's default case below) an empty condition set reads
+// as "always reachable" rather than "unknown — go check." Anyone refactoring
+// the gating in run() into one of those shapes must extend this function (and
+// evalCond) to still see it, or this reachability guard goes quiet instead of
+// failing loudly.
 func enclosingIfConditions(fn *ast.FuncDecl, pos token.Pos) []ast.Expr {
 	var conds []ast.Expr
 	ast.Inspect(fn, func(n ast.Node) bool {
@@ -535,6 +546,19 @@ func evalCond(cond ast.Expr, env map[string]bool) bool {
 		}
 		return true
 	default:
+		// Same blind spot as enclosingIfConditions, from the other side: an
+		// expression shape this function does not recognise — e.g. a
+		// *ast.SwitchStmt tag, or anything produced by a gating style this
+		// evaluator was not written against — falls through to here and is
+		// treated as "assume satisfied," i.e. reachable. That is the correct
+		// default for the unmodelled nil-checks and unrelated predicates this
+		// function is deliberately permissive about (see the comment above),
+		// but it means an unmodelled GATING shape reads as reachable instead
+		// of failing loudly. If the gating in run() is ever restructured into
+		// a switch, a hoisted bool, or a helper function, this evaluator (and
+		// enclosingIfConditions) must be extended to model it explicitly —
+		// otherwise TestQueueDependentConstructionIsReachableByRole below
+		// keeps passing while no longer checking anything.
 		return true
 	}
 }

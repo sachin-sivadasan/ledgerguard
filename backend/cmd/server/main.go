@@ -77,6 +77,15 @@ func run() error {
 		return fmt.Errorf("failed to parse role: %w", err)
 	}
 
+	// A dedicated scheduler process that never constructs the daily catch-up
+	// scheduler would otherwise boot healthy, pass its health probe and
+	// acquire the scheduler lease, while the nightly catch-up silently never
+	// fires — see requireSchedulerOwnsSync's own comment for why the
+	// predicate here is role == RoleScheduler and must stay that way.
+	if err := requireSchedulerOwnsSync(role, cfg.Queue.OwnsSync); err != nil {
+		return err
+	}
+
 	// Structured logging: install zap globally + redirect the stdlib log into it, so
 	// every existing log.Printf becomes structured JSON (ECS fields) immediately.
 	_, logCleanup := logging.Init(cfg.Log.Level, version)

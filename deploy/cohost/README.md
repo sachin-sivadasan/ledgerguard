@@ -34,16 +34,28 @@ cp deploy/.env.example .env && nano .env          # fill all secrets
 # from local:  scp firebase-credentials.json checkoutmate-prod:/opt/ledgerguard/
 ```
 
-### 3. Bring up LedgerGuard services (postgres + redis + api)
+### 3. Bring up LedgerGuard services (ledgerguard-db + ledgerguard-redis + migrate + api + worker + scheduler)
 ```bash
 cd /opt/ledgerguard
 # --env-file is REQUIRED: with -f pointing at deploy/cohost/, Compose looks for
 # .env in that dir, not the repo root, so point it at the root .env explicitly.
 docker compose --env-file /opt/ledgerguard/.env -f deploy/cohost/docker-compose.cohost.yml up -d --build
-# migrations auto-run on api startup; confirm from inside the shared network:
+# `migrate` runs migrations to completion and exits; every role service
+# (api/worker/scheduler) waits on it (depends_on: condition:
+# service_completed_successfully) instead of racing Up() at its own boot.
+# confirm from inside the shared network:
 docker exec checkoutmate-nginx-1 wget -qO- http://ledgerguard-api:8080/health
 # expect {"status":"ok","database":"connected"}
 ```
+Service keys (also the DNS names other containers resolve, now that none of them pin a
+`container_name`): `ledgerguard-db`, `ledgerguard-redis`, `migrate`, `ledgerguard-api`,
+`worker`, `scheduler`. `ledgerguard-db`/`ledgerguard-redis`/`ledgerguard-api` are intentionally
+*not* the short `postgres`/`redis`/`api` — the shared `checkoutmate_default` network already
+has services by those short names, and plain service-name DNS would have routed LedgerGuard
+at checkoutmate's own datastores (see the connection-budget comment at the top of the compose
+file for related arithmetic). `worker` drains the Redis-backed sync queue; `scheduler` runs
+the background schedulers with exactly one instance active via a Redis lease — neither needs
+a unique name since nothing outside this compose project addresses them by hostname.
 
 ### 4. Issue the TLS cert (webroot via checkoutmate's nginx) — two-phase
 **4a.** Append ONLY the `listen 80` (ACME) block from `nginx-ledgerguard.conf` to
@@ -104,6 +116,7 @@ docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 ng
 
 ## Notes
 - Keep GCP running in parallel during the POC — instant rollback, zero downtime.
-- Memory caps (api 768m / pg 512m / redis 256m) protect checkoutmate from a heavy "whale" sync.
+- Memory caps (api 768m / worker 512m / scheduler 384m / pg 512m / redis 256m) protect
+  checkoutmate from a heavy "whale" sync.
 - Graduation: on a new VPS use `docker-compose.prod.yml` (includes its own nginx+certbot),
   copy `.env` + creds, `up -d`, repoint DNS, then teardown here.

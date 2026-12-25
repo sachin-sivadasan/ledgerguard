@@ -5602,3 +5602,50 @@ instances, slower than necessary.
 Mutation testing: dropping `api`'s `depends_on: migrate` and changing its condition to
 `service_started` both fail `TestEveryAppServiceWaitsForMigrate` by name; `TestRedisPersistsWithAOF`
 served as negative control and stayed green throughout. See `verification.md`.
+
+## Compose for N, and the connection budget (multi-instance phase 2, task 7) — 2026-12-26
+
+Adds the `worker` and `scheduler` compose services Task 6 described but never added — no
+task in the plan did, so the role split had no way to run. Both reuse `api`'s built image via
+`image:` alone (no second `build:` block), `depends_on: migrate: condition:
+service_completed_successfully` plus `ledgerguard-db`/`ledgerguard-redis: condition:
+service_healthy`, and mirror `api`'s full environment block (the three roles are one binary
+and need the same config), differing only in `ROLE`, `QUEUE_RUNS_WORKERS`, and the
+connection-budget vars.
+
+- **Service rename, not just `container_name` removal.** `container_name` blocks `docker
+  compose --scale`, so all four services lost it. But `postgres`/`redis` were renamed to
+  `ledgerguard-db`/`ledgerguard-redis` (the service key, not only the container name) —
+  `api` (and now `worker`/`scheduler`) also join `checkoutmate_default`, where a service
+  literally named `postgres`/`redis` already exists; plain service-name DNS would have
+  routed LedgerGuard at checkoutmate's own datastores. Every `depends_on`, `DB_HOST` and
+  `REDIS_ADDR` reference already used the old `container_name` value (`ledgerguard-db`
+  etc.), so renaming the service to that same string changed nothing else.
+- **Connection budget.** `postgres.go`'s `NewPostgresDB` took a hardcoded `MaxConns: 25,
+  MinConns: 5`; both are now parameters, sourced from new `DatabaseConfig.MaxConns/MinConns`
+  fields (default 25/5, unchanged for a single `ROLE=all` instance) overridable via
+  `DB_MAX_CONNS`/`DB_MIN_CONNS`. Postgres's `max_connections` is not set anywhere in this
+  compose file, so it runs on the Postgres 16 image default (100); minus
+  `superuser_reserved_connections` (default 3, not available to app pools) leaves 97.
+  Planned replicas (api x2, worker x2, scheduler x1) at `DB_MAX_CONNS` 15/10/5 sum to 55,
+  plus migrate's single transient connection = 56 — 41 of headroom. Arithmetic is stated as
+  a compose comment at the top of `docker-compose.cohost.yml` so a replica-count or
+  `DB_MAX_CONNS` change forces re-deriving it.
+- **`QUEUE_OWNS_SYNC: "true"` on all three role services (hard requirement carried from
+  Task 5b).** `main.go` only constructs the queue wiring when `(OwnsSync || RunsWorkers)`;
+  `scheduler` without it fails loudly at boot (`requireSchedulerOwnsSync`), but `api` needs
+  `OwnsSync=true` to refuse the legacy sync routes and nothing enforced that one — so this
+  is now also a guard (`TestEveryRoleServiceOwnsSync`), not just scheduler's own refusal.
+- `backend/internal/infrastructure/config/deploy_guard_test.go` — `composeService` gained
+  `ContainerName` and `Environment` fields. New guards: `TestNoComposeServiceDeclaresContainerName`
+  (discovers every service, not a hardcoded four), and `discoverRoleServices` (any service
+  setting `ROLE` in its environment — deliberately not `discoverAppServices`, which would
+  wrongly sweep in `migrate`) backing `TestEveryRoleServiceSetsConnectionBudget` and
+  `TestEveryRoleServiceOwnsSync`. `TestRedisPersistsWithAOF` updated to look up
+  `services["ledgerguard-redis"]` instead of `"redis"`.
+
+Mutation testing: reintroducing `container_name` on `worker` fails
+`TestNoComposeServiceDeclaresContainerName` by name; dropping `DB_MAX_CONNS` from `worker`
+fails `TestEveryRoleServiceSetsConnectionBudget` by name; dropping `QUEUE_OWNS_SYNC` from
+`scheduler` fails `TestEveryRoleServiceOwnsSync` by name. All three reverted; `git status
+--porcelain` clean before commit. See `verification.md` and `task-7-report.md`.

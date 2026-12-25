@@ -2431,3 +2431,19 @@ guessed silently — `run()`'s own `migrator.Up()` call stays, because
 call to it inside `run()`; the `--migrate-only` path was built as a separate function
 (`migrate_only.go`) called from `run()` instead of inlining a second `Up()` call there. See
 `task-6-report.md` and `IMPLEMENTATION_LOG.md` for the full rationale.
+
+## Task 7: Compose for N, and the connection budget (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 7 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-7-brief.md`
+— a `container_name`-free guard, configurable `DB_MAX_CONNS`/`DB_MIN_CONNS` with a stated
+connection-budget arithmetic, and mutation testing.
+
+**Improved/executed as:** the brief's own steps are unsatisfiable without `worker`/
+`scheduler` compose services (no task in the plan adds them), so this task also added both,
+plus the two carried-forward hard requirements the brief's context section named explicitly:
+`QUEUE_OWNS_SYNC: "true"` on every role service (guarded, not just scheduler's own boot-time
+refusal) and the `postgres`/`redis` service-key rename to `ledgerguard-db`/`ledgerguard-redis`
+(not just dropping `container_name`) to avoid colliding with checkoutmate's identically-named
+services on the shared network. See `task-7-report.md`, `IMPLEMENTATION_LOG.md` and
+`verification.md` for the full rationale and mutation results.

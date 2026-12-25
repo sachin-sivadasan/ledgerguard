@@ -12,14 +12,20 @@ type PostgresDB struct {
 	Pool *pgxpool.Pool
 }
 
-func NewPostgresDB(ctx context.Context, dsn string) (*PostgresDB, error) {
+// NewPostgresDB opens a pgxpool sized by maxConns/minConns. Callers pass
+// cfg.Database.MaxConns/MinConns (default 25/5, overridable per-role via
+// DB_MAX_CONNS/DB_MIN_CONNS) rather than this package hardcoding a single
+// pool size — a multi-instance deployment needs each role's pool kept small
+// enough that N replicas' pools together stay under Postgres's
+// max_connections.
+func NewPostgresDB(ctx context.Context, dsn string, maxConns, minConns int32) (*PostgresDB, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse database config: %w", err)
 	}
 
-	config.MaxConns = 25
-	config.MinConns = 5
+	config.MaxConns = maxConns
+	config.MinConns = minConns
 	config.MaxConnLifetime = time.Hour
 	config.MaxConnIdleTime = 30 * time.Minute
 

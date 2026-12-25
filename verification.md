@@ -1127,3 +1127,41 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `TestRequireSchedulerOwnsSync` now iterates `allRoles()` instead of a 3-entry literal
       that omitted `RoleWorker`; same pass/fail semantics, now role-count-proof.
 - [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1298 passing subtests).
+
+## Task 7: Compose for N, and the connection budget (multi-instance phase 2) — 2026-12-26
+
+- [x] **`worker`/`scheduler` compose services added** — no task in the plan added them, so
+      the role split had no way to run; ruled in-scope per the task-7 brief. Both reuse
+      `api`'s built image via `image:` alone, `depends_on` postgres/redis (`service_healthy`)
+      and `migrate` (`service_completed_successfully`), `ROLE`, `restart: unless-stopped`,
+      `stop_grace_period`, `mem_limit`, `networks`.
+- [x] **No compose service declares `container_name`** (blocks `--scale`). Guard
+      `TestNoComposeServiceDeclaresContainerName` discovers every service rather than
+      naming the four that had it. Mutation: reintroduced `container_name` on `worker` →
+      fails, naming `worker` and the exact service. Reverted.
+- [x] **`postgres`/`redis` renamed to `ledgerguard-db`/`ledgerguard-redis` (service key, not
+      just container name)** — the shared `checkoutmate_default` network already has
+      services literally named `postgres`/`redis`; plain service-name DNS would have routed
+      LedgerGuard's api/worker/scheduler at checkoutmate's own datastores. Every existing
+      `DB_HOST`/`REDIS_ADDR`/`depends_on` reference already used the `ledgerguard-db`/
+      `ledgerguard-redis` string (previously the `container_name`), so nothing else changed.
+      `TestRedisPersistsWithAOF` updated to look up the renamed service key.
+- [x] **`DB_MAX_CONNS`/`DB_MIN_CONNS` configurable** (`postgres.go`, `config.go`; defaults
+      25/5 unchanged for `ROLE=all`), set on every role service. Guard
+      `TestEveryRoleServiceSetsConnectionBudget` discovers role services via `ROLE` in
+      `environment` (not `discoverAppServices`, which would wrongly include `migrate`).
+      Mutation: dropped `DB_MAX_CONNS` from `worker` → fails, naming `worker`. Reverted.
+- [x] **Connection-budget arithmetic stated as a compose comment**: Postgres 16 default
+      `max_connections` = 100 (not set in this compose's postgres service);
+      `superuser_reserved_connections` default 3 unavailable to app pools → 97 available.
+      Planned replicas api x2/worker x2/scheduler x1 at `DB_MAX_CONNS` 15/10/5 = 55, + 1 for
+      migrate's transient connection = 56; headroom 41.
+- [x] **`QUEUE_OWNS_SYNC: "true"` on all three role services** (hard requirement carried
+      from Task 5b). Guard `TestEveryRoleServiceOwnsSync`. Mutation: dropped
+      `QUEUE_OWNS_SYNC` from `scheduler` → fails, naming `scheduler` exactly. Reverted.
+- [x] `docker compose -f deploy/cohost/docker-compose.cohost.yml config` parses (exit 0;
+      only "variable not set, defaulting to blank" warnings for secrets not exported
+      locally). `up`/`build`/`pull` deliberately never run — shared production host.
+- [x] All three mutations reverted; `git status --porcelain` clean before commit.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1636 passing subtests, 0
+      failures).

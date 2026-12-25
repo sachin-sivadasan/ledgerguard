@@ -5,9 +5,28 @@
 #   - memory limits so a heavy sync can't starve checkoutmate production.
 # Deploy from /opt/ledgerguard:
 #   docker compose -f deploy/cohost/docker-compose.cohost.yml up -d --build
+#
+# Connection budget (Task 7). Postgres's max_connections is never set by the
+# postgres service below, so it runs on the Postgres 16 image default: 100.
+# superuser_reserved_connections defaults to 3 and is not available to these
+# pools, leaving 97 connections for app use.
+#   Planned replicas: api x2, worker x2, scheduler x1 (the scheduler lease
+#   means only one instance is ever active, but its pool still opens whether
+#   or not it holds the lease).
+#   DB_MAX_CONNS per role: api=15, worker=10, scheduler=5.
+#   Total = 2*15 (api) + 2*10 (worker) + 1*5 (scheduler) = 55, plus the
+#   one-shot migrate job's single transient connection (golang-migrate, not
+#   a pool) = 56.
+#   Headroom: 97 - 56 = 41 connections before another replica or a role's
+#   DB_MAX_CONNS needs re-deriving against this comment.
 services:
-  postgres:
-    container_name: ledgerguard-db
+  # Renamed from "postgres" (service name, not just container_name): api
+  # (and now worker/scheduler) also join checkoutmate_default, where a
+  # service named "postgres" already exists — plain service-name DNS would
+  # have routed LedgerGuard at checkoutmate's database. Making the service
+  # key itself unique keeps that collision impossible without needing a
+  # pinned container_name (which blocks `docker compose --scale`).
+  ledgerguard-db:
     image: postgres:16-alpine
     restart: unless-stopped
     mem_limit: 512m
@@ -29,8 +48,9 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    container_name: ledgerguard-redis
+  # Renamed from "redis" for the same reason as ledgerguard-db above:
+  # checkoutmate_default already has a service named "redis".
+  ledgerguard-redis:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 256m
@@ -53,16 +73,15 @@ services:
     stop_grace_period: 120s
 
   # One-shot migration job: applies migrations to completion and exits.
-  # Every service built from this app's source (api today; Task 7 adds
-  # worker/scheduler) depends_on this with condition:
-  # service_completed_successfully, so migrations run exactly once per
-  # deploy instead of N instances each racing migrator.Up() at boot.
+  # Every service built from this app's source (api, worker, scheduler)
+  # depends_on this with condition: service_completed_successfully, so
+  # migrations run exactly once per deploy instead of N instances each
+  # racing migrator.Up() at boot.
   # restart: "no" is deliberate — a one-shot job that restarted forever on
   # a migration failure would never surface as failed; `up -d` would just
   # loop it while every service waiting on service_completed_successfully
   # never starts.
   migrate:
-    container_name: ledgerguard-migrate
     build:
       context: ../../backend
       dockerfile: Dockerfile
@@ -91,7 +110,7 @@ services:
     networks:
       - lg-internal
     depends_on:
-      postgres:
+      ledgerguard-db:
         condition: service_healthy
     # 120s: same rationale as every other service here — longer than any
     # wave's own timeout except childWaitTimeout, so Docker's SIGTERM/
@@ -101,8 +120,14 @@ services:
     # leave the schema_migrations table dirty).
     stop_grace_period: 120s
 
-  api:
-    container_name: ledgerguard-api
+  # Renamed from "api" for the same DNS reason as ledgerguard-db/
+  # ledgerguard-redis: with container_name removed, the compose service key
+  # IS the hostname other containers resolve — and checkoutmate's nginx
+  # (nginx-ledgerguard.conf, outside this compose project) already
+  # proxy_passes to the literal host "ledgerguard-api". Keeping that name
+  # as the service key means nginx and deploy/cohost/README.md's health
+  # check need no change.
+  ledgerguard-api:
     build:
       context: ../../backend
       dockerfile: Dockerfile
@@ -116,10 +141,11 @@ services:
     mem_limit: 768m
     # No host port publish — checkoutmate's nginx reaches it via the shared network.
     environment:
+      ROLE: "api"
       SERVER_PORT: "8080"
       INTERNAL_KEY: "${INTERNAL_KEY}"
       PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
-      # Use the UNIQUE container name, not "postgres" — the api also joins
+      # Use the UNIQUE service name, not "postgres" — api also joins
       # checkoutmate_default where a service named "postgres" already exists
       # (name collision would route us to checkoutmate's DB).
       DB_HOST: "ledgerguard-db"
@@ -129,6 +155,9 @@ services:
       DB_NAME: "${DB_NAME:-ledgerguard}"
       DB_SSLMODE: "disable"
       DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "15"
+      DB_MIN_CONNS: "3"
       REDIS_ADDR: "ledgerguard-redis:6379"   # unique name — avoids collision with checkoutmate's "redis"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
       REDIS_DB: "0"
@@ -186,6 +215,14 @@ services:
       RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
       RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
       QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Explicit, not just the QUEUE_ENABLED alias above: api needs
+      # OwnsSync=true to refuse the legacy sync routes, and
+      # RunsWorkers=false so it never starts the queue worker pools (that
+      # is the worker service's job). main.go only constructs the queue
+      # wiring at all when (OwnsSync || RunsWorkers) — see
+      # TestEveryRoleServiceOwnsSync in deploy_guard_test.go.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
       QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
       QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
     volumes:
@@ -194,9 +231,9 @@ services:
       - lg-internal
       - checkoutmate_default   # so checkoutmate-nginx can proxy to ledgerguard-api:8080
     depends_on:
-      postgres:
+      ledgerguard-db:
         condition: service_healthy
-      redis:
+      ledgerguard-redis:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
@@ -208,6 +245,145 @@ services:
     # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
     # cuts off a shutdown step before it has a chance to finish on its own.
+    stop_grace_period: 120s
+
+  # Drains the Redis-backed sync queue (role.RunsWorkers() == true). Runs
+  # the same binary/image as api via `image:` alone (no build: of its own)
+  # — the standard shape discoverAppServices() exists to catch. Serves only
+  # /health (ServesOnlyHealth() == true for ROLE=worker), no
+  # checkoutmate_default network needed since nothing proxies to it.
+  worker:
+    image: ledgerguard-backend:latest
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ROLE: "worker"
+      SERVER_PORT: "8080"
+      INTERNAL_KEY: "${INTERNAL_KEY}"
+      PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "10"
+      DB_MIN_CONNS: "2"
+      REDIS_ADDR: "ledgerguard-redis:6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      REDIS_DB: "0"
+      FIREBASE_CREDENTIALS_FILE: "/app/firebase-credentials.json"
+      AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
+      IDLE_TIMEOUT_MINUTES: "${IDLE_TIMEOUT_MINUTES:-30}"
+      IDLE_WARN_BEFORE_SECONDS: "${IDLE_WARN_BEFORE_SECONDS:-60}"
+      SHOPIFY_CLIENT_ID: "${SHOPIFY_CLIENT_ID}"
+      SHOPIFY_CLIENT_SECRET: "${SHOPIFY_CLIENT_SECRET}"
+      SHOPIFY_REDIRECT_URI: "${SHOPIFY_REDIRECT_URI:-https://api.ledgerspear.com/api/v1/integrations/shopify/callback}"
+      SHOPIFY_SCOPES: "${SHOPIFY_SCOPES:-read_analytics}"
+      SHOPIFY_PARTNER_API_URL: "${SHOPIFY_PARTNER_API_URL}"
+      ENCRYPTION_MASTER_KEY: "${ENCRYPTION_MASTER_KEY}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET}"
+      RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
+      RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
+      QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Hard requirement (Task 5b/7): QUEUE_OWNS_SYNC=true on every role
+      # service — see the comment on api's QUEUE_OWNS_SYNC above.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "true"
+      QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
+      QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
+    volumes:
+      - ../../firebase-credentials.json:/app/firebase-credentials.json:ro
+    networks:
+      - lg-internal
+    depends_on:
+      ledgerguard-db:
+        condition: service_healthy
+      ledgerguard-redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 120s
+
+  # Runs the background schedulers (sync, notifications, etc.) with exactly
+  # one instance active at a time via a Redis lease (role.RunsSchedulers()
+  # == true). requireSchedulerOwnsSync refuses to boot this role at all
+  # without QUEUE_OWNS_SYNC=true, which is why it is non-negotiable here —
+  # see that function's comment in cmd/server/roles.go.
+  scheduler:
+    image: ledgerguard-backend:latest
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      ROLE: "scheduler"
+      SERVER_PORT: "8080"
+      INTERNAL_KEY: "${INTERNAL_KEY}"
+      PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "5"
+      DB_MIN_CONNS: "1"
+      REDIS_ADDR: "ledgerguard-redis:6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      REDIS_DB: "0"
+      FIREBASE_CREDENTIALS_FILE: "/app/firebase-credentials.json"
+      AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
+      IDLE_TIMEOUT_MINUTES: "${IDLE_TIMEOUT_MINUTES:-30}"
+      IDLE_WARN_BEFORE_SECONDS: "${IDLE_WARN_BEFORE_SECONDS:-60}"
+      SHOPIFY_CLIENT_ID: "${SHOPIFY_CLIENT_ID}"
+      SHOPIFY_CLIENT_SECRET: "${SHOPIFY_CLIENT_SECRET}"
+      SHOPIFY_REDIRECT_URI: "${SHOPIFY_REDIRECT_URI:-https://api.ledgerspear.com/api/v1/integrations/shopify/callback}"
+      SHOPIFY_SCOPES: "${SHOPIFY_SCOPES:-read_analytics}"
+      SHOPIFY_PARTNER_API_URL: "${SHOPIFY_PARTNER_API_URL}"
+      ENCRYPTION_MASTER_KEY: "${ENCRYPTION_MASTER_KEY}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET}"
+      RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
+      RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
+      QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Hard requirement (Task 5b/7): QUEUE_OWNS_SYNC=true on every role
+      # service. Without it, requireSchedulerOwnsSync refuses to boot this
+      # service at all — see cmd/server/roles.go.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
+      QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
+      QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
+    volumes:
+      - ../../firebase-credentials.json:/app/firebase-credentials.json:ro
+    networks:
+      - lg-internal
+    depends_on:
+      ledgerguard-db:
+        condition: service_healthy
+      ledgerguard-redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     stop_grace_period: 120s
 
 networks:

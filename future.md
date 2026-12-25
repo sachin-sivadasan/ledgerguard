@@ -1224,3 +1224,23 @@ this needs: the gate stops being "did *this process* already handle hour 9" and 
 "was this user's hour-9 summary already sent, by anyone". Deliberately not built in task 4
 — task 5 owns the table, and a second in-memory workaround would be a third place to get
 this wrong.
+
+## Backup/ops scripts assume a literal container name that container_name no longer provides (multi-instance phase 2, task 7)
+
+`scripts/backup/pg-backup.sh` and `scripts/backup/restore-check.sh` default
+`BACKUP_DB_CONTAINER` to `ledgerguard-db`, and `docs/DISASTER_RECOVERY.md` / 
+`docs/LOGS_MCP_SETUP.md` instruct `docker exec ledgerguard-db ...` / `docker logs
+ledgerguard-api`. All of these relied on `container_name` pinning the real Docker container
+name to that literal string. Task 7 removed `container_name` from every service in
+`deploy/cohost/docker-compose.cohost.yml` (it blocks `docker compose --scale`), so the real
+container name is now compose-project-derived (observed: `cohost-ledgerguard-db-1`,
+`cohost-ledgerguard-api-1` — project name `cohost` comes from the compose file's directory).
+The service name (`ledgerguard-db`, `ledgerguard-api`, …) still works for container-to-
+container DNS inside the compose networks, which is what the role services need — but
+`docker exec <name>` / `docker logs <name>` need the actual container, not the DNS alias.
+Not fixed in Task 7 (out of its file scope, and these are operational scripts the user runs
+directly on the Hetzner box). Fix options for later: resolve the container via `docker
+compose -f deploy/cohost/docker-compose.cohost.yml ps -q <service>` instead of a hardcoded
+name, or pin `COMPOSE_PROJECT_NAME` and hardcode the resulting name, or re-add
+`container_name` on a non-scaled service only (postgres/redis/migrate never scale; only
+api/worker/scheduler need it gone).

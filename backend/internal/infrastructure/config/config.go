@@ -138,6 +138,14 @@ type DatabaseConfig struct {
 	DBName         string `yaml:"name"`
 	SSLMode        string `yaml:"sslmode"`
 	MigrationsPath string `yaml:"migrations_path"`
+	// MaxConns/MinConns size this process's pgxpool. Defaults (25/5) keep a
+	// single ROLE=all instance's behaviour unchanged from before these
+	// existed. A multi-instance deployment (Task 7) sets them per role via
+	// DB_MAX_CONNS/DB_MIN_CONNS so N replicas' pools sum to less than
+	// Postgres's max_connections — see the compose file's connection-budget
+	// comment for the arithmetic.
+	MaxConns int `yaml:"max_conns"`
+	MinConns int `yaml:"min_conns"`
 }
 
 type FirebaseConfig struct {
@@ -188,6 +196,8 @@ func Load(configPath string) (*Config, error) {
 			DBName:         "ledgerguard",
 			SSLMode:        "disable",
 			MigrationsPath: "migrations",
+			MaxConns:       25,
+			MinConns:       5,
 		},
 		Shopify: ShopifyConfig{
 			RateLimitRPS: 3.0, // Default 3 requests per second for Partner API
@@ -285,6 +295,16 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("DB_MIGRATIONS_PATH"); v != "" {
 		cfg.Database.MigrationsPath = v
+	}
+	if v := os.Getenv("DB_MAX_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Database.MaxConns = n
+		}
+	}
+	if v := os.Getenv("DB_MIN_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.Database.MinConns = n
+		}
 	}
 
 	// Firebase

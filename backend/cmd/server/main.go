@@ -112,7 +112,7 @@ func run() error {
 
 	// Initialize database connection
 	var db *persistence.PostgresDB
-	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN())
+	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN(), int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns))
 	if err != nil {
 		zap.L().Warn("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")

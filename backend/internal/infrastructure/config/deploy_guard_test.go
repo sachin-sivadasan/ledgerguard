@@ -22,6 +22,17 @@ type composeService struct {
 	Command         interface{} `yaml:"command"`
 	StopGracePeriod string      `yaml:"stop_grace_period"`
 	Volumes         []string    `yaml:"volumes"`
+	// ContainerName, if set, pins a fixed container name — which blocks
+	// `docker compose --scale <service>=N`, Compose refuses to start a
+	// second container under a name every replica would collide on. A
+	// multi-instance deployment needs every service scalable, so this must
+	// stay empty everywhere.
+	ContainerName string `yaml:"container_name"`
+	// Environment covers the long form (`environment: { KEY: value }`),
+	// which is what this compose file uses throughout. Values come through
+	// as strings because every value in this file is a quoted string or a
+	// `${VAR:-default}` expansion.
+	Environment map[string]string `yaml:"environment"`
 	// Build is non-nil for a service with a `build:` block (map form:
 	// `build: {context: ..., dockerfile: ...}`, which is the only form this
 	// compose file uses). On its own this is NOT "is an app service" — see
@@ -115,9 +126,9 @@ func TestEveryComposeServiceDeclaresAStopGracePeriod(t *testing.T) {
 func TestRedisPersistsWithAOF(t *testing.T) {
 	services := loadComposeServices(t)
 
-	redis, ok := services["redis"]
+	redis, ok := services["ledgerguard-redis"]
 	if !ok {
-		t.Fatal("compose file has no \"redis\" service")
+		t.Fatal("compose file has no \"ledgerguard-redis\" service")
 	}
 
 	cmd, ok := redis.Command.(string)
@@ -409,6 +420,107 @@ services:
 	if !flagged {
 		t.Fatalf("guard did not flag %q (declares the image api's build produces, has no build: "+
 			"block of its own, and has no depends_on migrate); errors seen: %v", "worker", errs)
+	}
+}
+
+// TestNoComposeServiceDeclaresContainerName guards against a fixed
+// container_name: it pins one container to that exact name, so a second
+// replica under `docker compose --scale <service>=N` collides on the name
+// and refuses to start. Discovers every service rather than naming the
+// three/four that historically had it, so a service added later inherits
+// the check for free.
+func TestNoComposeServiceDeclaresContainerName(t *testing.T) {
+	services := loadComposeServices(t)
+
+	for name, svc := range services {
+		if svc.ContainerName != "" {
+			t.Errorf("service %q declares container_name: %q; this blocks `docker compose "+
+				"--scale %s=N` — Compose refuses to start a second replica under a name "+
+				"every instance would collide on", name, svc.ContainerName, name)
+		}
+	}
+}
+
+// roleServiceDiscriminator is the env var that marks a compose service as
+// one of this app's role instances (api/worker/scheduler) rather than the
+// one-shot migrate job or an infra service (postgres/redis). migrate runs
+// golang-migrate directly (persistence.NewMigrator), never pgxpool, so it
+// has no connection-budget or queue-ownership opinion to assert — discovery
+// here is "declares a ROLE", not discoverAppServices()'s "runs this app's
+// binary", which would wrongly include migrate.
+const roleServiceDiscriminator = "ROLE"
+
+// discoverRoleServices finds every compose service that sets ROLE in its
+// environment — the api/worker/scheduler instances the Task 7 compose
+// adds, found by that property rather than a hardcoded name list so a
+// future role service is swept in automatically.
+func discoverRoleServices(services map[string]composeService) map[string]composeService {
+	out := map[string]composeService{}
+	for name, svc := range services {
+		if svc.Environment == nil {
+			continue
+		}
+		if _, ok := svc.Environment[roleServiceDiscriminator]; ok {
+			out[name] = svc
+		}
+	}
+	return out
+}
+
+// TestEveryRoleServiceSetsConnectionBudget guards Task 7's connection-budget
+// requirement: every role service must set DB_MAX_CONNS/DB_MIN_CONNS
+// explicitly, so a deploy that adds a replica or a new role is forced to
+// re-examine the compose file's connection-budget arithmetic rather than
+// silently inheriting postgres.go's package defaults (25/5), which were
+// sized for a single ROLE=all instance and would blow past
+// max_connections once N role services each open their own pool.
+func TestEveryRoleServiceSetsConnectionBudget(t *testing.T) {
+	services := loadComposeServices(t)
+	roleServices := discoverRoleServices(services)
+	if len(roleServices) == 0 {
+		t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
+			"pass vacuously")
+	}
+
+	for name, svc := range roleServices {
+		if svc.Environment["DB_MAX_CONNS"] == "" {
+			t.Errorf("role service %q has no DB_MAX_CONNS set; it would fall back to "+
+				"postgres.go's package default (25), sized for one ROLE=all instance, not "+
+				"for N role replicas sharing Postgres's max_connections", name)
+		}
+		if svc.Environment["DB_MIN_CONNS"] == "" {
+			t.Errorf("role service %q has no DB_MIN_CONNS set; it would fall back to "+
+				"postgres.go's package default (5)", name)
+		}
+	}
+}
+
+// TestEveryRoleServiceOwnsSync guards the hard requirement carried from
+// Task 5b: QUEUE_OWNS_SYNC=true on every role service. main.go only
+// constructs the queue wiring when (OwnsSync || RunsWorkers), so
+// ROLE=scheduler without it never constructs the nightly catch-up
+// scheduler and requireSchedulerOwnsSync refuses to boot in that exact
+// case — loudly for scheduler. For api, a missing flag is NOT loud: api
+// needs OwnsSync=true to refuse the legacy sync routes, and nothing else
+// enforces that one, so this guard covers all three role services rather
+// than relying on scheduler's own boot-time refusal to catch the mistake
+// everywhere.
+func TestEveryRoleServiceOwnsSync(t *testing.T) {
+	services := loadComposeServices(t)
+	roleServices := discoverRoleServices(services)
+	if len(roleServices) == 0 {
+		t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
+			"pass vacuously")
+	}
+
+	for name, svc := range roleServices {
+		got := svc.Environment["QUEUE_OWNS_SYNC"]
+		if got != "true" {
+			t.Errorf("role service %q has QUEUE_OWNS_SYNC=%q, want \"true\"; main.go only "+
+				"constructs the queue wiring when (OwnsSync || RunsWorkers), so a role "+
+				"service missing this either never refuses the legacy sync routes (api) or "+
+				"never runs the nightly catch-up scheduler (scheduler)", name, got)
+		}
 	}
 }
 

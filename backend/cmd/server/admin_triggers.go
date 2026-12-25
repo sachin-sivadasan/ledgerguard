@@ -138,7 +138,7 @@ func (p redisAdminTriggerPublisher) PublishAdminTrigger(ctx context.Context, kin
 // thing under test here, and a *NotificationScheduler needs five repositories
 // to construct.
 type dailySummaryRunner interface {
-	RunForHour(ctx context.Context, hour int) int
+	RunForHour(ctx context.Context, hour int, force bool) int
 }
 
 // dailyCatchupRunner is scheduler.DailyCatchupScheduler's trigger entry point.
@@ -249,8 +249,9 @@ func (c *adminTriggerConsumer) handle(ctx context.Context, t adminTrigger) {
 			return
 		}
 		hour := intParam(t.Params, "hour", time.Now().UTC().Hour())
-		n := c.summary.RunForHour(ctx, hour)
-		log.Info("admin trigger ran", zap.Int("hour", hour), zap.Int("users_notified", n))
+		force := boolParam(t.Params, "force", false)
+		n := c.summary.RunForHour(ctx, hour, force)
+		log.Info("admin trigger ran", zap.Int("hour", hour), zap.Bool("force", force), zap.Int("users_notified", n))
 
 	case handler.AdminTriggerKindDailyCatchup:
 		if c.catchup == nil {
@@ -289,4 +290,20 @@ func intParam(params map[string]any, key string, def int) int {
 		}
 	}
 	return def
+}
+
+// boolParam reads a boolean parameter from a JSON round-tripped map. Unlike
+// intParam's float64 case, a Go bool marshalled to JSON and unmarshalled back
+// into map[string]any stays a bool, so there is no numeric-widening trap here
+// — only the "missing or wrong type" default to handle.
+func boolParam(params map[string]any, key string, def bool) bool {
+	v, ok := params[key]
+	if !ok {
+		return def
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return def
+	}
+	return b
 }

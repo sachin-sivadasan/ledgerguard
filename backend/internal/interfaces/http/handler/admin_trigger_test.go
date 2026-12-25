@@ -98,6 +98,78 @@ func TestAdminTriggers_PublishAndReturn202(t *testing.T) {
 	}
 }
 
+// ?force=true on the daily-summary trigger must survive the publish hop and
+// must be distinguishable in the audit record from an ordinary trigger — the
+// whole reason to add force is to let an operator deliberately re-send past
+// the sent_notifications claim, and the record of who did that must say so,
+// not look identical to a routine (deduped) trigger.
+func TestAdminTriggers_DailySummaryForceParam(t *testing.T) {
+	cases := []struct {
+		name      string
+		target    string
+		wantForce bool
+	}{
+		{"omitted defaults to false", "/?hour=8", false},
+		{"explicit false", "/?hour=8&force=false", false},
+		{"explicit true", "/?hour=8&force=true", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pub := &capturingPublisher{jobID: "trigger-123"}
+			auditor := &recordingAuditor{}
+			h := NewAdminHandler(&mockAdminRepository{}).
+				WithAuditor(auditor).
+				WithTriggerPublisher(pub)
+
+			rec := httptest.NewRecorder()
+			h.TriggerDailySummary(rec, adminReq(t, http.MethodPost, tc.target, testAdmin()))
+
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body.String())
+			}
+
+			if len(pub.params) != 1 {
+				t.Fatalf("published %d triggers, want 1", len(pub.params))
+			}
+			if got := pub.params[0]["force"]; got != tc.wantForce {
+				t.Errorf("published params[\"force\"] = %v, want %v", got, tc.wantForce)
+			}
+
+			// The audit row is what makes a forced re-send distinguishable
+			// after the fact from a routine trigger — same action
+			// (AuditActionAdminTriggerSummary), but its recorded details
+			// must carry the force flag an operator actually used.
+			if len(auditor.rows) != 1 {
+				t.Fatalf("audited %d rows, want 1", len(auditor.rows))
+			}
+			if got := auditor.rows[0].details["force"]; got != tc.wantForce {
+				t.Errorf("audited details[\"force\"] = %v, want %v — the audit record does not "+
+					"distinguish a forced re-send from a routine one", got, tc.wantForce)
+			}
+		})
+	}
+}
+
+// An unparseable force value is rejected before anything is published, same
+// rule as the existing hour/lookback_days validation.
+func TestAdminTriggers_RejectsBadForceParam(t *testing.T) {
+	pub := &capturingPublisher{jobID: "trigger-123"}
+	h := NewAdminHandler(&mockAdminRepository{}).
+		WithAuditor(&recordingAuditor{}).
+		WithTriggerPublisher(pub)
+
+	rec := httptest.NewRecorder()
+	h.TriggerDailySummary(rec, adminReq(t, http.MethodPost, "/?force=maybe", testAdmin()))
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+	if len(pub.kinds) != 0 {
+		t.Error("published a trigger despite an unparseable force value")
+	}
+}
+
 // No publisher configured is a 503, the same answer the missing scheduler used
 // to give: not wired is not a reason to pretend the trigger ran.
 func TestAdminTriggers_WithoutPublisherAre503(t *testing.T) {

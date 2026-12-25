@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -465,7 +466,7 @@ func TestNotificationService_SendDailySummary(t *testing.T) {
 		}
 
 		// Send daily summary
-		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot)
+		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -508,7 +509,7 @@ func TestNotificationService_SendDailySummary(t *testing.T) {
 			RenewalSuccessRate: 0.95,
 		}
 
-		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot)
+		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -518,6 +519,223 @@ func TestNotificationService_SendDailySummary(t *testing.T) {
 			t.Errorf("expected 0 notifications when disabled, got %d", len(pushProvider.sentNotifications))
 		}
 	})
+}
+
+// fakeSentNotificationClaimer is an in-memory stand-in for
+// *persistence.PostgresSentNotificationRepository's (user, app, date, hour,
+// kind) claim — this package has no DB harness, so the dedupe BEHAVIOUR is
+// pinned here over a fake, while the SQL shape is pinned separately in
+// internal/infrastructure/persistence (no DB harness there either).
+type fakeSentNotificationClaimer struct {
+	claimed      map[string]bool
+	claimCalls   int
+	releaseCalls int
+}
+
+func newFakeSentNotificationClaimer() *fakeSentNotificationClaimer {
+	return &fakeSentNotificationClaimer{claimed: map[string]bool{}}
+}
+
+func (f *fakeSentNotificationClaimer) key(userID, appID uuid.UUID, sentDate time.Time, hour int, kind string) string {
+	return userID.String() + "|" + appID.String() + "|" + sentDate.Format("2006-01-02") + "|" +
+		strconv.Itoa(hour) + "|" + kind
+}
+
+func (f *fakeSentNotificationClaimer) ClaimSend(_ context.Context, userID, appID uuid.UUID, sentDate time.Time, hour int, kind string) (bool, error) {
+	f.claimCalls++
+	k := f.key(userID, appID, sentDate, hour, kind)
+	if f.claimed[k] {
+		return false, nil
+	}
+	f.claimed[k] = true
+	return true, nil
+}
+
+func (f *fakeSentNotificationClaimer) ReleaseSend(_ context.Context, userID, appID uuid.UUID, sentDate time.Time, hour int, kind string) error {
+	f.releaseCalls++
+	delete(f.claimed, f.key(userID, appID, sentDate, hour, kind))
+	return nil
+}
+
+// TestNotificationService_SendDailySummary_DedupesSameKey pins the bug this
+// package exists to fix: NotificationScheduler used to track "did I already
+// send this hour" in a single in-memory int that forgets everything on
+// restart, so instance A sends and instance B (or the same process on a
+// later tick for the identical hour) sends again. Calling SendDailySummary
+// twice for the same (user, app, date, hour, kind) must deliver exactly once.
+//
+// Deliberately asserting on pushProvider.sentNotifications — the actual,
+// externally visible delivery — and NOT on the fake claimer's own call
+// counters. A past bug in this repo shipped a test that asserted on a fake's
+// own bookkeeping and passed while measuring nothing about the real
+// duplicate send; the claimer's ClaimSend/ReleaseSend call counts below are
+// read only to document what happened, never to decide pass/fail.
+func TestNotificationService_SendDailySummary_DedupesSameKey(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	pushProvider := newMockPushNotificationProvider()
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, pushProvider).WithSentNotificationClaimer(claimer)
+
+	_ = svc.RegisterDevice(ctx, userID, "token-1", entity.PlatformIOS)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("first send: unexpected error: %v", err)
+	}
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("second send (same hour, same key): unexpected error: %v", err)
+	}
+
+	if got := len(pushProvider.sentNotifications); got != 1 {
+		t.Fatalf("push was delivered %d times for one (user, app, date, hour, kind); want exactly 1 — "+
+			"the second SendDailySummary call should have been a no-op claimed=false return", got)
+	}
+}
+
+// TestNotificationService_SendDailySummary_DifferentHourSendsAgain is the
+// negative control for the dedupe key's grain: the scheduler works in whole
+// UTC hours (RunForHour(hour)), so two calls for the SAME user/app/date but
+// DIFFERENT hours are two distinct, legitimate sends, not a duplicate.
+func TestNotificationService_SendDailySummary_DifferentHourSendsAgain(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	pushProvider := newMockPushNotificationProvider()
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, pushProvider).WithSentNotificationClaimer(claimer)
+
+	_ = svc.RegisterDevice(ctx, userID, "token-1", entity.PlatformIOS)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("hour 9 send: unexpected error: %v", err)
+	}
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 10, false); err != nil {
+		t.Fatalf("hour 10 send: unexpected error: %v", err)
+	}
+
+	if got := len(pushProvider.sentNotifications); got != 2 {
+		t.Fatalf("push was delivered %d times across two distinct hours; want 2", got)
+	}
+}
+
+// TestNotificationService_SendDailySummary_ForceBypassesClaim pins the admin
+// ?force=true re-send path: it exists specifically to send again, so it must
+// NOT be deduped by the claim that stops everyone else.
+func TestNotificationService_SendDailySummary_ForceBypassesClaim(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	pushProvider := newMockPushNotificationProvider()
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, pushProvider).WithSentNotificationClaimer(claimer)
+
+	_ = svc.RegisterDevice(ctx, userID, "token-1", entity.PlatformIOS)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("ordinary send: unexpected error: %v", err)
+	}
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, true /* force */); err != nil {
+		t.Fatalf("forced send: unexpected error: %v", err)
+	}
+
+	if got := len(pushProvider.sentNotifications); got != 2 {
+		t.Fatalf("push was delivered %d times (ordinary + forced); want 2 — force must bypass the claim", got)
+	}
+}
+
+// TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure pins
+// the other half of Step 4's ordering: insert-first means a send that then
+// fails completely must not hold the claim forever, or that hour's summary
+// is lost for good with no record it never went out. Nothing here succeeded
+// (no Slack configured, and push.sendErr fails every device), so the claim
+// must be released — proven by claiming the SAME key again afterwards and
+// getting a real, fresh delivery.
+func TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	failingPush := newMockPushNotificationProvider()
+	failingPush.sendErr = errors.New("fcm unavailable")
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, failingPush).WithSentNotificationClaimer(claimer)
+
+	_ = svc.RegisterDevice(ctx, userID, "token-1", entity.PlatformIOS)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err == nil {
+		t.Fatal("expected the totally-failed send to return an error")
+	}
+	if got := len(failingPush.sentNotifications); got != 0 {
+		t.Fatalf("expected 0 successful deliveries, got %d", got)
+	}
+
+	// Swap in a working push provider and retry the identical key — if the
+	// claim was released, this must actually deliver.
+	workingPush := newMockPushNotificationProvider()
+	svc2 := NewNotificationService(tokenRepo, prefsRepo, workingPush).WithSentNotificationClaimer(claimer)
+	if err := svc2.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("retry after release: unexpected error: %v", err)
+	}
+	if got := len(workingPush.sentNotifications); got != 1 {
+		t.Fatalf("retry after a released claim delivered %d times; want exactly 1 — "+
+			"the claim row was not released after the total failure", got)
+	}
+}
+
+// TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure is the
+// other half of the release decision: when at least one push genuinely
+// succeeded, the claim must NOT be released, even though the call still
+// returns an error for the token that failed. Releasing here would let a
+// retry duplicate the device that already got the real notification.
+func TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	push := newMockPushNotificationProvider()
+	push.errForToken = map[string]error{"bad-token": errors.New("fcm rejected")}
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, push).WithSentNotificationClaimer(claimer)
+
+	// One token fails, one succeeds — a genuine partial failure, not a total one.
+	_ = svc.RegisterDevice(ctx, userID, "bad-token", entity.PlatformIOS)
+	_ = svc.RegisterDevice(ctx, userID, "good-token", entity.PlatformAndroid)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err == nil {
+		t.Fatal("expected an error from the one token that failed")
+	}
+	if got := len(push.sentNotifications); got != 1 {
+		t.Fatalf("expected exactly 1 successful delivery (the good token), got %d", got)
+	}
+
+	// Retry the identical key: if the claim was wrongly released, this
+	// delivers to "good-token" a second time.
+	if err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("retry: unexpected error: %v", err)
+	}
+	if got := len(push.sentNotifications); got != 1 {
+		t.Fatalf("after a retry, %d total deliveries; want still 1 — a partial failure "+
+			"must not release the claim and risk duplicating the channel that already succeeded", got)
+	}
 }
 
 func TestNotificationService_GetPreferences(t *testing.T) {
@@ -684,7 +902,7 @@ func TestNotificationService_SlackIntegration(t *testing.T) {
 			RenewalSuccessRate: 0.95,
 		}
 
-		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot)
+		err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -799,7 +1017,7 @@ func TestNotificationService_PushDeepLinkData(t *testing.T) {
 
 		appID := uuid.New()
 		snap := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
-		if err := svc.SendDailySummary(ctx, userID, "MyApp", snap); err != nil {
+		if err := svc.SendDailySummary(ctx, userID, "MyApp", snap, 9, false); err != nil {
 			t.Fatalf("unexpected: %v", err)
 		}
 		d := push.sentNotifications[0].data

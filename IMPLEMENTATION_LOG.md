@@ -5649,3 +5649,68 @@ Mutation testing: reintroducing `container_name` on `worker` fails
 fails `TestEveryRoleServiceSetsConnectionBudget` by name; dropping `QUEUE_OWNS_SYNC` from
 `scheduler` fails `TestEveryRoleServiceOwnsSync` by name. All three reverted; `git status
 --porcelain` clean before commit. See `verification.md` and `task-7-report.md`.
+
+## `sent_notifications` dedupe for daily summaries (multi-instance phase 2, task 5) — 2026-12-26
+
+Fixes the restart-resend bug `NotificationScheduler` carried over from single-instance
+operation: `checkAndSend` gated resends with a single in-memory `lastCheckedHour`, `-1`
+initially, true only for the process that set it. A redeploy mid-hour — instance A sends the
+09:00 summary to every user, dies, instance B boots with `lastCheckedHour == -1` — saw hour 9
+as "not yet checked" and sent every summary a second time. `lastCheckedHour` was also assigned
+BEFORE the send loop ran, so a crash partway through left no record of how far the batch got.
+The Redis scheduler lease does not help: A is already dead, and B holds the lease legitimately
+— it is simply ignorant of what A already sent.
+
+- Migration `000062_create_sent_notifications` — `sent_notifications`, `PRIMARY KEY (user_id,
+  app_id, sent_date, hour, kind)`, hour-grained (not day-grained) because `RunForHour(hour)` is
+  the scheduler's own unit of work. `idx_sent_notifications_sent_at` backs the retention
+  pruner only. `ExpectedSchemaVersion` → 62 in the same commit.
+- `internal/infrastructure/persistence/sent_notification_repository.go` —
+  `PostgresSentNotificationRepository.ClaimSend` (`INSERT ... ON CONFLICT (user_id, app_id,
+  sent_date, hour, kind) DO NOTHING`, `claimed := RowsAffected() == 1`, same shape as
+  `processed_webhooks.ClaimDelivery`), `ReleaseSend` (point `DELETE` by the full key), and
+  `DeleteOlderThan` (same signature as `processed_webhooks`'s, so it registers as a
+  `NamedAuditPruner`). No DB test harness in this package, same as `processed_webhooks`: the
+  SQL shape is pinned via `readRepoSource`/`funcBody` source-text guards
+  (`sent_notification_repository_test.go`), not against a real database.
+- `internal/application/service/notification_service.go` — new `SentNotificationClaimer`
+  interface (optional dependency, nil-checked like `pushProvider`/`slackNotifier`;
+  `WithSentNotificationClaimer`). `SendDailySummary` gained `hour int, force bool` parameters
+  and now: (1) claims BEFORE building/sending anything — insert-first, not insert-after, because
+  insert-after would let two instances both successfully deliver before either claims, deduping
+  nothing; (2) returns `nil` without sending if the claim was already held (restart-resend's
+  fix); (3) on a send that TOTALLY fails (neither Slack nor any push delivered), releases the
+  claim via `ReleaseSend` so a retry can actually happen — released ONLY on total failure,
+  because releasing after a partial success (e.g. Slack sent, push failed) would duplicate the
+  channel that already went out. `pushToTokens` now also returns how many pushes actually
+  succeeded (`(sent int, err error)`), which is what makes "total failure" decidable; its other
+  caller (`SendCriticalAlert`) ignores the new return value, unchanged behaviour.
+- `internal/application/scheduler/notification_scheduler.go` — `dailySummarySender`,
+  `sendDailySummaryToUser`, and `RunForHour` all thread `hour`/`force` through to
+  `SendDailySummary`. `checkAndSend`'s own ticker-driven pass always passes `force=false`; only
+  the admin trigger path may set it `true`.
+- `internal/interfaces/http/handler/admin.go` — `POST
+  /admin/notifications/daily-summary?hour=N&force=true` bypasses the claim; `force` rides in
+  the same `details` map `auditOrRefuse` persists (`AuditActionAdminTriggerSummary`), so the
+  audit row distinguishes a deliberate forced re-send from a routine, deduped trigger without a
+  second action type.
+- `cmd/server/admin_triggers.go` — `dailySummaryRunner.RunForHour` gained `force bool`; new
+  `boolParam` helper (JSON round-tripped `bool` stays a `bool`, unlike `intParam`'s
+  float64-widening case) reads `force` off the Redis-queued trigger payload.
+- `cmd/server/main.go` — wires `PostgresSentNotificationRepository` into
+  `NotificationService.WithSentNotificationClaimer` and registers it as
+  `NamedAuditPruner{Name: "sent_notifications"}`, satisfying Phase 1 Task 11's
+  every-table-pruned-or-exempt retention guard (`TestEveryTableIsEitherPrunedOrExemptWithAReason`)
+  without an exemption entry.
+
+Mutation testing (all reverted, `git status --porcelain` clean before commit):
+(a) a fake `ClaimSend` hardcoded to always return `claimed=true` makes
+`TestNotificationService_SendDailySummary_DedupesSameKey` fail: "push was delivered 2 times for
+one (user, app, date, hour, kind); want exactly 1 — the second SendDailySummary call should
+have been a no-op claimed=false return"; (b) moving the `ClaimSend` call to after the send
+(insert-after) makes the same test fail with the identical message; (c) deleting `ON CONFLICT
+(user_id, app_id, sent_date, hour, kind) DO NOTHING` from `ClaimSend`'s SQL makes
+`TestClaimSendUsesOnConflictDoNothing` fail: "ClaimSend's INSERT does not ON CONFLICT (user_id,
+app_id, sent_date, hour, kind) DO NOTHING — without the full key as the conflict target, a
+duplicate send could be admitted by a weaker constraint, or the statement could fall back to a
+read-then-write race". See `verification.md` and `task-5-report.md`.

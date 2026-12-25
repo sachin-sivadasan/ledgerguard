@@ -164,10 +164,14 @@ func TestPublishAdminTrigger_NeverDiscardsTheNextTriggerToRun(t *testing.T) {
 
 // --- the consumer -----------------------------------------------------------
 
-type fakeSummaryRunner struct{ hours []int }
+type fakeSummaryRunner struct {
+	hours  []int
+	forces []bool
+}
 
-func (f *fakeSummaryRunner) RunForHour(_ context.Context, hour int) int {
+func (f *fakeSummaryRunner) RunForHour(_ context.Context, hour int, force bool) int {
 	f.hours = append(f.hours, hour)
+	f.forces = append(f.forces, force)
 	return 7
 }
 
@@ -206,6 +210,48 @@ func TestAdminTriggerConsumer_RunsTheNamedScheduler(t *testing.T) {
 	}
 	if len(catchup.lookbacks) != 1 || catchup.lookbacks[0] != 5 {
 		t.Errorf("catchup scheduler ran with lookbacks %v, want exactly [5]", catchup.lookbacks)
+	}
+}
+
+// force must survive the Redis hop and reach RunForHour — this is what lets
+// the admin ?force=true endpoint actually bypass the sent_notifications
+// claim in the scheduler role's process, not just in the API role that
+// published it.
+func TestAdminTriggerConsumer_PassesForceThrough(t *testing.T) {
+	rdb := testRedis(t)
+	ctx := context.Background()
+
+	summary := &fakeSummaryRunner{}
+	c := newAdminTriggerConsumer(rdb).WithDailySummary(summary)
+
+	if _, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary,
+		map[string]any{"hour": 9, "force": true}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	c.drainOnce(ctx)
+
+	if len(summary.forces) != 1 || !summary.forces[0] {
+		t.Errorf("RunForHour's force = %v, want [true]", summary.forces)
+	}
+}
+
+// Omitted force must default to false — an ordinary scheduled trigger must
+// never accidentally bypass the dedupe claim.
+func TestAdminTriggerConsumer_ForceDefaultsFalse(t *testing.T) {
+	rdb := testRedis(t)
+	ctx := context.Background()
+
+	summary := &fakeSummaryRunner{}
+	c := newAdminTriggerConsumer(rdb).WithDailySummary(summary)
+
+	if _, err := publishAdminTrigger(ctx, rdb, handler.AdminTriggerKindDailySummary,
+		map[string]any{"hour": 9}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	c.drainOnce(ctx)
+
+	if len(summary.forces) != 1 || summary.forces[0] {
+		t.Errorf("RunForHour's force = %v, want [false]", summary.forces)
 	}
 }
 

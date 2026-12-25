@@ -389,8 +389,16 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 }
 
 // TriggerDailySummary triggers daily summary notifications for a given hour.
-// POST /api/v1/admin/notifications/daily-summary?hour=8
+// POST /api/v1/admin/notifications/daily-summary?hour=8&force=true
 // Defaults to current UTC hour if not specified.
+//
+// force=true bypasses the sent_notifications dedupe claim added for the
+// restart-resend bug. This endpoint exists specifically to re-send
+// deliberately, so bypassing the claim is the feature, not something to
+// guard against — but the audit record below must say whether a given call
+// was an ordinary (deduped) trigger or an operator deliberately forcing a
+// duplicate, which is why "force" rides in the same params map auditOrRefuse
+// persists rather than being a second, undifferentiated action.
 func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Request) {
 	hour := time.Now().UTC().Hour()
 	if v := r.URL.Query().Get("hour"); v != "" {
@@ -402,8 +410,18 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	force := false
+	if v := r.URL.Query().Get("force"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "force must be a boolean")
+			return
+		}
+		force = b
+	}
+
 	h.publishTrigger(w, r, AdminTriggerKindDailySummary,
-		entity.AuditActionAdminTriggerSummary, map[string]any{"hour": hour})
+		entity.AuditActionAdminTriggerSummary, map[string]any{"hour": hour, "force": force})
 }
 
 // SetReadModelBuilder adds the read model builder for admin rebuild triggers.

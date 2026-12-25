@@ -1165,3 +1165,62 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] All three mutations reverted; `git status --porcelain` clean before commit.
 - [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1636 passing subtests, 0
       failures).
+
+## Task 5: `sent_notifications` dedupe (multi-instance phase 2) — 2026-12-26
+
+- [x] **Migration `000062_create_sent_notifications`** — `PRIMARY KEY (user_id, app_id,
+      sent_date, hour, kind)`, hour-grained (matches `RunForHour(hour)`, the scheduler's own
+      unit of work), not day-grained. `idx_sent_notifications_sent_at` backs the retention
+      pruner only.
+- [x] **`ExpectedSchemaVersion` bumped to 62 in the same commit** as the migration;
+      `TestExpectedSchemaVersionMatchesTheMigrationsOnDisk` green.
+- [x] **SQL-shape guard (Step 2)** — `TestClaimSendUsesOnConflictDoNothing`,
+      `TestReleaseSendDeletesByFullKey`, `TestDeleteOlderThanDeletesFromSentNotificationsBySentAt`
+      in `sent_notification_repository_test.go`, same `readRepoSource`/`funcBody` pattern as
+      `processed_webhook_repository_test.go` — no DB harness exists in this package.
+- [x] **Behavioural dedupe test over a fake (Step 3)** —
+      `TestNotificationService_SendDailySummary_DedupesSameKey` asserts on
+      `pushProvider.sentNotifications` (the actual delivery count: 1, not 2), explicitly NOT
+      on the fake claimer's own `claimCalls`/`releaseCalls` bookkeeping — the past bug this
+      rule exists to prevent measured the claim mechanism instead of its effect.
+      `TestNotificationService_SendDailySummary_DifferentHourSendsAgain` is the negative
+      control: two different hours for the same user/app/date must both deliver (2, not 1).
+- [x] **Claim-before-send, release-only-on-total-failure (Step 4)** —
+      `TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure` proves the claim
+      is released when neither Slack nor any push succeeded, by re-claiming the identical key
+      afterwards with a working push provider and confirming a real second delivery happens.
+      `pushToTokens` now returns `(sent int, err error)` so "total failure" (0 delivered) is
+      decidable from "partial failure" (don't release — would duplicate the channel that did
+      go out).
+- [x] **`?force=true` bypasses the claim (Step 5)** —
+      `TestNotificationService_SendDailySummary_ForceBypassesClaim` (service layer),
+      `TestAdminTriggers_DailySummaryForceParam` (handler layer: force survives the
+      publish hop and the audit record's `details.force` distinguishes a forced re-send from
+      a routine one), `TestAdminTriggers_RejectsBadForceParam` (unparseable force → 400,
+      nothing published), `TestAdminTriggerConsumer_PassesForceThrough` /
+      `TestAdminTriggerConsumer_ForceDefaultsFalse` (Redis round-trip, `cmd/server`),
+      `TestNotificationScheduler_RunForHour_PassesHourAndForceThrough` /
+      `TestNotificationScheduler_CheckAndSend_NeverForces` (scheduler layer: the ticker-driven
+      pass must never force).
+- [x] **Retention pruner registered (Step 6)** — `NamedAuditPruner{Name:
+      "sent_notifications", Prune: sentNotificationRepo.DeleteOlderThan}` in `main.go`;
+      `TestEveryTableIsEitherPrunedOrExemptWithAReason` (phase 1 Task 11's discover-every-table
+      guard) green with no exemption entry needed.
+- [x] **Mutations (Step 7), all reverted, `git status --porcelain` clean before commit:**
+      (a) fake `ClaimSend` hardcoded to always return `claimed=true` →
+      `TestNotificationService_SendDailySummary_DedupesSameKey` fails: "push was delivered 2
+      times for one (user, app, date, hour, kind); want exactly 1 — the second
+      SendDailySummary call should have been a no-op claimed=false return"; (b) the `ClaimSend`
+      call moved to after the send (insert-after) → the same test fails with the identical
+      message; (c) `ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING` deleted
+      from `ClaimSend`'s SQL → `TestClaimSendUsesOnConflictDoNothing` fails: "ClaimSend's
+      INSERT does not ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING —
+      without the full key as the conflict target, a duplicate send could be admitted by a
+      weaker constraint, or the statement could fall back to a read-then-write race".
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1653 passing subtests, 0
+      failures, up from 1636 at BASE).
+- [x] Domain layer untouched (zero external dependencies preserved) — this task is entirely
+      application/infrastructure/interfaces layer.
+- [x] `deploy/cohost/docker-compose.cohost.yml` and
+      `backend/internal/infrastructure/config/deploy_guard_test.go` not touched (another
+      change queued against them, per instruction).

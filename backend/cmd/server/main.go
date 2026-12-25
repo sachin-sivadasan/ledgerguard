@@ -825,6 +825,16 @@ func run() error {
 		slackProvider := external.NewSlackNotificationProvider()
 		notificationService = notificationService.WithSlackNotifier(slackProvider)
 
+		// Restart-safe dedupe for scheduled per-user notifications (Task 5,
+		// multi-instance phase 2): a redeploy mid-hour used to resend every
+		// daily summary, because lastCheckedHour lived only in the dead
+		// process's memory. The claim lives in Postgres instead, so it
+		// survives the restart that defeated the in-memory version.
+		sentNotificationRepo := persistence.NewPostgresSentNotificationRepository(db.Pool)
+		notificationService = notificationService.WithSentNotificationClaimer(sentNotificationRepo)
+		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+			Name: "sent_notifications", Prune: sentNotificationRepo.DeleteOlderThan})
+
 		deviceHandler = handler.NewDeviceHandler(notificationService)
 		zap.L().Info("Notification service and device handler initialized")
 

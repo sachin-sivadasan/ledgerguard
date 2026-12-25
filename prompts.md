@@ -2447,3 +2447,36 @@ refusal) and the `postgres`/`redis` service-key rename to `ledgerguard-db`/`ledg
 (not just dropping `container_name`) to avoid colliding with checkoutmate's identically-named
 services on the shared network. See `task-7-report.md`, `IMPLEMENTATION_LOG.md` and
 `verification.md` for the full rationale and mutation results.
+
+## Task 5: `sent_notifications` dedupe (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 5 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-5-brief.md`
+— a `sent_notifications` table keyed `(user_id, app_id, sent_date, hour, kind)`, hour-grained
+because `RunForHour(hour)` is the scheduler's own unit of work; `ClaimSend` with an
+`ON CONFLICT ... DO NOTHING` SQL-shape guard (no DB harness in this package); a behavioural
+dedupe test over a fake asserting on send COUNT, not the fake's own claim bookkeeping;
+claim-before-send wired into `notification_service.go`, releasing the claim only on a total
+send failure; `?force=true` on the admin re-send trigger bypassing the claim, with the audit
+record distinguishing a forced re-send; a registered retention pruner (phase 1 Task 11's
+discover-every-table guard requires one); `ExpectedSchemaVersion` bumped to 62 in the same
+commit; and mutation testing on all three load-bearing invariants (claim always true, claim
+moved after send, `ON CONFLICT` clause deleted).
+
+**Improved/executed as:** the brief's required interface
+(`ClaimSend(ctx, userID, appID, sentDate, hour, kind) (claimed bool, err error)`) doesn't carry
+enough information for `NotificationService.SendDailySummary` to call it — that method had no
+`hour` or `force` parameter before this task — so `SendDailySummary`'s signature grew both,
+threaded through `dailySummarySender` (scheduler interface), `sendDailySummaryToUser`,
+`RunForHour`, the admin trigger's Redis payload (`force` via a new `boolParam` helper, mirroring
+`intParam`), and the HTTP handler's `?force=true` query param. `pushToTokens` also grew a
+`(sent int, err error)` return (previously `error` only) because "total failure" — the
+condition that must gate `ReleaseSend` — is only decidable from knowing how many pushes actually
+succeeded, not just whether the call returned an error; its only other caller
+(`SendCriticalAlert`) ignores the new count, unchanged behaviour there. A fifth test
+(`TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure`, one token failing via
+the existing mock's `errForToken`, one succeeding) was added beyond the brief's three required
+mutations, to pin the OTHER half of the release decision — that a genuine partial success must
+never trigger a release, or a retry would duplicate the channel that already got through. See
+`task-5-report.md`, `IMPLEMENTATION_LOG.md`, `DATABASE_SCHEMA.md`, `docs/ER_current.puml`,
+`TEST_PLAN.md` §29 and `verification.md` for the full rationale and mutation results.

@@ -16,7 +16,9 @@ import (
 // as a port so the per-app filter can be tested.
 // *service.NotificationService satisfies it.
 type dailySummarySender interface {
-	SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snapshot *entity.DailyMetricsSnapshot) error
+	// hour is the dedupe key's grain (see sent_notifications); force bypasses
+	// the claim for the admin ?force=true re-send path.
+	SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snapshot *entity.DailyMetricsSnapshot, hour int, force bool) error
 }
 
 // NotificationScheduler handles scheduled daily summary notifications
@@ -170,11 +172,11 @@ func (s *NotificationScheduler) checkAndSend(ctx context.Context) {
 				zap.Int("sent_to", i), zap.Int("total", len(userIDs)))
 			return
 		}
-		s.sendDailySummaryToUser(ctx, userID)
+		s.sendDailySummaryToUser(ctx, userID, currentHour, false)
 	}
 }
 
-func (s *NotificationScheduler) sendDailySummaryToUser(ctx context.Context, userID uuid.UUID) {
+func (s *NotificationScheduler) sendDailySummaryToUser(ctx context.Context, userID uuid.UUID, hour int, force bool) {
 	// Get partner account for this user
 	partnerAccount, err := s.partnerRepo.FindByUserID(ctx, userID)
 	if err != nil || partnerAccount == nil {
@@ -205,7 +207,7 @@ func (s *NotificationScheduler) sendDailySummaryToUser(ctx context.Context, user
 			continue
 		}
 
-		if err := s.notificationSvc.SendDailySummary(ctx, userID, app.Name, snapshot); err != nil {
+		if err := s.notificationSvc.SendDailySummary(ctx, userID, app.Name, snapshot, hour, force); err != nil {
 			logging.FromContext(ctx).Warn("failed to send summary for app", zap.String("app_name", app.Name), zap.String("user_id", userID.String()), zap.Error(err))
 		} else {
 			logging.FromContext(ctx).Info("sent daily summary for app", zap.String("app_name", app.Name), zap.String("user_id", userID.String()), zap.Int64("mrr_cents", snapshot.ActiveMRRCents))
@@ -226,9 +228,12 @@ func (s *NotificationScheduler) RunOnce(ctx context.Context) {
 }
 
 // RunForHour triggers daily summary for a specific UTC hour (admin/testing).
-// Returns the number of users notified.
-func (s *NotificationScheduler) RunForHour(ctx context.Context, hour int) int {
-	logging.FromContext(ctx).Info("admin trigger: running daily summary for hour", zap.Int("hour", hour))
+// force bypasses the sent_notifications dedupe claim — the admin
+// ?force=true re-send trigger's whole reason to exist. Returns the number
+// of users notified.
+func (s *NotificationScheduler) RunForHour(ctx context.Context, hour int, force bool) int {
+	logging.FromContext(ctx).Info("admin trigger: running daily summary for hour",
+		zap.Int("hour", hour), zap.Bool("force", force))
 
 	userIDs, err := s.prefsRepo.FindUsersWithDailySummaryAtHour(ctx, hour)
 	if err != nil {
@@ -243,7 +248,7 @@ func (s *NotificationScheduler) RunForHour(ctx context.Context, hour int) int {
 
 	logging.FromContext(ctx).Info("admin trigger: sending to users", zap.Int("count", len(userIDs)))
 	for _, userID := range userIDs {
-		s.sendDailySummaryToUser(ctx, userID)
+		s.sendDailySummaryToUser(ctx, userID, hour, force)
 	}
 
 	return len(userIDs)

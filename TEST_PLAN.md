@@ -1825,3 +1825,45 @@ only living in `future.md`:
 None of these are proposed test IDs yet — they need a plan, not a slot in this table — but
 leaving them undocumented here would repeat the exact gap the review found in the derivation
 itself: a guard that covers the common path and omits the other writers.
+
+## §29 `sent_notifications` dedupe for daily summaries (multi-instance phase 2, task 5) — 2026-12-26
+
+New scenarios, all green:
+
+- **Duplicate send for the identical key is deduped.**
+  `TestNotificationService_SendDailySummary_DedupesSameKey` — two `SendDailySummary` calls for
+  one `(user, app, date, hour, kind)` deliver exactly once (asserted on
+  `pushProvider.sentNotifications`, the real delivery, never on the fake claimer's own call
+  counters).
+- **Different hour is a legitimate second send (negative control).**
+  `TestNotificationService_SendDailySummary_DifferentHourSendsAgain` — same user/app/date,
+  hours 9 and 10, must deliver twice.
+- **`force=true` bypasses the claim.**
+  `TestNotificationService_SendDailySummary_ForceBypassesClaim` — an ordinary send followed by
+  a forced send for the identical key delivers twice.
+- **A totally failed send releases its claim; a partially successful one does not.**
+  `TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure` — a send where no
+  Slack is configured and every push fails errors out, then a retry with a working push
+  provider for the identical key proves the claim was released (real second delivery, not a
+  claimed=false no-op). `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure` —
+  one of two tokens fails (`mockPushNotificationProvider.errForToken`), one succeeds; a retry
+  for the identical key must NOT deliver a second time, because releasing on a partial
+  failure would duplicate the channel that already succeeded.
+- **SQL shape, no DB harness** (mirrors `processed_webhook_repository_test.go`'s pattern):
+  `TestClaimSendUsesOnConflictDoNothing`, `TestReleaseSendDeletesByFullKey`,
+  `TestDeleteOlderThanDeletesFromSentNotificationsBySentAt`.
+- **Admin `?force=true` endpoint.** `TestAdminTriggers_DailySummaryForceParam` (omitted →
+  false, explicit false, explicit true — all three checked against both the published
+  trigger params AND the audit record's `details`, since the audit row is what must
+  distinguish a forced re-send from a routine one); `TestAdminTriggers_RejectsBadForceParam`
+  (unparseable value → 400 before publish).
+- **Redis round-trip and scheduler plumbing.** `TestAdminTriggerConsumer_PassesForceThrough` /
+  `TestAdminTriggerConsumer_ForceDefaultsFalse` (`cmd/server`);
+  `TestNotificationScheduler_RunForHour_PassesHourAndForceThrough` /
+  `TestNotificationScheduler_CheckAndSend_NeverForces` (the ticker-driven pass must never
+  force, only the admin trigger path may).
+- **Retention.** `TestEveryTableIsEitherPrunedOrExemptWithAReason` (phase 1 Task 11's
+  discover-every-table guard) covers `sent_notifications` via its registered
+  `NamedAuditPruner` — no new test needed, the existing guard is what Task 5's brief required
+  satisfying.
+

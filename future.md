@@ -854,30 +854,33 @@ the marker. Closing it is one migration plus a check that no code depends on the
 backfill question is the same as 000056's and gets the same answer: a historical `'USD'` cannot
 be distinguished from the sentinel, so existing rows are not rewritten.
 
-### Recovery releases a lock by the job it names, not by the job that holds it
+### ~~Recovery releases a lock by the job it names, not by the job that holds it~~ — FIXED 2026-12-25
 
-`LockManager.ReleaseLockIfNoHeartbeat` (`backend/internal/infrastructure/queue/lock.go:134`)
-checks `heartbeatKey(jobID)` — the heartbeat of the job the sweep is *examining* — and then
-deletes `lockKey(appID, syncType)`. Those are different grains. Two `sync_jobs` rows sharing
-one `(appID, syncType)` lock key, one stale and one genuinely live, still end with the live
-one's lock deleted.
+`LockManager.ReleaseLockIfNoHeartbeat` checked `heartbeatKey(jobID)` — the heartbeat of the job
+the sweep was *examining* — and then deleted `lockKey(appID, syncType)` unconditionally. Those
+are different grains, so two `sync_jobs` rows sharing one lock key, one stale and one genuinely
+live, ended with the live one's lock deleted.
 
-**Reachable**, because `FindActiveByAppIDAndType` is a check-then-insert with no unique index
-on `sync_jobs` (see §4.5 of `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`),
-so two active rows for one app and type can exist.
+**Fixed in PR #183 (I9/I10).** The function is now
+`LockManager.ReleaseLockIfJobDead(ctx, appID, syncType, jobID, workerID) (jobDead bool, err error)`
+and its Lua compares the lock's value to the examined job's `WorkerID` before the `DEL`. A job
+with no `WorkerID` (never reached `MarkStarted`) deletes nothing: a lock we cannot prove we own
+is not ours to remove, and a genuinely stale key expires on its own `lockTTL`. `jobDead` keeps
+its original meaning — "the heartbeat was absent", not "a key was deleted" — which the rename
+and the named result now make hard to conflate again; that conflation was itself a bug once.
+Pinned by `TestReleaseLockIfJobDeadDoesNotDeleteAnotherJobsLock` and
+`TestReleaseLockIfJobDeadWithNoWorkerIDDeletesNothing`.
 
-**Parked deliberately, 2026-12-25.** Closing it is not a code change at the call site: heartbeats
-are keyed by job id and the lock's *value* is a worker id, so Redis holds no holder→job mapping
-to consult. It needs a key redesign — store the job id in the lock value, or key the heartbeat
-by the lock — which carries the same weight as the fencing work the design doc defers for the
-same reason.
+**The parking rationale was wrong, and worth recording as such.** It said closing this "needs a
+key redesign — store the job id in the lock value, or key the heartbeat by the lock — because
+Redis holds no holder→job mapping to consult". There was a mapping all along, just not in Redis:
+`entity.SyncJob.WorkerID` (`sync_job.go:51`) records the worker that took the lock, and the sweep
+is holding that row when it calls. The fix was one `GET` in a script that was already running,
+not a redesign. The lesson is the one this file keeps relearning: an item parked on "the data
+does not exist" deserves a second look for where else the data might live.
 
-**Honest scope of what phase 1 achieved here:** the window narrowed from "any recovery sweep can
-delete a live worker's lock" to "a sweep can do so only while a duplicate active job row exists
-for that app and type". It narrowed; it did not close.
-
-Found by the Task 3 implementer while running a mutation it was not asked to run, and confirmed
-by two independent reviewers.
+**Still open, and NOT fixed by this:** the steal path below has the same grain mismatch and a
+worse effect, and fencing is still absent.
 
 ### `DeleteHeartbeat`'s error is discarded after a confirmed release
 
@@ -1074,12 +1077,15 @@ remains open.
 
 `worker.go:261-268` reads the holder (a worker id), then `FindActiveByAppIDAndType` (the
 newest row), then that row's heartbeat — and never checks that the row is the job the holder
-is running. Identical to the `ReleaseLockIfNoHeartbeat` residual already parked above, but
-**worse in effect**: the sweep deletes a lock and re-enqueues, while the steal hands the lock
-to a waiting worker that starts the processor immediately.
+is running. Identical to the sweep residual above, which was
+**fixed** in PR #183 by comparing the lock's value to the examined job's `WorkerID` — the steal
+path can do the same and has not. It is also **worse in effect**: the sweep deletes a lock and
+re-enqueues, while the steal hands the lock to a waiting worker that starts the processor
+immediately.
 
-So the parked residual's framing ("phase 1 narrowed this to a sweep while a duplicate active
-row exists") is too kind: **the steal was never narrowed and was never named.**
+So the old framing of the sweep residual ("phase 1 narrowed this to a sweep while a duplicate
+active row exists") was too kind to the steal: **the steal was never narrowed and was never
+named**, and it is now the only half still open.
 
 ### Smaller, from the same review
 

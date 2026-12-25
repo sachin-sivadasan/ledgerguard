@@ -485,12 +485,22 @@ func (rs *RecoveryService) recoverStuckJobsImpl(ctx context.Context) {
 // leave the job's heartbeat and status untouched: a release this call cannot
 // confirm is not a release, and a job this call found alive is not dead just
 // because some other job's recovery decided it should be. Before this helper
-// existed, the three call sites discarded ReleaseLockIfNoHeartbeat's bool and
+// existed, the three call sites discarded ReleaseLockIfJobDead's bool and
 // ran DeleteHeartbeat + the re-enqueue path unconditionally — which, on a
 // decline, erased the live job's heartbeat and flipped its row back to pending
 // out from under its still-running worker (F:task-3-review-1).
 func (rs *RecoveryService) releaseIfDead(ctx context.Context, job *entity.SyncJob) bool {
-	noHeartbeat, err := rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
+	if job.WorkerID == "" {
+		// A job that never reached MarkStarted recorded no worker id, so
+		// nothing here can prove the lock is this job's. The release is
+		// skipped (a stale key expires on its own lockTTL); the recovery
+		// itself is not — the heartbeat check below still decides that.
+		logging.FromContext(ctx).Warn("recovery: job has no worker id; its lock will not be released, only its status recovered",
+			zap.String("job_id", job.ID.String()),
+			zap.String("job_type", job.JobType),
+			zap.String("app_id", job.AppID.String()))
+	}
+	noHeartbeat, err := rs.lockManager.ReleaseLockIfJobDead(ctx, job.AppID, job.JobType, job.ID, job.WorkerID)
 	if err != nil {
 		logging.FromContext(ctx).Error("recovery: lock release check failed; leaving job and heartbeat alone",
 			zap.String("job_id", job.ID.String()),

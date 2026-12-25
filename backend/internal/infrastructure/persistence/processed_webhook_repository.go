@@ -30,7 +30,7 @@ func NewPostgresProcessedWebhookRepository(pool *pgxpool.Pool) *PostgresProcesse
 // 1). A conflict reports RowsAffected == 0, which is claimed == false: the
 // delivery has already been processed (or is being processed right now) by
 // an earlier caller.
-func (r *PostgresProcessedWebhookRepository) ClaimDelivery(ctx context.Context, provider, deliveryID string) (bool, error) {
+func (r *PostgresProcessedWebhookRepository) ClaimDelivery(ctx context.Context, provider, deliveryID string) (claimed bool, err error) {
 	tag, err := r.pool.Exec(ctx, `
 		INSERT INTO processed_webhooks (provider, delivery_id)
 		VALUES ($1, $2)

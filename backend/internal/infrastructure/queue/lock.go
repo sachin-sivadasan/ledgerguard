@@ -122,33 +122,54 @@ func (lm *LockManager) ForceReleaseLock(ctx context.Context, appID uuid.UUID, sy
 	return lm.client.Del(ctx, key).Err()
 }
 
-// ReleaseLockIfNoHeartbeat deletes the lock for (appID, syncType) only if jobID has no
-// heartbeat, checking and deleting in one Redis round trip (Lua atomic). This is the
-// recovery-safe replacement for ForceReleaseLock: a bare check-then-delete across two
-// passes leaves a window where a worker can acquire the lock and start beating between
-// the check and the delete, and the delete then removes a live worker's lock.
+// ReleaseLockIfJobDead deletes the lock for (appID, syncType) only if jobID
+// has no heartbeat AND the lock is still held by that job's worker,
+// checking and deleting in one Redis round trip (Lua atomic). This is the
+// recovery-safe replacement for ForceReleaseLock: a bare check-then-delete
+// across two passes leaves a window where a worker can acquire the lock and
+// start beating between the check and the delete, and the delete then
+// removes a live worker's lock.
 //
-// Returns whether jobID's heartbeat was absent — i.e. whether it is safe for the
-// caller to treat the job as dead and proceed (re-enqueue it, delete its
-// heartbeat key, etc.) — NOT whether a key was actually deleted. Those two differ
-// whenever the lock had already expired or was never acquired (the job crashed
-// before AcquireLock, or its TTL lapsed): DEL then removes nothing, but the
-// heartbeat is still genuinely absent and the caller must still be told "safe to
-// proceed." An earlier version returned the raw DEL count (0 or 1) instead, and a
-// caller that started honoring the bool (recovery.go) stopped recovering exactly
-// that case — reading "nothing to delete" as "declined, heartbeat present" and
-// refusing to ever re-enqueue a stale job with no live lock.
-func (lm *LockManager) ReleaseLockIfNoHeartbeat(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID) (bool, error) {
+// The holder comparison closes the other half of the same hazard, the one
+// the heartbeat check cannot see. A lock key is (appID, syncType), not
+// (job); so after the examined job's heartbeat lapsed, a DIFFERENT job for
+// the same app and type could already hold that key, and an unconditional
+// DEL removed a live worker's lock while it was mid-rebuild. This was
+// parked once on the claim that Redis holds no holder→job mapping, which
+// was simply wrong: the lock's VALUE is the worker id, entity.SyncJob
+// carries WorkerID, and the sweep has the row in hand.
+//
+// workerID may be empty — a job that never reached MarkStarted recorded
+// none. That case deliberately DELETES NOTHING: a lock we cannot prove we
+// own is not ours to remove, and the stale key (if any) expires on its own
+// lockTTL. jobDead is still reported truthfully, so the caller still
+// re-enqueues the job; it is the delete that is skipped, not the recovery.
+//
+// jobDead reports whether jobID's heartbeat was ABSENT — i.e. whether it is
+// safe for the caller to treat the job as dead and proceed (re-enqueue it,
+// delete its heartbeat key, etc.) — and NOT whether a key was deleted.
+// Those two differ whenever the lock had already expired, was never
+// acquired, or now belongs to someone else: the DEL then removes nothing,
+// but the heartbeat is still genuinely absent and the caller must still be
+// told "safe to proceed". An earlier version returned the raw DEL count,
+// and a caller that started honoring the bool (recovery.go) stopped
+// recovering exactly that case — reading "nothing to delete" as "declined,
+// heartbeat present" and refusing to ever re-enqueue a stale job with no
+// live lock. The name says jobDead, and the result is named, so the two
+// meanings cannot be quietly conflated again.
+func (lm *LockManager) ReleaseLockIfJobDead(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID, workerID string) (jobDead bool, err error) {
 	lKey := lockKey(appID, syncType)
 	hKey := heartbeatKey(jobID)
 	script := redis.NewScript(`
-		if redis.call("EXISTS", KEYS[2]) == 0 then
-			redis.call("DEL", KEYS[1])
-			return 1
+		if redis.call("EXISTS", KEYS[2]) ~= 0 then
+			return 0
 		end
-		return 0
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			redis.call("DEL", KEYS[1])
+		end
+		return 1
 	`)
-	result, err := script.Run(ctx, lm.client, []string{lKey, hKey}).Int()
+	result, err := script.Run(ctx, lm.client, []string{lKey, hKey}, workerID).Int()
 	if err != nil {
 		return false, fmt.Errorf("failed to conditionally release lock %s: %w", lKey, err)
 	}

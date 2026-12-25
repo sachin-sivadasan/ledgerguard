@@ -35,12 +35,12 @@ func TestRecoveryDoesNotReleaseALockWhoseJobIsAlive(t *testing.T) {
 		t.Fatalf("Heartbeat failed: %v", err)
 	}
 
-	released, err := lm.ReleaseLockIfNoHeartbeat(ctx, appID, "full_sync", jobID)
+	released, err := lm.ReleaseLockIfJobDead(ctx, appID, "full_sync", jobID, "worker-1")
 	if err != nil {
-		t.Fatalf("ReleaseLockIfNoHeartbeat failed: %v", err)
+		t.Fatalf("ReleaseLockIfJobDead failed: %v", err)
 	}
 	if released {
-		t.Fatal("expected ReleaseLockIfNoHeartbeat to report no release when heartbeat exists")
+		t.Fatal("expected ReleaseLockIfJobDead to report no release when heartbeat exists")
 	}
 
 	holder, err := lm.GetLockHolder(ctx, appID, "full_sync")
@@ -70,12 +70,14 @@ func TestRecoveryReleasesAnOrphanedLock(t *testing.T) {
 		t.Fatal("expected lock to be acquired")
 	}
 
-	released, err := lm.ReleaseLockIfNoHeartbeat(ctx, appID, "full_sync", jobID)
+	// "dead-worker" is the holder the lock actually carries: the release is
+	// now conditional on owning it, not only on the heartbeat being gone.
+	released, err := lm.ReleaseLockIfJobDead(ctx, appID, "full_sync", jobID, "dead-worker")
 	if err != nil {
-		t.Fatalf("ReleaseLockIfNoHeartbeat failed: %v", err)
+		t.Fatalf("ReleaseLockIfJobDead failed: %v", err)
 	}
 	if !released {
-		t.Fatal("expected ReleaseLockIfNoHeartbeat to release an orphaned lock")
+		t.Fatal("expected ReleaseLockIfJobDead to release an orphaned lock")
 	}
 
 	holder, err := lm.GetLockHolder(ctx, appID, "full_sync")
@@ -95,7 +97,7 @@ func TestRecoveryReleasesAnOrphanedLock(t *testing.T) {
 // worker, assert it survives RecoverOnStartup) was tried first and does NOT catch
 // the call-site mutation: RecoverOnStartup's own pass 1 filters any job whose
 // heartbeat is already present into aliveCount and never adds it to staleJobs, so
-// pass 2 — the loop containing the ReleaseLockIfNoHeartbeat / ForceReleaseLock
+// pass 2 — the loop containing the ReleaseLockIfJobDead / ForceReleaseLock
 // call — never runs for that job at all, in either the fixed or the mutated
 // code. Reverting the call site to ForceReleaseLock and rerunning that version
 // still passed, confirming it pins nothing about the call site. That finding is
@@ -116,7 +118,7 @@ func TestRecoveryReleasesAnOrphanedLock(t *testing.T) {
 //     exists. Its lock — acquired before RecoverOnStartup runs, modeling the live
 //     worker already holding it — must survive, AND (review round 1, Finding 1)
 //     jobB's heartbeat must still exist and jobB must NOT be re-enqueued: before
-//     this fix, all three call sites discarded ReleaseLockIfNoHeartbeat's bool and
+//     this fix, all three call sites discarded ReleaseLockIfJobDead's bool and
 //     ran DeleteHeartbeat + reEnqueueJob unconditionally, so even though the lock
 //     itself survived, the decline was silently followed by erasing jobB's
 //     heartbeat and flipping its row to pending — which every other heartbeat-keyed
@@ -332,7 +334,7 @@ func TestRecoverOnStartupDoesNotFailAChildJobWhoseJobIsAlive(t *testing.T) {
 //
 // Review round 1, Finding 2, asked for a test proving recoverStuckJobs:230 is
 // pinned the way RecoverOnStartup:98/104 now are — i.e. one that goes red when
-// :230 is reverted from ReleaseLockIfNoHeartbeat to ForceReleaseLock. That test
+// :230 is reverted from ReleaseLockIfJobDead to ForceReleaseLock. That test
 // is deliberately NOT included here, and here is why, checked empirically
 // (see the mutation note in the commit body):
 //
@@ -361,7 +363,7 @@ func TestRecoverOnStartupDoesNotFailAChildJobWhoseJobIsAlive(t *testing.T) {
 // Net effect: for recoverStuckJobs, :226 and :230 check the same heartbeat key
 // for the same job with no reachable intervening state change in a
 // single-threaded, deterministic test — so ForceReleaseLock and
-// ReleaseLockIfNoHeartbeat are OBSERVATIONALLY EQUIVALENT there under any test
+// ReleaseLockIfJobDead are OBSERVATIONALLY EQUIVALENT there under any test
 // this package can write without either (a) real concurrent goroutines racing
 // against miniredis (flaky, and would prove a specific timing won, not the
 // absence of the bug) or (b) adding a test-only seam to recoverStuckJobs
@@ -394,6 +396,9 @@ func TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob(t *testing.T) {
 		Status:           entity.SyncJobStatusProcessing,
 		CreatedAt:        startedAt,
 		StartedAt:        &startedAt,
+		// The row records which worker took the lock — that is what makes
+		// releasing it provably safe (and what the sweep now passes).
+		WorkerID: "dead-worker",
 	}
 	repo.jobs[deadJob.ID] = deadJob
 
@@ -476,5 +481,79 @@ func TestRecoverStuckJobsDoesNotReleaseALockWhoseJobIsAlive(t *testing.T) {
 	}
 	if aliveJob.Status != entity.SyncJobStatusProcessing {
 		t.Fatalf("recoverStuckJobs changed a live job's status to %q", aliveJob.Status)
+	}
+}
+
+// TestReleaseLockIfJobDeadDoesNotDeleteAnotherJobsLock is the half the
+// heartbeat check cannot see. The lock key is (appID, syncType), NOT
+// (job) — so once the examined job's heartbeat has lapsed, a DIFFERENT job
+// for the same app and type can already hold that key, and the old
+// unconditional DEL removed a live worker's lock while it was mid-rebuild.
+//
+// jobDead must still be true (the examined job IS dead, and the caller must
+// still re-enqueue it) while the live holder's lock survives untouched —
+// those two meanings were conflated once already, which is why the result
+// is named.
+func TestReleaseLockIfJobDeadDoesNotDeleteAnotherJobsLock(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+
+	appID := uuid.New()
+	deadJobID := uuid.New()
+
+	// The successor job took the lock after the dead one's heartbeat lapsed.
+	if ok, err := lm.AcquireLock(ctx, appID, "full_sync", "successor-worker"); err != nil || !ok {
+		t.Fatalf("AcquireLock: ok=%v err=%v", ok, err)
+	}
+
+	jobDead, err := lm.ReleaseLockIfJobDead(ctx, appID, "full_sync", deadJobID, "dead-worker")
+	if err != nil {
+		t.Fatalf("ReleaseLockIfJobDead: %v", err)
+	}
+	if !jobDead {
+		t.Error("jobDead = false; the examined job has no heartbeat and must still be recoverable — " +
+			"this bool means \"the heartbeat was absent\", not \"a key was deleted\"")
+	}
+
+	holder, err := lm.GetLockHolder(ctx, appID, "full_sync")
+	if err != nil {
+		t.Fatalf("GetLockHolder: %v", err)
+	}
+	if holder != "successor-worker" {
+		t.Fatalf("the sweep deleted a lock it never owned: holder = %q, want %q — a live worker "+
+			"for this app is now unlocked mid-rebuild", holder, "successor-worker")
+	}
+}
+
+// A job that never reached MarkStarted recorded no worker id. There is then
+// nothing that can prove the lock is its, so the release deletes NOTHING —
+// a lock we cannot prove we own is not ours to remove, and a genuinely
+// stale key expires on its own lockTTL. The recovery itself still proceeds:
+// jobDead stays true.
+func TestReleaseLockIfJobDeadWithNoWorkerIDDeletesNothing(t *testing.T) {
+	_, client := setupMiniredis(t)
+	ctx := context.Background()
+	lm := NewLockManager(client)
+
+	appID := uuid.New()
+	if ok, err := lm.AcquireLock(ctx, appID, "full_sync", "some-worker"); err != nil || !ok {
+		t.Fatalf("AcquireLock: ok=%v err=%v", ok, err)
+	}
+
+	jobDead, err := lm.ReleaseLockIfJobDead(ctx, appID, "full_sync", uuid.New(), "")
+	if err != nil {
+		t.Fatalf("ReleaseLockIfJobDead: %v", err)
+	}
+	if !jobDead {
+		t.Error("jobDead = false; a job with no worker id is still recoverable — only the DELETE is skipped")
+	}
+
+	holder, err := lm.GetLockHolder(ctx, appID, "full_sync")
+	if err != nil {
+		t.Fatalf("GetLockHolder: %v", err)
+	}
+	if holder != "some-worker" {
+		t.Fatalf("a lock was deleted on behalf of a job with no worker id: holder = %q, want %q", holder, "some-worker")
 	}
 }

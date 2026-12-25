@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/alicebob/miniredis/v2/server"
+	"github.com/google/uuid"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 )

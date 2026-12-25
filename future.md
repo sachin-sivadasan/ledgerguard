@@ -803,23 +803,32 @@ same total lives.
 Until then the honest interim is to make the native path *say* it is mixed, rather than
 labelling a cross-currency sum with one currency.
 
-### 3. Conversion cannot reach before 2024-01-01
+### 3. ~~Conversion cannot reach before 2024-01-01~~ — PARTLY CLOSED 2026-12-25
 
-`fxRateFloorDate` is 2024-01-01 and `fx_rates` holds nothing earlier. `ConvertFlow` prices each
-earnings row at its own transaction date, so **one pre-2024 charge 503s the whole earnings
-report** — a partner with four years of history cannot see any converted earnings at all, and
-the error does not say which row caused it.
+**The floor is now 2005**, pinned by `TestFXRateScheduler_DefaultFloorPredatesShopify`, which
+fails both if it is narrowed past Shopify's 2006 founding and if it is widened before the euro
+existed in 1999 (ECB has nothing to serve earlier). The existing floor test injected its own
+value, so nothing had pinned the shipped constant — which is how 2024 went unnoticed.
 
-Three options, in increasing cost:
-- extend the floor (Frankfurter serves ECB data back to 1999; it is one longer backfill
-  request per pair, bounded by the table's size, which is trivial);
-- convert what can be converted and mark the rest unconverted per row — this is the only
-  option that stays honest for a date genuinely outside any rate source;
-- report *which* rows are unreachable in the 503 body, so the user can at least narrow the
-  range themselves.
+Was: `fxRateFloorDate` was 2024-01-01 and `fx_rates` held nothing earlier. `ConvertFlow` prices
+each earnings row at its own transaction date, so **one pre-2024 charge 503'd the whole earnings
+report** — a partner with four years of history could not see any converted earnings at all.
 
-The first is nearly free and should probably just be done; it only moves the cliff rather than
-removing it, which is why the second exists.
+**On-demand fetching was considered and rejected.** Pulling a missing rate at request time would
+put an external API call back on the request path, which ADR-067 forbids precisely so a
+Frankfurter outage costs staleness rather than a failed page. It also buys little: the backfill
+is **one time-series request per pair whatever the range**, weekends and holidays are absent from
+the response rather than padded, and the table is append-only so a re-run inserts nothing. 2005 is
+roughly 5,500 rows per pair, fetched once.
+
+**Still open, and the reason this is only partly closed:** widening moves the cliff rather than
+removing it. A date genuinely outside any rate source still fails the entire report.
+- **Convert what can be converted and mark the rest unconverted per row.** The only option that
+  stays honest for an unreachable date. Per-row `rateDate` already exists on `earningsCharge`,
+  so the shape is there — the row would carry an empty basis and render unlabelled, which
+  `formatMoneyCents` already does correctly.
+- **Name the unreachable rows in the 503 body**, so the user can narrow the range themselves
+  rather than guessing. Cheap, and strictly better than today's opaque failure.
 
 ### 4. (smaller) A settlement currency outside the list 503s
 

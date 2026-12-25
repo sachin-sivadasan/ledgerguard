@@ -472,3 +472,32 @@ func TestFXRateScheduler_SyncsExactlyTheDerivedPairSet(t *testing.T) {
 		}
 	}
 }
+
+// The DEFAULT floor must predate any Shopify partner's history.
+//
+// TestFXRateScheduler_FirstRunStartsFromConfiguredFloor injects its own floor,
+// so it passes whatever the constant says — nothing pinned the shipped value.
+// That mattered: the floor was 2024-01-01, and because the earnings report
+// converts each charge at its own transaction date and stops on the first row
+// that fails, ONE pre-2024 charge returned ErrRateUnavailable and 503'd the
+// whole report. A partner whose history predates the floor saw no converted
+// earnings at all.
+//
+// Shopify was founded in 2006, so a floor at or before then cannot be too late
+// for anyone. Widening costs almost nothing — one time-series request per pair
+// regardless of range, ~250 rows per pair per year, appended once.
+func TestFXRateScheduler_DefaultFloorPredatesShopify(t *testing.T) {
+	shopifyFounded := day(2006, 1, 1)
+
+	if fxRateFloorDate.After(shopifyFounded) {
+		t.Errorf("default floor is %s, which is after Shopify's 2006 founding.\n"+
+			"Any partner with earlier history gets ErrRateUnavailable on their oldest "+
+			"charge, and the earnings report 503s entirely rather than degrading.",
+			fxRateFloorDate.Format("2006-01-02"))
+	}
+	if fxRateFloorDate.Year() < 1999 {
+		t.Errorf("default floor is %s, before the euro existed (1999) — ECB has no "+
+			"reference rates to serve, so the backfill would fetch nothing for those years",
+			fxRateFloorDate.Format("2006-01-02"))
+	}
+}

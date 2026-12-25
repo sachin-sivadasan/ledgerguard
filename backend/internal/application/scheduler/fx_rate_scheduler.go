@@ -17,7 +17,25 @@ import (
 // for a pair is the same request however many times it is re-run, and a
 // restart mid-backfill resumes from whatever the (idempotent) UpsertBatch
 // already accepted rather than from a different, clock-dependent window.
-var fxRateFloorDate = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+//
+// 2005, widened from 2024-01-01 on 2026-12-25. The narrower floor meant a
+// single charge older than it returned ErrRateUnavailable, and the earnings
+// report stops on the first row that fails — so one pre-2024 transaction
+// produced a 503 for the WHOLE report, and a partner whose Shopify history
+// predates 2024 could not see converted earnings at all.
+//
+// Widening is close to free and that is why it is this wide: the backfill and
+// the daily job are the same watermark-driven code path (one time-series
+// request per pair, however long the range), weekends and holidays are absent
+// from the response rather than padded, and the table is append-only so a
+// re-run inserts nothing new. Roughly 250 rows per pair per year — about 5,500
+// rows per pair for two decades, fetched once.
+//
+// 2005 rather than the earliest transaction date: that date is per-app and
+// would make the floor a query result, so the "same request every time"
+// property above would be lost. A constant that predates Shopify's 2006
+// founding cannot be too late for any partner.
+var fxRateFloorDate = time.Date(2005, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // fxRatePairs is the set of pairs synced, DERIVED from the product's
 // settlement and display currencies rather than listed here (currency.SyncPairs).

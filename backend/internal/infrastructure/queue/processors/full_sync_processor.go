@@ -59,11 +59,29 @@ const (
 	// that can actually happen concurrently.
 	maxConcurrentWavesPerOrg = plannedInstances * fullSyncWorkersPerInstance // = 3
 
-	// singleAppWaveDurationAtN1 is the real, observed baseline this task
-	// starts from: the phase 2/3 spec's own worked example of how long one
-	// app's status_sync wave (one Partner API call per subscription,
-	// serially, status_processor.go:98) takes for a large app against the
-	// PER-PROCESS limiter that existed before task 10.
+	// singleAppWaveDurationAtN1 is how long one app's status_sync wave (one
+	// Partner API call per subscription, serially, status_processor.go:98)
+	// is ASSUMED to take for a large app against the PER-PROCESS limiter
+	// that existed before task 10.
+	//
+	// ⚠ IT HAS NEVER BEEN MEASURED. Corrected 2026-12-26: an earlier version
+	// of this comment called it "the real, observed baseline", and ADR-080
+	// said it was measured against the pre-task-10 limiter. Neither is true.
+	// Its only source is one illustrative sentence in the planning document
+	// (docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md:187
+	// — "a wave that took 40 minutes at N=1 can exceed 2h at N=3"), written
+	// to explain the SHAPE of the problem, with no benchmark, log or profile
+	// behind it. It then travelled spec → task report → ADR → this comment,
+	// gaining the word "observed" on the way. Everything below multiplies it,
+	// so the arithmetic is internally consistent and rests on an unverified
+	// number.
+	//
+	// This is a worse risk than the staleness noted further down: a stale
+	// baseline was once right, an unmeasured one may never have been. The
+	// first instrumented nightly (metrics.Registry.FullSyncDuration, added in
+	// task 8, now scrapable from the worker role) replaces it with a real
+	// figure — until then treat 6h as an engineering guess sized to fail
+	// safe, not as a derived bound.
 	singleAppWaveDurationAtN1 = 40 * time.Minute
 
 	// worstCaseContendedWaveDuration: with the fleet-wide bucket, the LAST of

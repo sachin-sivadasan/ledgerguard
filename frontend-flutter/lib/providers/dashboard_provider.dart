@@ -298,6 +298,24 @@ class DashboardProvider extends ChangeNotifier {
   /// Explains why the forecast is unavailable in live mode (e.g. insufficient snapshots).
   String? get forecastError => _forecastError;
 
+  /// The NATIVE currency of the forecast figures — the forecast endpoint's
+  /// own `currency`, never [currency].
+  ///
+  /// The forecast is excluded from conversion by design (ADR-067 section 7),
+  /// so with INR selected it is still native. Formatting it with [currency]
+  /// put a ₹ in front of dollars.
+  String get forecastCurrency => _liveForecast?.currency ?? '';
+
+  /// True when the KPI figures on this dashboard were currency-CONVERTED.
+  ///
+  /// Read from the conversion basis the API returns, not from the requested
+  /// preference: a request can ask for INR and get native figures back only
+  /// by 503'ing, so a non-empty basis is the one signal that the numbers on
+  /// screen are not the stored ones. Used to mark the surfaces that are
+  /// NOT converted (forecast, MRR trend) so they are not read as if they
+  /// were.
+  bool get isCurrencyConverted => rateDate.isNotEmpty;
+
   /// Real period-over-period trend for a KPI card: a signed "%" label + whether it's a
   /// GOOD move (green). Null when there's no live delta (demo mode or a KPI without one) —
   /// the card then shows no badge rather than a stale hardcoded one. Risk is inverted: a

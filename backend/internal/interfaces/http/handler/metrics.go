@@ -357,6 +357,13 @@ func (h *MetricsHandler) GetMetricsTrend(w http.ResponseWriter, r *http.Request)
 	}
 
 	resp := map[string]any{
+		// The NATIVE currency of every *_cents field in these snapshots.
+		// The trend endpoint does not honour ?display_currency= -- like the
+		// forecast it is a series, and converting a series at one rate
+		// misstates every point but the last (ADR-067 section 7). Reported
+		// so the chart can say what it is plotting rather than inheriting
+		// the dashboard's converted label.
+		"currency":    latestSnapshotCurrency(snapshots),
 		"granularity": granularity.String(),
 		"data_points": len(data),
 		"snapshots":   data,

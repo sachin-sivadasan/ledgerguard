@@ -248,7 +248,9 @@ class _DashboardScreenState extends State<DashboardScreen>
                 children: [
                   if (activeWidgets.contains('mrr_trend'))
                     LgCard(
-                      title: 'MRR Trend (12 months)',
+                      title: dp.isCurrencyConverted
+                          ? 'MRR Trend (12 months) — native'
+                          : 'MRR Trend (12 months)',
                       child: SizedBox(
                         height: 200,
                         child: _MrrChart(snapshots: dp.mrrTrend),
@@ -274,7 +276,9 @@ class _DashboardScreenState extends State<DashboardScreen>
                     Expanded(
                       flex: 2,
                       child: LgCard(
-                        title: 'MRR Trend (12 months)',
+                        title: dp.isCurrencyConverted
+                            ? 'MRR Trend (12 months) — native'
+                            : 'MRR Trend (12 months)',
                         child: SizedBox(
                           height: 250,
                           child: _MrrChart(snapshots: dp.mrrTrend),
@@ -530,23 +534,46 @@ class _Legend extends StatelessWidget {
   }
 }
 
+/// Shown on every dashboard surface that is NOT currency-converted, while a
+/// conversion is active on the KPI cards.
+///
+/// C3: the forecast and the MRR trend are series, and ADR-067 section 7
+/// excludes both from `?display_currency=` — one rate applied to a series
+/// extrapolates FX drift as revenue growth. They were rendered unmarked
+/// beside converted headline cards, the forecast even borrowing the
+/// converted currency's symbol.
+///
+/// Marked rather than hidden: a display preference must not change WHICH
+/// data you can see (the same rule that rejected routing the dashboard to
+/// /metrics/latest when converting). Native figures are still true figures;
+/// they just have to say which currency they are in.
+const String kNotConvertedNote = 'Shown in the native currency — not converted.';
+
 class _ForecastCard extends StatelessWidget {
   final DashboardProvider dp;
   final ThemeData theme;
   const _ForecastCard({required this.dp, required this.theme});
 
-  /// Formats in the currency the dashboard reported — "" renders unlabelled.
+  /// Formats in the forecast's OWN currency — "" renders unlabelled.
   ///
-  /// The '\$' hardcoded here rendered every partner's forecast in dollars
-  /// regardless of what they were actually paid in.
+  /// NOT [dp.currency]: that is the DISPLAY currency of the KPI cards above,
+  /// and the forecast endpoint is deliberately excluded from conversion
+  /// (ADR-067 section 7 — fed converted figures it extrapolates FX drift as
+  /// revenue growth). Using it meant a user with INR selected saw a
+  /// native-USD forecast rendered as ₹.
+  ///
+  /// Before that, a hardcoded '\$' rendered every partner's forecast in
+  /// dollars regardless of what they were actually paid in.
   String _money(double dollars) =>
-      formatMoneyCentsWhole((dollars * 100).round(), dp.currency);
+      formatMoneyCentsWhole((dollars * 100).round(), dp.forecastCurrency);
 
   @override
   Widget build(BuildContext context) {
     final f = dp.nextMonthForecast;
     return LgCard(
-      title: 'Forecast (Next Month)',
+      title: dp.isCurrencyConverted
+          ? 'Forecast (Next Month) — native'
+          : 'Forecast (Next Month)',
       child: f == null
           ? Text(
               dp.forecastError ??
@@ -569,6 +596,19 @@ class _ForecastCard extends StatelessWidget {
                   'Range: ${_money(f.pessimisticDollars)} – ${_money(f.optimisticDollars)}',
                   style: theme.textTheme.bodySmall,
                 ),
+                // Says so in the card, not only in the title: the KPI cards
+                // directly above carry a converted figure and a "Converted
+                // at the rate of…" line, so an unmarked card beside them
+                // reads as converted too.
+                if (dp.isCurrencyConverted) ...[
+                  const SizedBox(height: LgSpacing.s200),
+                  Text(
+                    kNotConvertedNote,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: LgColors.textSecondary,
+                    ),
+                  ),
+                ],
               ],
             ),
     );

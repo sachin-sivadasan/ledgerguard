@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 )
 
 // metricsByPeriodDisplayFixture mirrors metricsDisplayFixture (used for
@@ -395,5 +397,50 @@ func TestGetMetricsByPeriod_MixedCurrencySubscriptionsNativeStill200(t *testing.
 	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-12-01&end=2026-12-25", app, account))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for the native (unconverted) path, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// fakeTrendProvider serves a fixed snapshot series.
+type fakeTrendProvider struct {
+	snapshots []*entity.DailyMetricsSnapshot
+}
+
+func (f *fakeTrendProvider) GetTrendSnapshots(_ context.Context, _ uuid.UUID, _, _ time.Time, _ valueobject.Granularity) ([]*entity.DailyMetricsSnapshot, error) {
+	return f.snapshots, nil
+}
+
+// C3, second half: the MRR trend is a SERIES and is never converted (one rate
+// would misstate every point but the last, ADR-067 section 7). It therefore
+// has to report its own native currency, so the chart can say what it plots
+// rather than inheriting the dashboard's converted label.
+//
+// The LATEST snapshot's currency wins; the two below disagree.
+func TestGetMetricsTrend_ReportsItsOwnNativeCurrency(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	h := NewMetricsHandler(&mockMetricsAggregator{}, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetTrendProvider(&fakeTrendProvider{snapshots: []*entity.DailyMetricsSnapshot{
+		{ID: uuid.New(), AppID: app.ID, Date: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Currency: "USD", ActiveMRRCents: 1000},
+		{ID: uuid.New(), AppID: app.ID, Date: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), Currency: "EUR", ActiveMRRCents: 2000},
+	}})
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsTrend(rec, metricsRequest(t, "/api/v1/apps/x/metrics/trend?display_currency=INR", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	v, present := resp["currency"]
+	if !present {
+		t.Fatalf("trend response carries no currency: %s", rec.Body.String())
+	}
+	if v != "EUR" {
+		t.Errorf("currency = %v, want the LATEST snapshot's EUR even with display_currency=INR: "+
+			"the trend never converts", v)
 	}
 }

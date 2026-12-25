@@ -213,3 +213,117 @@ func (m *mockAppRepoForForecast) FindByWebhookTokenHash(context.Context, string)
 func (m *mockAppRepoForForecast) SetWebhookTokenHash(context.Context, uuid.UUID, string) error {
 	return nil
 }
+
+// C3: the forecast endpoint is deliberately excluded from ?display_currency=
+// (ADR-067 section 7), so its figures are always NATIVE -- and it has to say
+// so. Without this field the Flutter card formatted the forecast with the
+// DASHBOARD's currency, so a user with INR selected saw a native-USD
+// forecast rendered as rupees.
+//
+// The LATEST snapshot's currency wins: the two below disagree, so a mutant
+// taking the first would fail.
+func TestForecastHandler_ReportsTheNativeCurrencyOfItsSnapshots(t *testing.T) {
+	userID := uuid.New()
+	partnerID := uuid.New()
+	appID := uuid.New()
+	app := &entity.App{ID: appID, PartnerAccountID: partnerID, Name: "Test App"}
+
+	snapshots := make([]*entity.DailyMetricsSnapshot, 120)
+	for i := range snapshots {
+		cur := "USD"
+		if i == len(snapshots)-1 {
+			cur = "EUR"
+		}
+		snapshots[i] = &entity.DailyMetricsSnapshot{
+			ID: uuid.New(), AppID: appID, Currency: cur,
+			Date: time.Now().AddDate(0, 0, -120+i), ActiveMRRCents: 500000 + int64(i)*1000,
+		}
+	}
+
+	h := NewForecastHandler(
+		&mockSnapshotRepoForForecast{snapshots: snapshots},
+		&mockAppRepoForForecast{app: app},
+		&mockPartnerRepoForForecast{account: &entity.PartnerAccount{ID: partnerID, UserID: userID}},
+	)
+
+	req := httptest.NewRequest("GET", "/api/v1/apps/"+appID.String()+"/forecast", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("appID", appID.String())
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(middleware.SetUserContext(req.Context(), &entity.User{ID: userID}))
+
+	w := httptest.NewRecorder()
+	h.GetForecast(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	v, present := resp["currency"]
+	if !present {
+		t.Fatalf("forecast response carries no currency: %s", w.Body.String())
+	}
+	if v != "EUR" {
+		t.Errorf("currency = %v, want EUR (the LATEST snapshot's)", v)
+	}
+
+	// Asking for a display currency must change NOTHING here: this endpoint
+	// does not convert, and must not relabel either.
+	req2 := httptest.NewRequest("GET", "/api/v1/apps/"+appID.String()+"/forecast?display_currency=INR", nil)
+	rctx2 := chi.NewRouteContext()
+	rctx2.URLParams.Add("appID", appID.String())
+	req2 = req2.WithContext(context.WithValue(req2.Context(), chi.RouteCtxKey, rctx2))
+	req2 = req2.WithContext(middleware.SetUserContext(req2.Context(), &entity.User{ID: userID}))
+
+	w2 := httptest.NewRecorder()
+	h.GetForecast(w2, req2)
+	var resp2 map[string]any
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp2["currency"] != "EUR" {
+		t.Errorf("currency = %v with display_currency=INR, want EUR: the forecast never converts", resp2["currency"])
+	}
+}
+
+// Snapshots that record no currency report "" -- never a guessed USD.
+func TestForecastHandler_UnknownCurrencyIsEmptyNotUSD(t *testing.T) {
+	userID := uuid.New()
+	partnerID := uuid.New()
+	appID := uuid.New()
+	app := &entity.App{ID: appID, PartnerAccountID: partnerID, Name: "Test App"}
+
+	snapshots := make([]*entity.DailyMetricsSnapshot, 120)
+	for i := range snapshots {
+		snapshots[i] = &entity.DailyMetricsSnapshot{
+			ID: uuid.New(), AppID: appID,
+			Date: time.Now().AddDate(0, 0, -120+i), ActiveMRRCents: 500000 + int64(i)*1000,
+		}
+	}
+
+	h := NewForecastHandler(
+		&mockSnapshotRepoForForecast{snapshots: snapshots},
+		&mockAppRepoForForecast{app: app},
+		&mockPartnerRepoForForecast{account: &entity.PartnerAccount{ID: partnerID, UserID: userID}},
+	)
+
+	req := httptest.NewRequest("GET", "/api/v1/apps/"+appID.String()+"/forecast", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("appID", appID.String())
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(middleware.SetUserContext(req.Context(), &entity.User{ID: userID}))
+
+	w := httptest.NewRecorder()
+	h.GetForecast(w, req)
+
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["currency"] != "" {
+		t.Errorf("currency = %v, want \"\" when the snapshots do not say", resp["currency"])
+	}
+}

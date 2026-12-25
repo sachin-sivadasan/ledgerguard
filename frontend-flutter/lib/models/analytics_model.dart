@@ -146,15 +146,27 @@ class ForecastResult {
   final int dataPointsUsed;
   final List<ForecastPoint> points;
 
+  /// The NATIVE currency these figures are denominated in, or '' when the
+  /// API does not know. Never the dashboard's display currency.
+  ///
+  /// The forecast endpoint is deliberately excluded from `?display_currency=`
+  /// conversion (ADR-067 section 7: fed converted figures it extrapolates FX
+  /// drift as revenue growth), so the forecast card must not borrow the
+  /// dashboard's label — with INR selected that rendered a native-USD
+  /// forecast as rupees.
+  final String currency;
+
   const ForecastResult({
     required this.model,
     required this.dataPointsUsed,
     required this.points,
+    this.currency = '',
   });
 
   factory ForecastResult.fromJson(Map<String, dynamic> json) {
     return ForecastResult(
       model: json['model'] as String? ?? 'linear',
+      currency: json['currency'] as String? ?? '',
       dataPointsUsed: json['data_points_used'] as int? ?? 0,
       // whereType drops points with no usable date rather than dating them
       // today — see ForecastPoint.fromJson.

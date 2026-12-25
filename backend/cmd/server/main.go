@@ -348,11 +348,12 @@ func run() error {
 			zap.L().Info("Review scraper initialized for sync")
 		}
 
-		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo)
 		// SyncService has no lock manager (ADR-073). While the queue owns
 		// syncing, this legacy route must refuse rather than race the
-		// queue's locked path for the same app.
-		syncHandler = syncHandler.WithQueueEnabled(cfg.Queue.Enabled)
+		// queue's locked path for the same app. QueueOwnsSync is a required
+		// argument precisely so this cannot be forgotten.
+		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo,
+			handler.QueueOwnsSync(cfg.Queue.Enabled))
 		zap.L().Info("Sync handler initialized")
 
 		// Initialize and start scheduler (skip if queue-based sync is enabled)

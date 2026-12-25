@@ -222,7 +222,7 @@ func TestSyncHandler_SyncAllApps_Success(t *testing.T) {
 	ledger := &mockSyncLedgerRebuilder{}
 
 	syncService := service.NewSyncService(fetcher, txRepo, appRepo, partnerRepo, decryptor, ledger)
-	handler := NewSyncHandler(syncService, partnerRepo, appRepo)
+	handler := NewSyncHandler(syncService, partnerRepo, appRepo, false)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", nil)
 	user := &entity.User{ID: partnerAccount.UserID, Role: valueobject.RoleOwner}
@@ -248,7 +248,7 @@ func TestSyncHandler_SyncAllApps_Success(t *testing.T) {
 }
 
 func TestSyncHandler_SyncAllApps_NoUser(t *testing.T) {
-	handler := NewSyncHandler(nil, nil, nil)
+	handler := NewSyncHandler(nil, nil, nil, false)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", nil)
 	rec := httptest.NewRecorder()
@@ -261,7 +261,7 @@ func TestSyncHandler_SyncAllApps_NoUser(t *testing.T) {
 
 func TestSyncHandler_SyncAllApps_NoPartnerAccount(t *testing.T) {
 	partnerRepo := &mockSyncPartnerRepo{err: persistence.ErrPartnerAccountNotFound}
-	handler := NewSyncHandler(nil, partnerRepo, nil)
+	handler := NewSyncHandler(nil, partnerRepo, nil, false)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sync", nil)
 	user := &entity.User{ID: uuid.New(), Role: valueobject.RoleOwner}
@@ -309,7 +309,7 @@ func TestSyncHandler_SyncApp_Success(t *testing.T) {
 	ledger := &mockSyncLedgerRebuilder{}
 
 	syncService := service.NewSyncService(fetcher, txRepo, appRepo, partnerRepo, decryptor, ledger)
-	handler := NewSyncHandler(syncService, partnerRepo, appRepo)
+	handler := NewSyncHandler(syncService, partnerRepo, appRepo, false)
 
 	// Create router to handle URL params
 	r := chi.NewRouter()
@@ -334,7 +334,7 @@ func TestSyncHandler_SyncApp_Success(t *testing.T) {
 }
 
 func TestSyncHandler_SyncApp_NoUser(t *testing.T) {
-	handler := NewSyncHandler(nil, nil, nil)
+	handler := NewSyncHandler(nil, nil, nil, false)
 
 	r := chi.NewRouter()
 	r.Post("/api/v1/sync/{appID}", handler.SyncApp)
@@ -350,7 +350,7 @@ func TestSyncHandler_SyncApp_NoUser(t *testing.T) {
 
 func TestSyncHandler_SyncApp_InvalidAppID(t *testing.T) {
 	partnerRepo := &mockSyncPartnerRepo{account: &entity.PartnerAccount{}}
-	handler := NewSyncHandler(nil, partnerRepo, nil)
+	handler := NewSyncHandler(nil, partnerRepo, nil, false)
 
 	r := chi.NewRouter()
 	r.Post("/api/v1/sync/{appID}", handler.SyncApp)
@@ -389,7 +389,7 @@ func TestSyncHandler_SyncApp_TenantIsolation_Forbidden(t *testing.T) {
 	appRepo := &mockSyncAppRepo{app: userBApp}
 	partnerRepo := &mockSyncPartnerRepo{account: userAPartnerAccount}
 
-	handler := NewSyncHandler(nil, partnerRepo, appRepo)
+	handler := NewSyncHandler(nil, partnerRepo, appRepo, false)
 
 	r := chi.NewRouter()
 	r.Post("/api/v1/sync/{appID}", handler.SyncApp)
@@ -418,7 +418,7 @@ func TestSyncHandler_SyncApp_AppNotFound(t *testing.T) {
 	appRepo := &mockSyncAppRepo{err: persistence.ErrAppNotFound}
 	partnerRepo := &mockSyncPartnerRepo{account: partnerAccount}
 
-	handler := NewSyncHandler(nil, partnerRepo, appRepo)
+	handler := NewSyncHandler(nil, partnerRepo, appRepo, false)
 
 	r := chi.NewRouter()
 	r.Post("/api/v1/sync/{appID}", handler.SyncApp)

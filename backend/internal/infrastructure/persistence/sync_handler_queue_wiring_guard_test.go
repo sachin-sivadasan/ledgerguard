@@ -8,39 +8,22 @@ import (
 	"testing"
 )
 
-// SyncHandler.SyncApp/SyncAllApps refuse the legacy unlocked-rebuild routes
-// only when the handler's queueEnabled field was actually set via
-// WithQueueEnabled(cfg.Queue.Enabled) in cmd/server/main.go (ADR-073,
-// internal/interfaces/http/handler/sync.go). queueEnabled defaults to false
-// on a bare *SyncHandler, so deleting that one wiring line does not break
-// the build, does not fail router_gates_test.go or
-// unlocked_rebuild_test.go (which call WithQueueEnabled themselves, not
-// through main.go), and does not fail sync_test.go's eight construction
-// sites either — it just silently disables the guard everywhere the real
-// server runs. This is the same unwired-guard shape
-// schema_boot_guard_test.go exists to catch for the migration-failure
-// guard, applied to this one.
+// Wiring guards for cmd/server/main.go.
 //
-// Reads main.go as a parsed AST, not as text, for the same reason
-// schema_boot_guard_test.go and audit_retention_coverage_test.go do: a
-// `.WithQueueEnabled(...)` sitting inside a comment reads as text-identical
-// to the real wiring and would defeat a naive grep.
+// Each one pins a line whose deletion COMPILES and leaves the rest of the
+// suite green, because the behaviour behind it is tested at the function
+// being called rather than at the call. They read main.go as a parsed AST,
+// not as text, for the same reason schema_boot_guard_test.go and
+// audit_retention_coverage_test.go do: a call sitting inside a comment is
+// text-identical to the real wiring and would defeat a naive grep. Where a
+// variable is involved they discover its name structurally, so a rename
+// does not retire the guard.
 //
-// It discovers the variable name structurally — whatever variable the
-// handler.NewSyncHandler(...) call result is assigned to — rather than
-// hardcoding "syncHandler", so a rename does not retire this guard. Only
-// removing the .WithQueueEnabled(...) call on that variable does.
-func TestSyncHandlerIsWiredWithQueueEnabled(t *testing.T) {
-	run := mainRunFunc(t)
-	varName := discoverVarAssignedFromCall(t, run, "NewSyncHandler")
-
-	if !hasMethodCallOnVar(run, varName, "WithQueueEnabled") {
-		t.Fatalf("found handler.NewSyncHandler(...) assigned to %q, but no "+
-			"%s.WithQueueEnabled(...) call anywhere in run(); the legacy sync "+
-			"routes' 409 guard (ADR-073) defaults to disabled (queueEnabled "+
-			"false) and nothing else in the build would catch this", varName, varName)
-	}
-}
+// SyncHandler's queueEnabled wiring used to be guarded here too. It no
+// longer needs to be: QueueOwnsSync is a required argument of
+// handler.NewSyncHandler, so the compiler enforces what this test
+// approximated (PR #183, I7). A guard that only approximates a compiler
+// check is worth deleting once the compiler can do it.
 
 // TestBillingHandlerIsWiredWithADeliveryClaimer: BillingHandler.claimer is
 // nil-checked at every use, so deleting

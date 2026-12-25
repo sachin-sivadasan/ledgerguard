@@ -15,7 +15,7 @@ type SyncHandler struct {
 	syncService *service.SyncService
 	partnerRepo repository.PartnerAccountRepository
 	appRepo     repository.AppRepository
-	// queueEnabled mirrors cfg.Queue.Enabled. SyncService holds no lock
+	// queueOwnsSync mirrors cfg.Queue.Enabled. SyncService holds no lock
 	// manager (by design — see ADR-073: locking it would mean maintaining
 	// two locked sync implementations) and RebuildFromTransactions is not
 	// safe to run concurrently for one app. When the queue owns syncing,
@@ -24,26 +24,34 @@ type SyncHandler struct {
 	// exclusion. When the queue is off there is no alternative — and
 	// SyncScheduler already refuses to boot in that case — so this route
 	// must keep working.
-	queueEnabled bool
+	queueOwnsSync QueueOwnsSync
 }
+
+// QueueOwnsSync says whether the queue (and its locked sync path) owns
+// syncing for this deployment. Construct it from cfg.Queue.Enabled.
+//
+// It is a REQUIRED constructor argument of its own named type, and the
+// WithQueueEnabled setter it replaced is gone. The setter's default was the
+// unsafe direction: a bare *SyncHandler has queueEnabled == false, which
+// ALLOWS the legacy unlocked rebuild route, so forgetting the one wiring
+// line in main.go silently disabled the guard in production while every
+// test stayed green. An AST guard approximated the compiler's job there;
+// now the compiler does it, and a reader of any call site can see which
+// way it was answered.
+type QueueOwnsSync bool
 
 func NewSyncHandler(
 	syncService *service.SyncService,
 	partnerRepo repository.PartnerAccountRepository,
 	appRepo repository.AppRepository,
+	queueOwnsSync QueueOwnsSync,
 ) *SyncHandler {
 	return &SyncHandler{
-		syncService: syncService,
-		partnerRepo: partnerRepo,
-		appRepo:     appRepo,
+		syncService:   syncService,
+		partnerRepo:   partnerRepo,
+		appRepo:       appRepo,
+		queueOwnsSync: queueOwnsSync,
 	}
-}
-
-// WithQueueEnabled records whether the queue (and its locked sync path) owns
-// syncing. Call with cfg.Queue.Enabled. See the queueEnabled field comment.
-func (h *SyncHandler) WithQueueEnabled(enabled bool) *SyncHandler {
-	h.queueEnabled = enabled
-	return h
 }
 
 // refuseIfQueueOwnsSync returns true (and writes the 409 response) when this
@@ -51,7 +59,7 @@ func (h *SyncHandler) WithQueueEnabled(enabled bool) *SyncHandler {
 // syncing for this deployment. Callers must return immediately when this
 // returns true.
 func (h *SyncHandler) refuseIfQueueOwnsSync(w http.ResponseWriter) bool {
-	if !h.queueEnabled {
+	if !h.queueOwnsSync {
 		return false
 	}
 	writeJSONError(w, http.StatusConflict,

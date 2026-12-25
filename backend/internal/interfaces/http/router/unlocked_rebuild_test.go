@@ -71,9 +71,40 @@ func (fakeEmptyAppRepo) FindByPartnerAccountID(ctx context.Context, partnerAccou
 // 404) but refuse to run.
 func routerWithQueueEnabled(t *testing.T) http.Handler {
 	t.Helper()
-	syncHandler := handler.NewSyncHandler(nil, nil, nil).WithQueueEnabled(true)
+	syncHandler := handler.NewSyncHandler(nil, nil, nil, true)
 	return New(Config{
 		SyncHandler: syncHandler,
 		AuthMW:      authPass,
 	})
+}
+
+// TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing pins ADR-073's actual
+// BEHAVIOUR, which nothing asserted: routerWithQueueEnabled had no callers
+// at all, so the 409 existed only in the handler's own source. The wiring
+// half is now the compiler's job (handler.QueueOwnsSync is a required
+// constructor argument); this is the half the compiler cannot do.
+//
+// The routes must still EXIST — an operator hitting them deserves the
+// explanation, not a 404 — and must refuse, because SyncService has no lock
+// manager and RebuildFromTransactions is not safe to run concurrently for
+// one app.
+func TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing(t *testing.T) {
+	mux := routerWithQueueEnabled(t)
+	appID := uuid.New().String()
+
+	for _, path := range []string{
+		"/api/v1/sync",
+		"/api/v1/sync/" + appID,
+	} {
+		t.Run(path, func(t *testing.T) {
+			rec := postTo(t, mux, path)
+			if rec.Code == http.StatusNotFound {
+				t.Fatalf("%s is a 404; the route must exist so an operator gets the explanation", path)
+			}
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("POST %s = %d, want 409 — this unlocked rebuild route must refuse while the "+
+					"queue owns syncing (ADR-073); body: %s", path, rec.Code, rec.Body.String())
+			}
+		})
+	}
 }

@@ -2667,10 +2667,20 @@ by nothing in a running process:
 - Redis is now a hard dependency for syncing. With it down there is no sync at
   all, rather than an unlocked one. That is deliberate: a silent unlocked rebuild
   is worse than a loud absence.
-- The `queueEnabled` flag on `SyncHandler` stays, and its "allow the legacy
-  route" branch is unreachable in production. It documents intent at the call
-  site and costs nothing; see the note in
+- The flag on `SyncHandler` stays, and its "allow the legacy route" branch is
+  unreachable in production. It documents intent at the call site and costs
+  nothing; see the note in
   `internal/interfaces/http/router/unlocked_rebuild_test.go`.
+  **Amended 2026-12-25 (PR #183, I7):** it is now
+  `handler.QueueOwnsSync`, a **required** argument of `NewSyncHandler`, not the
+  `WithQueueEnabled` setter it was. The setter's zero value was the unsafe
+  direction — a bare `*SyncHandler` ALLOWED the legacy route — so forgetting the
+  one wiring line in `main.go` compiled, passed every test, and disabled the
+  guard in production only. An AST guard approximated the compiler there and has
+  been deleted now that the compiler does the job.
+  `TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing` was added at the same
+  time: the 409 itself was asserted **nowhere** — `routerWithQueueEnabled` had no
+  callers at all.
 - `TestLegacySyncRoutesStillWorkWhenQueueDisabled` was **deleted**, not kept. It
   passed, and it pinned a state the process cannot be in — and a test for an
   unreachable configuration reads as a supported one to the next person.

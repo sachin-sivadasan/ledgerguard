@@ -39,7 +39,7 @@ const (
 // literals cannot be transposed.
 //
 // QueueEnabled must be cfg.Queue.Enabled — the same flag SyncHandler's
-// WithQueueEnabled guard checks and the same flag SyncScheduler checks
+// QueueOwnsSync guard checks and the same flag SyncScheduler checks
 // before deciding whether to start. The two Have* fields are PRESENCE, not
 // the pointers themselves, so a typed-nil *T boxed into an interface can
 // never be mistaken for "present" here, and so the decision is callable

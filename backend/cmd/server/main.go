@@ -331,7 +331,9 @@ func run() error {
 		// Initialize and start scheduler (skip if queue-based sync is enabled)
 		if !cfg.Queue.Enabled {
 			syncScheduler = scheduler.NewSyncScheduler(syncService, partnerRepo)
-			syncScheduler.Start(ctx)
+			if err := syncScheduler.Start(ctx); err != nil {
+				return err
+			}
 			zap.L().Info("Sync scheduler started (12-hour interval)")
 		} else if redisClient == nil {
 			zap.L().Warn("Sync scheduler skipped — queue enabled but Redis unavailable; no background sync will run")

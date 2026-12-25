@@ -349,3 +349,53 @@ func TestEarningsReport_CSVFormatAndEscaping(t *testing.T) {
 		t.Errorf("status = %q, want Pending", row[5])
 	}
 }
+
+// Finding I3. The DATE column rendered tx.CreatedAt -- the record-insert
+// timestamp, reset for every row on every ledger rebuild -- while the RATE
+// DATE column added beside it on 2026-12-25 comes from tx.TransactionDate.
+// So every DATE clustered at sync time while every RATE DATE spanned years,
+// two adjacent columns on the same row contradicting each other.
+//
+// The fixture's four dates are chosen so this test separates BOTH concerns:
+// by CreatedAt the rows order a(07-22), b(07-20); by TransactionDate they
+// order b(06-12), a(06-10). The order flips, so a mutant that fixes the
+// displayed value but leaves the sort on CreatedAt still fails.
+func TestEarnings_ChargeDateIsTheTransactionDateNotTheRecordDate(t *testing.T) {
+	_, report := serveEarnings(t, earningsDisplayTxs(), "")
+
+	if len(report.Charges) != 2 {
+		t.Fatalf("expected 2 charges, got %d", len(report.Charges))
+	}
+
+	if report.Charges[0].Date != txDate2.Format("2006-01-02") {
+		t.Errorf("first row Date = %q, want %s (TransactionDate, not CreatedAt %s)",
+			report.Charges[0].Date, txDate2.Format("2006-01-02"), dayC2.Format("2006-01-02"))
+	}
+	if report.Charges[1].Date != txDate1.Format("2006-01-02") {
+		t.Errorf("second row Date = %q, want %s (TransactionDate, not CreatedAt %s)",
+			report.Charges[1].Date, txDate1.Format("2006-01-02"), dayC1.Format("2006-01-02"))
+	}
+
+	// Ordering is by the SAME field: newest business date first. By CreatedAt
+	// the order would be Acme then Beta.
+	if report.Charges[0].ShopName != "Beta" || report.Charges[1].ShopName != "Acme" {
+		t.Errorf("rows ordered %q, %q -- want Beta then Acme (descending TRANSACTION date; "+
+			"descending CreatedAt would give Acme then Beta)",
+			report.Charges[0].ShopName, report.Charges[1].ShopName)
+	}
+}
+
+// A row that genuinely carries no transaction date falls back to CreatedAt,
+// rather than rendering an empty DATE cell.
+func TestEarnings_ChargeDateFallsBackToCreatedAtWhenTransactionDateIsZero(t *testing.T) {
+	tx := earningsTx("a.myshopify.com", "Acme", "USD", 10000, 8000, entity.EarningsStatusAvailable, dayC1, dayA)
+	// TransactionDate deliberately left zero.
+	_, report := serveEarnings(t, []*entity.Transaction{tx}, "")
+
+	if len(report.Charges) != 1 {
+		t.Fatalf("expected 1 charge, got %d", len(report.Charges))
+	}
+	if report.Charges[0].Date != dayC1.Format("2006-01-02") {
+		t.Errorf("Date = %q, want the CreatedAt fallback %s", report.Charges[0].Date, dayC1.Format("2006-01-02"))
+	}
+}

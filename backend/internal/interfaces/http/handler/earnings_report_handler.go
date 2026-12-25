@@ -307,7 +307,7 @@ func formatReportDate(t time.Time) string {
 }
 
 // buildEarningsCharges converts each transaction to a report row, sorted by charge
-// date (CreatedAt) descending. Initialized with make so an empty set serializes []
+// date descending. Initialized with make so an empty set serializes []
 // rather than null.
 //
 // rateDates, when non-nil, is a PARALLEL slice (same length/order as txs)
@@ -316,15 +316,26 @@ func formatReportDate(t time.Time) string {
 // sort below, so each date travels with its own row's struct value through
 // the reordering rather than needing to be re-matched afterwards.
 //
-// Date still reads tx.CreatedAt, not tx.TransactionDate -- the same
-// record-date-as-business-date mistake fixed in convertTransactionsFlow
-// (fix round 1, C2), but pre-existing and out of scope for this round per
-// the coordinator's note: it needs its own change and its own test.
+// Date reads tx.TransactionDate -- the business date Shopify reports -- with
+// tx.CreatedAt only as a fallback for a row that genuinely carries no
+// transaction date.
+//
+// It read CreatedAt outright until 2026-12-25 (finding I3). CreatedAt is the
+// record-insert timestamp, set to time.Now() by both Transaction
+// constructors, and the ledger is REBUILT from scratch on every sync -- so
+// every DATE in this table clustered at sync time while the RATE DATE column
+// added beside it spans years. Two adjacent columns on the same row, visibly
+// contradicting each other, is what finally made the long-standing bug
+// unignorable.
+//
+// The sort below keys on the same field, so the table is ordered by business
+// date too. Under the old code it was ordered by sync time, which for a
+// rebuilt ledger is very nearly no order at all.
 func buildEarningsCharges(txs []*entity.Transaction, rateDates []string) []earningsCharge {
 	charges := make([]earningsCharge, 0, len(txs))
 	for i, tx := range txs {
 		c := earningsCharge{
-			Date:          formatReportDate(tx.CreatedAt),
+			Date:          formatReportDate(earningsChargeDate(tx)),
 			Domain:        tx.MyshopifyDomain,
 			ShopName:      tx.ShopName,
 			GrossCents:    tx.GrossAmountCents,
@@ -406,4 +417,20 @@ func writeEarningsChargesCSV(ctx context.Context, w http.ResponseWriter, charges
 	if err := cw.Error(); err != nil {
 		logging.FromContext(ctx).Error("write CSV failed", zap.Error(err))
 	}
+}
+
+// earningsChargeDate is the date a charge happened, for display and ordering.
+//
+// TransactionDate is the business date Shopify reports. CreatedAt is when
+// this process last inserted the row, which the ledger rebuild resets on
+// every sync -- so it is a fallback only, for a row that genuinely carries
+// no transaction date, and never the preference. Same rule as
+// convertTransactionsFlow, which prices each row at its own
+// TransactionDate: the DATE column and the RATE DATE column must come from
+// the same field or they contradict each other on screen.
+func earningsChargeDate(tx *entity.Transaction) time.Time {
+	if !tx.TransactionDate.IsZero() {
+		return tx.TransactionDate
+	}
+	return tx.CreatedAt
 }

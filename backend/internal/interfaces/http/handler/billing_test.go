@@ -46,7 +46,10 @@ func (m *mockBillingSubRepoForHandler) FindActiveByUserID(ctx context.Context, u
 }
 
 type mockUserRepoForBillingHandler struct {
-	user *entity.User
+	user        *entity.User
+	planUpdates int
+	oldTier     valueobject.PlanTier
+	newTier     valueobject.PlanTier
 }
 
 func (m *mockUserRepoForBillingHandler) FindByID(ctx context.Context, id uuid.UUID) (*entity.User, error) {
@@ -60,6 +63,23 @@ func (m *mockUserRepoForBillingHandler) Create(ctx context.Context, user *entity
 }
 func (m *mockUserRepoForBillingHandler) Update(ctx context.Context, user *entity.User) error {
 	return nil
+}
+
+// UpdatePlanTier is the method production code calls to write a plan tier.
+// planUpdates is incremented here, by the real updateUserPlanTier call path —
+// not by anything a fake claimer reports about itself — so tests asserting
+// on it are asserting on what the handler actually wrote, not on a property
+// of the test double's own bookkeeping.
+func (m *mockUserRepoForBillingHandler) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	old := valueobject.PlanTierFree
+	if m.user != nil {
+		old = m.user.PlanTier
+		m.user.PlanTier = tier
+	}
+	m.planUpdates++
+	m.oldTier = old
+	m.newTier = tier
+	return old, nil
 }
 
 func TestBillingHandler_CreateCheckout_Success(t *testing.T) {
@@ -241,6 +261,7 @@ func TestBillingHandler_HandleWebhook_EmptySecretRejectsForgedEvent(t *testing.T
 
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
 	req.Header.Set("X-Razorpay-Signature", forged)
+	req.Header.Set("X-Razorpay-Event-Id", "evt_forged_1")
 	rec := httptest.NewRecorder()
 
 	h.HandleWebhook(rec, req)
@@ -274,6 +295,7 @@ func TestBillingHandler_HandleWebhook_ValidSignatureIsProcessed(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
 	req.Header.Set("X-Razorpay-Signature", good)
+	req.Header.Set("X-Razorpay-Event-Id", "evt_valid_1")
 	h.HandleWebhook(httptest.NewRecorder(), req)
 
 	if !repo.updated {

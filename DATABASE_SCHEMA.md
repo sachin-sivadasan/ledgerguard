@@ -563,6 +563,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000058_create_fx_rates | Create `fx_rates` — **append-only** daily ECB rates via Frankfurter (ADR-067). Never `UPDATE`d: a correction is a new row with a later `observed_at` | ✓ Implemented |
 | 000059_currency_preference_native_default | `user_preferences.currency` DEFAULT `'USD'` → `''` (native), and backfill existing `'USD'` rows. Every existing user otherwise shipped with display_currency=USD, which 503'd mixed-currency and subscription-less apps and claimed "converted at the rate of…" over figures never converted | ✓ Implemented |
 | 000060_create_scheduler_runs | Create `scheduler_runs` — one row per named scheduler, holding the last date it completed. Gives `DailyCatchupScheduler` a durable watermark (`ClaimRun`) instead of an in-memory `lastRunDate`: a process down across the whole of the target hour used to skip the night with no catch-up at all, and a restart lost the field entirely (multi-instance phase 1, Task 7) | ✓ Implemented |
+| 000061_create_processed_webhooks | Create `processed_webhooks` — one row per `(provider, delivery_id)`, via `ClaimDelivery`'s `INSERT ... ON CONFLICT (provider, delivery_id) DO NOTHING`. A duplicate Razorpay delivery (at-least-once) could otherwise run `updateUserPlanTier` twice; wired into `BillingHandler.HandleWebhook` ahead of `HandleWebhookEvent`, and a missing `X-Razorpay-Event-Id` fails closed (not processed, still HTTP 200). `UpdatePlanTier` on `users` also changed from `FindByID`-then-`Update` (which rewrites email/role/plan_tier/onboarding_completed_at together) to a single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1`. Has a retention pruner (`NamedAuditPruner{Name: "processed_webhooks"}`) despite having no "audit" in its name (multi-instance phase 1, Task 9) | ✓ Implemented |
 
 ---
 
@@ -980,3 +981,65 @@ equality check meant no later tick that day would ever retry either; (2) `lastRu
 The watermark fixes (1) by surviving a restart, and the scheduler now claims **after** the
 per-app loop completes rather than before it, fixing (2). `targetHour` survives only as the
 earliest hour a run is attempted, not a one-shot window.
+
+## processed_webhooks (Migration 000061, 2026-12-25)
+
+Dedupe table for inbound webhook deliveries, starting with Razorpay (multi-instance phase 1,
+Task 9). Razorpay delivers at-least-once, and without this a duplicate delivery of
+`subscription.activated`/`.charged`/`.cancelled`/`.completed` ran `updateUserPlanTier` twice —
+harmless when idempotent, but the write underneath it was a `FindByID`-then-`Update` race (see
+below), and nothing recorded that a duplicate had even arrived.
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| provider | TEXT | NOT NULL, PK (with delivery_id) | `"razorpay"` today; the table and `ClaimDelivery` are provider-generic |
+| delivery_id | TEXT | NOT NULL, PK (with provider) | The provider's own id for this delivery (`X-Razorpay-Event-Id`) |
+| processed_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | When this delivery was claimed |
+
+`PRIMARY KEY (provider, delivery_id)`; `idx_processed_webhooks_processed_at` exists only for the
+retention pruner's `DELETE ... WHERE processed_at < $1`, not for reads.
+
+### `ClaimDelivery` is the only write
+
+```sql
+INSERT INTO processed_webhooks (provider, delivery_id)
+VALUES ($1, $2)
+ON CONFLICT (provider, delivery_id) DO NOTHING
+```
+
+`claimed := RowsAffected() == 1`. One statement, so two concurrent deliveries of the same
+webhook race on the database's own unique-constraint enforcement rather than on a
+read-then-write window this process would otherwise own. `BillingHandler.HandleWebhook` calls
+this BEFORE `BillingService.HandleWebhookEvent`, and an absent `X-Razorpay-Event-Id` fails
+closed — logged at Error, not processed, still HTTP 200 (Razorpay must not retry something
+refused on purpose).
+
+### Retention
+
+Has a pruner (`DeleteOlderThan`, same signature as `audit_log_repository.go`), registered as a
+`NamedAuditPruner` in `main.go` even though the table has no "audit" in its name — the existing
+`TestEveryAuditTableHasARegisteredPruner` discovers subjects by matching `\w*audit\w*` in
+`CREATE TABLE` statements and is structurally blind to this one. The guard itself is Task 11's
+fix; this task only registers the pruner.
+
+### Why `UpdatePlanTier` is a single targeted `UPDATE`, not `FindByID`-then-`Update`
+
+`BillingService.updateUserPlanTier` used to read the user, mutate `PlanTier` in memory, and
+write the whole row back through `UserRepository.Update` — which also rewrites `email`, `role`
+and `onboarding_completed_at`. Two deliveries for the same user processed close together raced
+across all four columns, last `Update()` wins, including the three columns neither delivery
+meant to touch. `UpdatePlanTier` does the read of the previous value and the write in ONE SQL
+statement instead:
+
+```sql
+UPDATE users AS u
+SET plan_tier = $2
+FROM (SELECT plan_tier FROM users WHERE id = $1) AS prev
+WHERE u.id = $1
+RETURNING prev.plan_tier
+```
+
+— so there is no network round trip between "read the current tier" and "write the new one" for
+a second delivery to land inside, and the column list is exactly one. The returned `prev.plan_tier`
+is used only to populate `AuditActionBillingPlanChanged`'s `old_tier`/`new_tier` details (actor
+nil — Razorpay is not a person; details never include the webhook body).

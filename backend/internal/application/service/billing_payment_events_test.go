@@ -51,7 +51,7 @@ func TestHandleWebhookEvent_PaymentLevelEventIsNotAMissingSubscription(t *testin
 				},
 			})
 
-			if err := svc.HandleWebhookEvent(ctx, body, signFor(body)); err != nil {
+			if err := svc.HandleWebhookEvent(ctx, body, signFor(body), "evt_"+event); err != nil {
 				t.Fatalf("%s: %v", event, err)
 			}
 
@@ -94,7 +94,7 @@ func TestHandleWebhookEvent_SubscriptionEventsStillRoute(t *testing.T) {
 				}}},
 			})
 
-			if err := svc.HandleWebhookEvent(context.Background(), body, signFor(body)); err != nil {
+			if err := svc.HandleWebhookEvent(context.Background(), body, signFor(body), "evt_"+event); err != nil {
 				t.Fatalf("%s: %v", event, err)
 			}
 			if repo.lookups != 1 {

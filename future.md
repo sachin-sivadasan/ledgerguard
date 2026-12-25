@@ -925,3 +925,22 @@ would need a different source once it's removed).
 
 Not fixed here. If it gets picked up, check what (if anything) reads the version off the
 public healthy-path response before removing it.
+
+### Shopify's webhook endpoints never call ClaimDelivery
+
+Task 9 (multi-instance phase 1, 2026-12-25) added `processed_webhooks` +
+`PostgresProcessedWebhookRepository.ClaimDelivery(ctx, provider, deliveryID)` — deliberately
+provider-generic (the `provider` column holds `"razorpay"` today, but the table and the
+dedupe query carry no Razorpay-specific shape). Only `BillingHandler.HandleWebhook` calls it.
+
+Shopify's five webhook endpoints already capture `X-Shopify-Webhook-Id` and read it nowhere:
+`backend/internal/interfaces/http/handler/webhook.go:61, 92, 117, 142, 167`. They are behind
+`cfg.WebhookVerifyEnabled`, which defaults to `off` (`router.go:162`, `config.go:496-518`), so
+they are dark in production and a duplicate Shopify delivery is not currently a live risk —
+which is why wiring them was out of scope for Task 9.
+
+Wiring them later is mechanical given `ClaimDelivery`'s existing shape: read
+`X-Shopify-Webhook-Id` at each of those five line numbers, call
+`ClaimDelivery(ctx, "shopify", webhookID)` before processing, fail closed on an absent id the
+same way `billing.go` does. No new migration needed — `processed_webhooks` already has no
+provider-specific columns.

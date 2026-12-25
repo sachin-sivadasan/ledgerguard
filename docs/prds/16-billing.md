@@ -32,6 +32,17 @@ LedgerGuard monetizes via paid plans (STARTER/PRO) that lift limits and unlock f
 
 **FACT — webhooks** (`POST /webhooks/razorpay`, `billing.go:78`): verifies the `X-Razorpay-Signature` via **HMAC-SHA256** (`razorpay_client.go:157`), then drives a state machine on `subscription.activated/charged/pending/halted/cancelled` (`billing_service.go:205-298`): activated → ACTIVE + set `user.PlanTier`; cancelled → CANCELLED + **immediate** downgrade to FREE. Always returns 200 (prevents Razorpay retry spam).
 
+**FACT — delivery dedupe (2026-12-25, multi-instance phase 1 Task 9).** Razorpay delivers
+at-least-once, so a duplicate delivery of the same event used to risk running the plan-tier
+write twice; `processed_webhooks` (`provider, delivery_id` primary key) now claims each
+`X-Razorpay-Event-Id` exactly once (`ClaimDelivery`, `INSERT ... ON CONFLICT DO NOTHING`)
+**before** `HandleWebhookEvent` runs. An absent event id fails closed — logged at Error, not
+processed, still HTTP 200. `updateUserPlanTier` also stopped being `FindByID`-then-`Update`
+(which rewrote `email`/`role`/`plan_tier`/`onboarding_completed_at` together) in favor of a
+single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1`, and the change is now audited
+(`AuditActionBillingPlanChanged`, actor nil, details carry the delivery id and both tier names,
+never the webhook body).
+
 **FACT — the gap:** none of this is reachable in the Flutter app — no upgrade/plan-selection/billing screen; the upgrade action is an unimplemented TODO.
 
 ### Key screens

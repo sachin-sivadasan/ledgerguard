@@ -107,6 +107,36 @@ func (r *PostgresUserRepository) Create(ctx context.Context, user *entity.User) 
 	return err
 }
 
+// UpdatePlanTier rewrites plan_tier alone and reports the tier it replaced.
+//
+// The old-tier read and the write are ONE statement: the inner SELECT in the
+// FROM clause and the UPDATE's own WHERE both see the same snapshot taken at
+// the start of this statement, so there is no network round trip between
+// "read the current tier" and "write the new one" for a second, concurrent
+// delivery to land inside. That is strictly better than wrapping a
+// FindByID-then-Update in SELECT ... FOR UPDATE: this has no lock to hold and
+// touches exactly the one column it means to change.
+func (r *PostgresUserRepository) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	query := `
+		UPDATE users AS u
+		SET plan_tier = $2
+		FROM (SELECT plan_tier FROM users WHERE id = $1) AS prev
+		WHERE u.id = $1
+		RETURNING prev.plan_tier
+	`
+
+	var previous string
+	err := r.pool.QueryRow(ctx, query, id, tier.String()).Scan(&previous)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", middleware.ErrUserNotFound
+		}
+		return "", err
+	}
+
+	return valueobject.PlanTier(previous), nil
+}
+
 func (r *PostgresUserRepository) Update(ctx context.Context, user *entity.User) error {
 	query := `
 		UPDATE users

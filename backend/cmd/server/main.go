@@ -752,9 +752,12 @@ func run() error {
 
 	// Initialize Razorpay billing (optional — gracefully skipped if not configured)
 	var billingHandler *handler.BillingHandler
+	// Hoisted so platformAuditService (constructed later) can be wired in once
+	// it exists — this block runs before that one in this function.
+	var billingService *appservice.BillingService
 	if cfg.Razorpay.KeyID != "" && billingSubRepo != nil && userRepo != nil {
 		razorpayClient := external.NewRazorpayClient(cfg.Razorpay.KeyID, cfg.Razorpay.KeySecret)
-		billingService := appservice.NewBillingService(
+		billingService = appservice.NewBillingService(
 			razorpayClient,
 			billingSubRepo,
 			userRepo,
@@ -764,6 +767,17 @@ func run() error {
 		)
 		billingService.SetTracker(tracker)
 		billingHandler = handler.NewBillingHandler(billingService)
+
+		// Dedupe: a duplicate Razorpay delivery must not re-run the handler.
+		// Provider-generic (ClaimDelivery takes "razorpay" as its provider
+		// key), so the same table and pruner can later cover Shopify's
+		// webhooks once they are wired up (see future.md).
+		if db != nil {
+			processedWebhookRepo := persistence.NewPostgresProcessedWebhookRepository(db.Pool)
+			billingHandler.SetDeliveryClaimer(processedWebhookRepo)
+			auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+				Name: "processed_webhooks", Prune: processedWebhookRepo.DeleteOlderThan})
+		}
 
 		// The webhook secret is deliberately NOT a condition for constructing
 		// this handler — checkout should still work while webhooks are being
@@ -852,6 +866,12 @@ func run() error {
 		// a working feature.
 		if appHandler != nil {
 			appHandler.SetAuditor(platformAuditService)
+		}
+		if billingService != nil {
+			// A Razorpay delivery moving a user between paid tiers wrote no
+			// audit record at all until this task — see
+			// entity.AuditActionBillingPlanChanged.
+			billingService.SetAuditService(platformAuditService)
 		}
 		if logoutHandler != nil {
 			logoutHandler.SetAuditor(platformAuditService)

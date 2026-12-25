@@ -113,6 +113,9 @@ func (r *onboardingUserRepo) FindByFirebaseUID(ctx context.Context, uid string) 
 
 func (r *onboardingUserRepo) Create(ctx context.Context, u *entity.User) error { return nil }
 func (r *onboardingUserRepo) Update(ctx context.Context, u *entity.User) error { return nil }
+func (r *onboardingUserRepo) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	return valueobject.PlanTierFree, nil
+}
 
 // Onboarding's whole job is getting the developer to connect a real app. A demo
 // app satisfying "has apps" tells someone who has connected nothing that they

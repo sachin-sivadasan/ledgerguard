@@ -67,9 +67,12 @@ func (m *mockBillingSubRepo) FindActiveByUserID(ctx context.Context, userID uuid
 // --- Mock UserRepository ---
 
 type mockUserRepoForBilling struct {
-	user    *entity.User
-	updated *entity.User
-	findErr error
+	user        *entity.User
+	updated     *entity.User
+	findErr     error
+	planUpdates int
+	oldTier     valueobject.PlanTier
+	newTier     valueobject.PlanTier
 }
 
 func (m *mockUserRepoForBilling) FindByID(ctx context.Context, id uuid.UUID) (*entity.User, error) {
@@ -90,6 +93,19 @@ func (m *mockUserRepoForBilling) Create(ctx context.Context, user *entity.User) 
 func (m *mockUserRepoForBilling) Update(ctx context.Context, user *entity.User) error {
 	m.updated = user
 	return nil
+}
+
+func (m *mockUserRepoForBilling) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	old := valueobject.PlanTierFree
+	if m.user != nil {
+		old = m.user.PlanTier
+		m.user.PlanTier = tier
+		m.updated = m.user
+	}
+	m.planUpdates++
+	m.oldTier = old
+	m.newTier = tier
+	return old, nil
 }
 
 // --- Tests ---
@@ -195,7 +211,7 @@ func TestBillingService_GetBillingStatus_NoSubscription(t *testing.T) {
 
 func TestBillingService_HandleWebhookEvent_InvalidSignature(t *testing.T) {
 	svc := NewBillingService(nil, nil, nil, "secret123", "", "")
-	err := svc.HandleWebhookEvent(context.Background(), []byte(`{}`), "invalid_sig")
+	err := svc.HandleWebhookEvent(context.Background(), []byte(`{}`), "invalid_sig", "evt_invalid_sig")
 	if err == nil {
 		t.Fatal("expected error for invalid signature")
 	}
@@ -230,7 +246,7 @@ func TestBillingService_HandleWebhookEvent_Activated(t *testing.T) {
 	body, _ := json.Marshal(payload)
 	sig := computeHMACSignature(body, secret)
 
-	err := svc.HandleWebhookEvent(context.Background(), body, sig)
+	err := svc.HandleWebhookEvent(context.Background(), body, sig, "evt_activated_1")
 	if err != nil {
 		t.Fatalf("HandleWebhookEvent() error: %v", err)
 	}
@@ -275,7 +291,7 @@ func TestBillingService_HandleWebhookEvent_Cancelled(t *testing.T) {
 	body, _ := json.Marshal(payload)
 	sig := computeHMACSignature(body, secret)
 
-	err := svc.HandleWebhookEvent(context.Background(), body, sig)
+	err := svc.HandleWebhookEvent(context.Background(), body, sig, "evt_cancelled_1")
 	if err != nil {
 		t.Fatalf("HandleWebhookEvent() error: %v", err)
 	}

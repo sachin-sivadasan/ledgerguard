@@ -25,11 +25,19 @@ type BillingService struct {
 	starterPlanID  string
 	proPlanID      string
 	tracker        domainservice.EventTracker
+	auditSvc       *AuditService
 }
 
 // SetTracker sets the event tracker for billing lifecycle events.
 func (s *BillingService) SetTracker(t domainservice.EventTracker) {
 	s.tracker = t
+}
+
+// SetAuditService wires the audit log so a Razorpay-driven plan tier change
+// gets recorded. Optional and nil-checked, same pattern as SetTracker above —
+// every existing construction site keeps compiling without wiring this up.
+func (s *BillingService) SetAuditService(a *AuditService) {
+	s.auditSvc = a
 }
 
 // NewBillingService creates a new BillingService.
@@ -214,7 +222,14 @@ func isSubscriptionEvent(event string) bool { return subscriptionEvents[event] }
 
 // HandleWebhookEvent verifies the webhook signature and routes to the appropriate handler.
 // Always returns nil (logs errors) to prevent Razorpay retries on processing failures.
-func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, signature string) error {
+//
+// deliveryID is the provider's own id for this delivery (X-Razorpay-Event-Id
+// at the HTTP layer). It is threaded all the way down to updateUserPlanTier
+// purely so the audit entry it writes can name which delivery caused the
+// change — deduping is already decided before this function is ever called
+// (the handler claims the delivery first), so deliveryID here is for the
+// record, not for a second dedupe check.
+func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, signature string, deliveryID string) error {
 	if !external.VerifyWebhookSignature(body, signature, s.webhookSecret) {
 		return fmt.Errorf("invalid webhook signature")
 	}
@@ -261,17 +276,17 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 
 	switch event.Event {
 	case "subscription.activated":
-		s.handleActivated(ctx, bs, razorpaySub)
+		s.handleActivated(ctx, bs, razorpaySub, deliveryID)
 	case "subscription.charged":
-		s.handleCharged(ctx, bs, razorpaySub)
+		s.handleCharged(ctx, bs, razorpaySub, deliveryID)
 	case "subscription.pending":
 		s.handlePending(ctx, bs)
 	case "subscription.halted":
 		s.handleHalted(ctx, bs)
 	case "subscription.cancelled":
-		s.handleCancelled(ctx, bs)
+		s.handleCancelled(ctx, bs, deliveryID)
 	case "subscription.completed":
-		s.handleCompleted(ctx, bs)
+		s.handleCompleted(ctx, bs, deliveryID)
 	default:
 		// Unreachable while isSubscriptionEvent and this switch agree; kept so
 		// that adding one without the other is visible rather than silent.
@@ -281,7 +296,7 @@ func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, si
 	return nil
 }
 
-func (s *BillingService) handleActivated(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription) {
+func (s *BillingService) handleActivated(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) {
 	periodStart, periodEnd := extractPeriod(rzpSub)
 	bs.Activate(periodStart, periodEnd)
 
@@ -297,10 +312,10 @@ func (s *BillingService) handleActivated(ctx context.Context, bs *entity.Billing
 	}
 
 	// Update user's plan tier
-	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier())
+	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
 }
 
-func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription) {
+func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSubscription, rzpSub external.RazorpaySubscription, deliveryID string) {
 	periodStart, periodEnd := extractPeriod(rzpSub)
 	wasHalted := bs.Status == valueobject.BillingSubscriptionStatusHalted
 
@@ -332,10 +347,10 @@ func (s *BillingService) handleCharged(ctx context.Context, bs *entity.BillingSu
 
 	// Re-assert entitlement. Harmless when it never lapsed, and necessary when
 	// a future change makes HALTED downgrade.
-	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier())
+	s.updateUserPlanTier(ctx, bs.UserID, bs.MapToPlanTier(), deliveryID)
 }
 
-func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.BillingSubscription) {
+func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) {
 	// subscription.completed was not among the routed events and nothing
 	// assigned COMPLETED anywhere, so a subscription that ran its course hit
 	// the "unhandled" branch and the row stayed ACTIVE and entitled. Razorpay
@@ -354,7 +369,7 @@ func (s *BillingService) handleCompleted(ctx context.Context, bs *entity.Billing
 	}
 
 	// A completed subscription entitles nothing further — same as cancelled.
-	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree)
+	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
 }
 
 func (s *BillingService) handlePending(ctx context.Context, bs *entity.BillingSubscription) {
@@ -377,7 +392,7 @@ func (s *BillingService) handleHalted(ctx context.Context, bs *entity.BillingSub
 	}
 }
 
-func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.BillingSubscription) {
+func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.BillingSubscription, deliveryID string) {
 	bs.Cancel()
 	if err := s.billingRepo.Update(ctx, bs); err != nil {
 		logging.FromContext(ctx).Error("Failed to update billing subscription to cancelled", zap.String("subscription_id", bs.ID.String()), zap.Error(err))
@@ -391,18 +406,40 @@ func (s *BillingService) handleCancelled(ctx context.Context, bs *entity.Billing
 	}
 
 	// Downgrade user to free tier
-	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree)
+	s.updateUserPlanTier(ctx, bs.UserID, valueobject.PlanTierFree, deliveryID)
 }
 
-func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUID, tier valueobject.PlanTier) {
-	user, err := s.userRepo.FindByID(ctx, userID)
+// updateUserPlanTier writes plan_tier with a single targeted UPDATE
+// (repository.UserRepository.UpdatePlanTier), not a FindByID-then-Update.
+//
+// The old shape read the user, mutated one field in memory, and wrote the
+// whole row back through Update — which also rewrites email, role and
+// onboarding_completed_at. Two Razorpay deliveries for the same user,
+// processed close together, raced across all four columns: whichever
+// Update() landed last won, including on the three columns neither delivery
+// meant to touch. UpdatePlanTier does the read-and-write as one SQL
+// statement instead, so there is no gap between them for a second delivery
+// to land in, and it is scoped to the one column this call is allowed to
+// change. (A duplicate of the SAME delivery never reaches here at all — the
+// handler's ClaimDelivery dedupe is what makes this merely "not racing"
+// rather than "not needed.")
+func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUID, tier valueobject.PlanTier, deliveryID string) {
+	oldTier, err := s.userRepo.UpdatePlanTier(ctx, userID, tier)
 	if err != nil {
-		logging.FromContext(ctx).Error("Failed to find user for plan update", zap.String("user_id", userID.String()), zap.Error(err))
+		logging.FromContext(ctx).Error("Failed to update user plan tier", zap.String("user_id", userID.String()), zap.String("tier", tier.String()), zap.Error(err))
 		return
 	}
-	user.PlanTier = tier
-	if err := s.userRepo.Update(ctx, user); err != nil {
-		logging.FromContext(ctx).Error("Failed to update user plan tier", zap.String("user_id", userID.String()), zap.String("tier", tier.String()), zap.Error(err))
+
+	if s.auditSvc != nil {
+		// Actor is nil: Razorpay made this change, not a person, and
+		// assigning one of the handful of user ids in scope here would be a
+		// fabrication. Details carry the shape of the change (delivery id,
+		// old tier, new tier) and never the webhook body.
+		s.auditSvc.Log(ctx, nil, entity.AuditActionBillingPlanChanged, entity.AuditResourceUser, &userID, map[string]any{
+			"delivery_id": deliveryID,
+			"old_tier":    oldTier.String(),
+			"new_tier":    tier.String(),
+		}, "", "")
 	}
 }
 

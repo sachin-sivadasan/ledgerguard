@@ -69,6 +69,10 @@ func (m *mockUserRepoForInsight) Update(ctx context.Context, user *entity.User) 
 	return nil
 }
 
+func (m *mockUserRepoForInsight) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	return valueobject.PlanTierFree, nil
+}
+
 func TestAIInsightService_GenerateInsight_Success(t *testing.T) {
 	appID := uuid.New()
 	userID := uuid.New()

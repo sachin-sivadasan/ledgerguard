@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,14 +15,30 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
 
+// DeliveryClaimer admits each (provider, delivery id) pair exactly once.
+// ClaimDelivery returns true for the first caller to claim a given pair and
+// false for every later one — see
+// PostgresProcessedWebhookRepository.ClaimDelivery.
+type DeliveryClaimer interface {
+	ClaimDelivery(ctx context.Context, provider, deliveryID string) (claimed bool, err error)
+}
+
 // BillingHandler handles billing-related HTTP endpoints.
 type BillingHandler struct {
 	billingService *appservice.BillingService
+	claimer        DeliveryClaimer
 }
 
 // NewBillingHandler creates a new BillingHandler.
 func NewBillingHandler(billingService *appservice.BillingService) *BillingHandler {
 	return &BillingHandler{billingService: billingService}
+}
+
+// SetDeliveryClaimer wires webhook dedupe. Optional and nil-checked — every
+// existing construction site keeps compiling and behaving as before without
+// calling this.
+func (h *BillingHandler) SetDeliveryClaimer(c DeliveryClaimer) {
+	h.claimer = c
 }
 
 // CreateCheckout handles POST /api/v1/billing/checkout
@@ -86,8 +103,32 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	signature := r.Header.Get("X-Razorpay-Signature")
+	deliveryID := r.Header.Get("X-Razorpay-Event-Id")
 
-	if err := h.billingService.HandleWebhookEvent(r.Context(), body, signature); err != nil {
+	// Fail closed: an unidentifiable delivery cannot be deduped, and
+	// processing it anyway is exactly the replay this guards against.
+	// Still 200 — Razorpay must not retry something we deliberately refused.
+	if deliveryID == "" {
+		logging.FromContext(r.Context()).Error("razorpay webhook has no X-Razorpay-Event-Id; refusing to process")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	if h.claimer != nil {
+		claimed, err := h.claimer.ClaimDelivery(r.Context(), "razorpay", deliveryID)
+		if err != nil {
+			logging.FromContext(r.Context()).Error("failed to claim webhook delivery", zap.String("delivery_id", deliveryID), zap.Error(err))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if !claimed {
+			logging.FromContext(r.Context()).Info("duplicate razorpay webhook delivery ignored", zap.String("delivery_id", deliveryID))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
+
+	if err := h.billingService.HandleWebhookEvent(r.Context(), body, signature, deliveryID); err != nil {
 		logging.FromContext(r.Context()).Error("webhook processing failed", zap.Error(err))
 	}
 

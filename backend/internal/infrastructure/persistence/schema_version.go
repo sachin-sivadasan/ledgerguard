@@ -10,7 +10,7 @@ import (
 // to 60, Task 9 to 61, and so on. Leaving it stale between commits makes the
 // guard test (TestExpectedSchemaVersionMatchesTheMigrationsOnDisk) red, and a
 // red suite between tasks is indistinguishable from a broken one.
-const ExpectedSchemaVersion int64 = 60
+const ExpectedSchemaVersion int64 = 61
 
 // SchemaBehindError means the applied schema version is lower than the
 // version this binary expects. The binary must refuse to serve: it may rely

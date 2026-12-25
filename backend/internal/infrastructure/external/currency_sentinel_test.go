@@ -16,7 +16,7 @@ import (
 // yet" is a value a partner can genuinely be paid in. So a transaction whose
 // gross really is USD gets its currency overwritten by the net's.
 //
-// It matters beyond tidiness. DistinctCurrencies was built to measure whether
+// It matters beyond tidiness. CurrencyBreakdown was built to measure whether
 // this product has any multi-currency data at all — the answer gates a sprint
 // of per-currency aggregation (F27). With "USD" standing in for unknown, that
 // measurement can only ever return one currency, and would have been reported

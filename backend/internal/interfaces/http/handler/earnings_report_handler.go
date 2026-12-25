@@ -203,8 +203,10 @@ func writeEarningsRepoError(ctx context.Context, w http.ResponseWriter, op strin
 	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
-// earningsCurrency returns the first transaction's non-empty currency, defaulting
-// to "USD" when no transaction carries one.
+// earningsCurrency returns the first transaction's non-empty currency, or ""
+// when no transaction carries one. It does NOT default to "USD" -- that
+// fallback was removed on 2026-12-25 because it was indistinguishable from
+// real dollars.
 func earningsCurrency(txs []*entity.Transaction) string {
 	// Delegates: this was one of three near-identical copies, each ending
 	// `return "USD"` — a fallback indistinguishable from real dollars.

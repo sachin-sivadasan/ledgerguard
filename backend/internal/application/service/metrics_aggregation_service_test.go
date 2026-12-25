@@ -484,3 +484,74 @@ func TestDeltaIsGood_Semantics(t *testing.T) {
 func (m *mockTxRepo) GetTransactionSummary(_ context.Context, _ uuid.UUID, _ repository.TransactionFilters) (*repository.TransactionSummary, error) {
 	return &repository.TransactionSummary{}, nil
 }
+
+// The period summary carries the unit of its own figures, taken from the same
+// snapshot row the point-in-time figures come from (migration 000057).
+//
+// Before this, MetricsSummary had no Currency at all and every HTTP handler
+// re-inferred one from the subscriptions -- the number and its label came from
+// different collections, and GetMetricsByPeriod ended up emitting no currency
+// at all on the default (native) path.
+//
+// The LATEST snapshot wins, the same rule as every other point-in-time field:
+// the two rows below disagree on currency so a mutant taking the first would
+// fail.
+func TestGetPeriodMetrics_SummaryCarriesTheLatestSnapshotsCurrency(t *testing.T) {
+	appID := uuid.New()
+
+	early := createSnapshot(appID, time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), 100000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+	early.Currency = "USD"
+	late := createSnapshot(appID, time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC), 125000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+	late.Currency = "EUR"
+
+	svc := NewMetricsAggregationService(
+		&mockSnapshotRepo{snapshots: []*entity.DailyMetricsSnapshot{early, late}},
+		&mockTxRepo{},
+		service.NewMetricsEngine(),
+	)
+
+	dateRange := valueobject.NewDateRange(
+		time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC),
+	)
+
+	result, err := svc.GetPeriodMetrics(context.Background(), appID, dateRange)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Current == nil {
+		t.Fatal("expected current metrics, got nil")
+	}
+	if result.Current.Currency != "EUR" {
+		t.Errorf("Currency = %q, want EUR -- the LATEST snapshot's, matching ActiveMRRCents", result.Current.Currency)
+	}
+	if result.Current.ActiveMRRCents != 125000 {
+		t.Fatalf("fixture broken: ActiveMRR = %d, want the late snapshot's 125000", result.Current.ActiveMRRCents)
+	}
+}
+
+// A snapshot written before migration 000057 has no currency, and the summary
+// must say so rather than inventing one.
+func TestGetPeriodMetrics_PreMigrationSnapshotReportsNoCurrency(t *testing.T) {
+	appID := uuid.New()
+	snap := createSnapshot(appID, time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC), 125000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+	snap.Currency = "" // createSnapshot labels USD; a pre-000057 row has nothing.
+
+	svc := NewMetricsAggregationService(
+		&mockSnapshotRepo{snapshots: []*entity.DailyMetricsSnapshot{snap}},
+		&mockTxRepo{},
+		service.NewMetricsEngine(),
+	)
+
+	result, err := svc.GetPeriodMetrics(context.Background(), appID,
+		valueobject.NewDateRange(
+			time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+			time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC),
+		))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Current.Currency != "" {
+		t.Errorf("Currency = %q, want \"\" for a pre-000057 snapshot", result.Current.Currency)
+	}
+}

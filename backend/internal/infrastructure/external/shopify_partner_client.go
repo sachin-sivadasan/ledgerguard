@@ -881,7 +881,7 @@ func (c *ShopifyPartnerClient) parseAmounts(node transactionNode) (grossCents, n
 	// above about nodes arriving with no app and no amounts) was stored as USD
 	// out of nothing.
 	//
-	// It also made the question unanswerable. DistinctCurrencies exists to
+	// It also made the question unanswerable. CurrencyBreakdown exists to
 	// measure whether this product has multi-currency data, and that answer
 	// gates per-currency aggregation (F27). With USD standing in for unknown,
 	// the measurement could only ever report one currency and would have been

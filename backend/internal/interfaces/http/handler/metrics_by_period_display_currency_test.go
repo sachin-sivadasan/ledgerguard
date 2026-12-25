@@ -23,12 +23,14 @@ func metricsByPeriodDisplayFixture(t *testing.T) (*MetricsHandler, *entity.App, 
 	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
 
 	current := &entity.MetricsSummary{
+		Currency:           "USD",
 		ActiveMRRCents:     100000,
 		RevenueAtRiskCents: 5000,
 		UsageRevenueCents:  2000,
 		TotalRevenueCents:  107000,
 	}
 	previous := &entity.MetricsSummary{
+		Currency:           "USD",
 		ActiveMRRCents:     90000,
 		RevenueAtRiskCents: 4000,
 		UsageRevenueCents:  1000,
@@ -43,13 +45,19 @@ func metricsByPeriodDisplayFixture(t *testing.T) (*MetricsHandler, *entity.App, 
 	return h, app, account
 }
 
-// No display_currency: the response must be byte-identical to today's -- no
-// new keys appear, even with a converter configured. This is the exact
-// mutation the coordinator required: before this fix, GetMetricsByPeriod
-// never reported a currency key at all, so the native key set stays as-is
-// rather than gaining an unconditional "currency" (unlike GetLatestMetrics,
-// which always reports native currency -- that would be a new key here).
-func TestGetMetricsByPeriod_NoDisplayCurrencyIsUnchanged(t *testing.T) {
+// No display_currency -- the DEFAULT for every user. The response must still
+// name the unit of its own money: `currency` is unconditional and reports the
+// NATIVE currency carried on the snapshot.
+//
+// This replaces a test that pinned the opposite (`currency` absent natively,
+// "byte-identical to today's"). That contract was the C1 defect: Flutter calls
+// this route always, found no currency key, fell back to ” and rendered the
+// whole dashboard's money with no symbol at all -- worse than the hardcoded
+// '$' this branch removed.
+//
+// rate_date/source stay conditional: they describe a conversion, and none
+// happened.
+func TestGetMetricsByPeriod_NativeResponseReportsItsOwnCurrency(t *testing.T) {
 	h, app, account := metricsByPeriodDisplayFixture(t)
 	h.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0, rateDate: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), source: "frankfurter/ecb"})
 
@@ -60,16 +68,136 @@ func TestGetMetricsByPeriod_NoDisplayCurrencyIsUnchanged(t *testing.T) {
 	}
 
 	// The fixture's mockMetricsAggregator never populates Delta, so it's
-	// absent here regardless of conversion -- matching today's behaviour.
-	assertExactKeySet(t, rec.Body.String(), []string{"period", "current", "previous"})
+	// absent here regardless of conversion.
+	assertExactKeySet(t, rec.Body.String(), []string{"period", "current", "previous", "currency"})
 
 	var resp map[string]interface{}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	if resp["currency"] != "USD" {
+		t.Errorf("currency = %v, want the native USD the snapshot recorded", resp["currency"])
+	}
 	current := resp["current"].(map[string]interface{})
 	if n, _ := current["active_mrr_cents"].(float64); n != 100000 {
 		t.Errorf("active_mrr_cents = %v, want native 100000", current["active_mrr_cents"])
+	}
+}
+
+// The native currency comes from the SNAPSHOT's own column, not from the
+// subscriptions. Proven by making them disagree: a subscription set that says
+// EUR must not relabel figures the snapshot recorded as USD.
+func TestGetMetricsByPeriod_NativeCurrencyComesFromTheSnapshotNotTheSubscriptions(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	current := &entity.MetricsSummary{Currency: "USD", ActiveMRRCents: 100000}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: current}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-12-01&end=2026-12-25", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["currency"] != "USD" {
+		t.Errorf("currency = %v, want USD from the snapshot (the subscriptions say EUR)", resp["currency"])
+	}
+}
+
+// A snapshot written before migration 000057 carries no currency. The
+// subscriptions then answer -- the same rule the engine itself uses -- rather
+// than the dashboard rendering unlabelled money for every pre-migration row.
+func TestGetMetricsByPeriod_LegacySnapshotFallsBackToSubscriptions(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	current := &entity.MetricsSummary{ActiveMRRCents: 100000} // Currency "" -- pre-000057 row
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: current}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-12-01&end=2026-12-25", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["currency"] != "EUR" {
+		t.Errorf("currency = %v, want EUR from the subscriptions for a pre-000057 snapshot", resp["currency"])
+	}
+}
+
+// Neither the snapshot nor the subscriptions say: "" is reported, and the KEY
+// IS STILL PRESENT. An absent key and an empty one are different contracts --
+// the client must be able to see that the unit is unknown rather than guess.
+func TestGetMetricsByPeriod_UnknownCurrencyStillReportsTheKey(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: &entity.MetricsSummary{ActiveMRRCents: 1}}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{})
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-12-01&end=2026-12-25", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	v, present := resp["currency"]
+	if !present {
+		t.Fatalf("currency key absent; it must always be emitted: %s", rec.Body.String())
+	}
+	if v != "" {
+		t.Errorf("currency = %v, want \"\" when nothing says", v)
+	}
+}
+
+// Conversion sources from the SNAPSHOT's currency too: a USD snapshot under
+// EUR subscriptions must be converted from USD.
+func TestGetMetricsByPeriod_ConvertsFromTheSnapshotCurrency(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	current := &entity.MetricsSummary{Currency: "USD", ActiveMRRCents: 100000}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: current}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	// One subscription only, so the mixed-currency guard passes; it says EUR,
+	// which must NOT be what the converter is asked to convert from.
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+	fake := &fakeCurrencyConverter{rate: 83.0, rateDate: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), source: "frankfurter/ecb"}
+	h.SetCurrencyConverter(fake)
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-12-01&end=2026-12-25&display_currency=INR", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.periodEndCalls) == 0 {
+		t.Fatal("converter never called")
+	}
+	for _, call := range fake.periodEndCalls {
+		if call.from != "USD" {
+			t.Errorf("converted from %q, want USD (the snapshot's currency, not the subscription's EUR)", call.from)
+		}
 	}
 }
 

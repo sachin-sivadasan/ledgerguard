@@ -114,6 +114,11 @@ func (s *MetricsAggregationService) aggregateSnapshots(
 	return &entity.MetricsSummary{
 		PeriodStart: dateRange.Start,
 		PeriodEnd:   dateRange.End,
+		// The unit comes from the same row as the point-in-time figures below
+		// (migration 000057). Before this, the summary carried amounts with no
+		// unit and every handler re-inferred one from the subscriptions, so the
+		// number and its label came from different places.
+		Currency: latestSnapshot.Currency,
 		// Point-in-time metrics from end-of-period snapshot
 		ActiveMRRCents:       latestSnapshot.ActiveMRRCents,
 		RevenueAtRiskCents:   latestSnapshot.RevenueAtRiskCents,

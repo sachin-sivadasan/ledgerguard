@@ -34,14 +34,22 @@ type MetricsHandler struct {
 	partnerRepo   repository.PartnerAccountRepository
 	tracker       domainservice.EventTracker
 
-	// subRepo exists only to answer "what currency is this app's money in?".
+	// subRepo answers two questions the snapshot cannot.
 	//
-	// The dashboard's figures come from daily_metrics_snapshot, which has ten
-	// *_cents columns and NO currency column (migration 000006) — so the number
-	// and its unit are stored in different places, and the Flutter dashboard
-	// papered over the gap by hardcoding a '$'. Until the snapshot carries a
-	// currency (Task 3 of the currency plan), the subscriptions are where it
-	// can be read.
+	// The dashboard's figures come from daily_metrics_snapshot, which since
+	// migration 000057 DOES carry a currency column — so the unit now travels
+	// with the number (entity.MetricsSummary.Currency) and is no longer
+	// re-inferred here. Two jobs remain for the subscriptions:
+	//
+	//  1. MIXED-currency detection. The snapshot has one currency column for
+	//     one row, so it can say "EUR" but never "EUR and USD, summed" (F27).
+	//     CurrencyBreakdown over the subscriptions is the only thing that can,
+	//     and conversion must refuse on a set that disagrees.
+	//  2. Rows written BEFORE migration 000057, whose currency is '' because
+	//     nothing recorded one. They are re-derived on the next sync; until
+	//     then the subscriptions give the same answer the engine would have
+	//     written (metrics_engine.go, firstCurrency), so this is a fallback to
+	//     the same rule rather than a second, disagreeing source of truth.
 	subRepo repository.SubscriptionRepository
 
 	// converter is optional, like subRepo: nil when the database is absent.
@@ -134,17 +142,16 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		current = *periodMetrics.Current
 	}
 
-	// The snapshot stores cents with no currency, so the unit is read from the
-	// subscriptions. "" when it cannot be determined — the client then renders
-	// the amount unlabelled, which is honest, rather than assuming dollars.
-	currency := ""
+	// The unit comes from the snapshot the figures came from. "" when it
+	// cannot be determined — the client then renders the amount unlabelled,
+	// which is honest, rather than assuming dollars.
 	var subs []*entity.Subscription
 	if h.subRepo != nil {
 		if s, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
 			subs = s
-			currency = reportCurrencyFromSubs(subs)
 		}
 	}
+	currency := snapshotCurrencyOrSubsFallback(current.Currency, subs)
 
 	// ?display_currency= converts the four point-in-time balances below at
 	// ONE rate for the whole response (ConvertAtPeriodEnd, never
@@ -166,16 +173,14 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 		// rather than convert the snapshot's cents at the first
 		// subscription's rate (fix round 2 -- same guard as earnings/MRR).
 		//
-		// What this does NOT prove: `current` comes from
-		// daily_metrics_snapshot, which carries no currency column at all
-		// (migration 000006); `currency` is read from a DIFFERENT
-		// collection (subscriptions) as the best available inference about
-		// what the snapshot's cents are denominated in. This guard confirms
-		// the inference is internally consistent (every subscription agrees
-		// on one currency) -- it cannot confirm the inference itself is
-		// correct, i.e. that the snapshot's amounts really are in that
-		// currency. That gap closes only when the snapshot carries its own
-		// currency column (Task 3 of the currency plan).
+		// `currency` is now the snapshot's OWN currency column (migration
+		// 000057), not an inference from another collection -- so the
+		// figures and their unit come from the same row. What the column
+		// cannot express is a MIXED set: it holds one currency for one
+		// row, and the engine writes the first one it saw while summing
+		// cents across all of them (F27). CurrencyBreakdown over the
+		// subscriptions is the only available detector for that, which is
+		// why this guard still reads them.
 		if known, unknown := domainservice.SubscriptionCurrencyBreakdown(subs); unknown > 0 || len(known) > 1 {
 			writeCurrencyUnavailable(w, msgMixedSourceCurrency)
 			return
@@ -367,14 +372,22 @@ type metricsResponse struct {
 	Current  *metricsSummaryResponse `json:"current,omitempty"`
 	Previous *metricsSummaryResponse `json:"previous,omitempty"`
 	Delta    *metricsDeltaResponse   `json:"delta,omitempty"`
-	// Currency, RateDate and Source are the basis of a ?display_currency=
-	// conversion, present only when one happened -- omitempty keeps the
-	// native response byte-identical to today's (Task 4f fix round 1).
+	// Currency is ALWAYS present: it is the unit of every *_cents field in
+	// this response, whether or not a conversion happened. It was omitempty
+	// until 2026-12-25, which meant the default (native) response carried no
+	// currency at all -- so Flutter fell back to '' and
+	// formatMoneyCentsWhole rendered the dashboard's money with no symbol.
+	// An absent unit is not a smaller lie than a wrong one when the field
+	// exists precisely to carry the unit. "" still means "the data does not
+	// say", and the client renders unlabelled; the key itself is not
+	// conditional.
+	Currency string `json:"currency"`
+	// RateDate and Source are the BASIS of a conversion, so they really are
+	// absent when none happened -- there is no rate to report.
 	// Top-level (not nested in Current/Previous): one rate converts BOTH
 	// summaries, the same "one rate per response" policy as GetLatestMetrics
 	// and the MRR report, mirroring this struct's sibling fields rather than
 	// GetLatestMetrics's flat map.
-	Currency string `json:"currency,omitempty"`
 	RateDate string `json:"rate_date,omitempty"`
 	Source   string `json:"source,omitempty"`
 }
@@ -476,26 +489,42 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 	// balances (MRR, revenue-at-risk, usage, total), identical policy to
 	// GetLatestMetrics and the MRR report (Task 4e brief, ADR-067).
 	displayCurrency := requestedDisplayCurrency(r)
-	var respCurrency, rateDate, source string
+
+	// The unit of the figures as they stand, before any conversion: the
+	// snapshot's own currency column (migration 000057), carried up on
+	// MetricsSummary. Read unconditionally, because the native response
+	// reports it too -- that is the whole point of emitting `currency`
+	// always rather than only when converting.
+	var subs []*entity.Subscription
+	if h.subRepo != nil {
+		if s, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
+			subs = s
+		}
+	}
+	// Current can still be nil here when only the PREVIOUS period had
+	// snapshots, so read through a nil-safe accessor rather than
+	// dereferencing (the pre-existing conversion block below already
+	// dereferenced it unguarded; that is a separate latent panic this
+	// accessor also removes for the currency read).
+	nativeCurrency := ""
+	if periodMetrics.Current != nil {
+		nativeCurrency = periodMetrics.Current.Currency
+	} else if periodMetrics.Previous != nil {
+		nativeCurrency = periodMetrics.Previous.Currency
+	}
+	sourceCurrency := snapshotCurrencyOrSubsFallback(nativeCurrency, subs)
+	respCurrency := sourceCurrency
+
+	var rateDate, source string
 	if displayCurrency != "" {
 		if h.converter == nil {
 			writeCurrencyUnavailable(w, msgCurrencyConverterUnavailable)
 			return
 		}
 
-		// Same source-currency inference as GetLatestMetrics: the snapshot
-		// cents carry no currency column, so the subscriptions are the best
-		// available signal, and a subscription set that disagrees on
-		// currency must 503 the WHOLE response rather than convert at the
-		// first subscription's rate.
-		sourceCurrency := ""
-		var subs []*entity.Subscription
-		if h.subRepo != nil {
-			if s, err := h.subRepo.FindByAppID(r.Context(), app.ID); err == nil {
-				subs = s
-				sourceCurrency = reportCurrencyFromSubs(subs)
-			}
-		}
+		// Same policy as GetLatestMetrics: an unknown source currency and a
+		// subscription set that disagrees on currency both 503 the WHOLE
+		// response rather than convert at a guessed or first-seen rate.
 		if sourceCurrency == "" {
 			writeCurrencyUnavailable(w, msgSourceCurrencyUnknown)
 			return
@@ -505,26 +534,35 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 			return
 		}
 
-		convertedCurrent, basis, convErr := convertMetricsSummaryAtPeriodEnd(
-			r.Context(), h.converter, *periodMetrics.Current, sourceCurrency, displayCurrency, dateRange.End)
-		if convErr != nil {
-			writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
-			return
-		}
-		periodMetrics.Current = &convertedCurrent
-		if basis != nil {
-			rateDate = basis.rateDate
-			source = basis.source
+		if periodMetrics.Current != nil {
+			convertedCurrent, basis, convErr := convertMetricsSummaryAtPeriodEnd(
+				r.Context(), h.converter, *periodMetrics.Current, sourceCurrency, displayCurrency, dateRange.End)
+			if convErr != nil {
+				writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
+				return
+			}
+			periodMetrics.Current = &convertedCurrent
+			if basis != nil {
+				rateDate = basis.rateDate
+				source = basis.source
+			}
 		}
 
 		if periodMetrics.Previous != nil {
-			convertedPrevious, _, convErr := convertMetricsSummaryAtPeriodEnd(
+			convertedPrevious, prevBasis, convErr := convertMetricsSummaryAtPeriodEnd(
 				r.Context(), h.converter, *periodMetrics.Previous, sourceCurrency, displayCurrency, dateRange.End)
 			if convErr != nil {
 				writeCurrencyUnavailable(w, msgExchangeRateUnavailable)
 				return
 			}
 			periodMetrics.Previous = &convertedPrevious
+			// Both summaries convert at one rate, so this basis equals the
+			// Current one -- it is only read when Current was absent, which
+			// would otherwise report converted figures with no basis.
+			if rateDate == "" && prevBasis != nil {
+				rateDate = prevBasis.rateDate
+				source = prevBasis.source
+			}
 		}
 
 		respCurrency = displayCurrency
@@ -532,11 +570,11 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 
 	// Convert to response
 	resp := h.toMetricsResponse(periodMetrics)
-	// Only present when a conversion actually happened -- the native response
-	// must stay byte-identical to today's, with no new keys (same rule as
-	// GetLatestMetrics, Task 4e brief).
+	// Unconditional: every *_cents field above is denominated in something,
+	// and the native response has to say so too. rate_date/source stay
+	// conditional -- they describe a conversion that may not have happened.
+	resp.Currency = respCurrency
 	if displayCurrency != "" {
-		resp.Currency = respCurrency
 		resp.RateDate = rateDate
 		resp.Source = source
 	}

@@ -188,7 +188,7 @@ func buildPayoutScheduleReport(ctx context.Context, txs []*entity.Transaction) p
 	}
 
 	return payoutScheduleReport{
-		Currency:            earningsCurrency(txs), // default USD + first non-empty (shared helper)
+		Currency:            earningsCurrency(txs), // first non-empty, else "" -- never USD (shared helper)
 		UpcomingPayoutCents: upcomingPayoutCents,
 		PendingCents:        pendingCents,
 		NextPayoutDate:      nextPayoutDate,

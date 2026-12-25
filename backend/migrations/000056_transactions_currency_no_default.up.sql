@@ -2,7 +2,7 @@
 -- currency. A row that was never told its currency became indistinguishable
 -- from one genuinely denominated in dollars.
 --
--- That made the question unanswerable, not just untidy: DistinctCurrencies
+-- That made the question unanswerable, not just untidy: CurrencyBreakdown
 -- measures whether this product has multi-currency data at all, and that answer
 -- gates per-currency aggregation (F27). While unknown defaulted to USD, the
 -- measurement could only ever report one currency.

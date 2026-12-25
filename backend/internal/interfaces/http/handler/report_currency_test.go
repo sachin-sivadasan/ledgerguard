@@ -40,8 +40,10 @@ func TestReportCurrency_UsesTheFirstRealCurrency(t *testing.T) {
 
 // Documents the limit rather than hiding it: this function CANNOT fix the mixed
 // case. The caller sums cents across currencies and labels the total with
-// whichever came first (F27); fixing that needs per-currency buckets and a
-// currency column on daily_metrics_snapshot.
+// whichever came first (F27); fixing that needs per-currency BUCKETS.
+// daily_metrics_snapshot gained a currency column in migration 000057, but it
+// is a single column on a row keyed (app_id, date) -- it labels the figures,
+// it does not split them.
 //
 // Pinned so nobody reads reportCurrency as having solved F27.
 func TestReportCurrency_DoesNotDetectMixedCurrencies(t *testing.T) {

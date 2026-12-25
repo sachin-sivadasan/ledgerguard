@@ -286,3 +286,95 @@ func extractFieldAsFloat(body, field string) (float64, bool) {
 	f, ok := v.(float64)
 	return f, ok
 }
+
+// GetLatestMetrics reads the unit from the SNAPSHOT's own currency column
+// (migration 000057), not from the subscriptions. Proven by making them
+// disagree.
+//
+// Added 2026-12-25 because the mutation "revert to reportCurrencyFromSubs"
+// PASSED the whole handler suite: every existing fixture left
+// MetricsSummary.Currency empty, so the fallback answered and nothing could
+// tell the two sources apart.
+func TestGetLatestMetrics_CurrencyComesFromTheSnapshotNotTheSubscriptions(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{
+		Current: &entity.MetricsSummary{Currency: "USD", ActiveMRRCents: 100000},
+	}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["currency"] != "USD" {
+		t.Errorf("currency = %v, want USD from the snapshot (the subscriptions say EUR)", resp["currency"])
+	}
+}
+
+// ...and converts FROM that snapshot currency too.
+func TestGetLatestMetrics_ConvertsFromTheSnapshotCurrency(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{
+		Current: &entity.MetricsSummary{Currency: "USD", ActiveMRRCents: 100000},
+	}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+	fake := &fakeCurrencyConverter{rate: 83.0, rateDate: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), source: "frankfurter/ecb"}
+	h.SetCurrencyConverter(fake)
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest?display_currency=INR", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fake.periodEndCalls) == 0 {
+		t.Fatal("converter never called")
+	}
+	for _, call := range fake.periodEndCalls {
+		if call.from != "USD" {
+			t.Errorf("converted from %q, want USD (the snapshot's currency, not the subscription's EUR)", call.from)
+		}
+	}
+}
+
+// A pre-000057 snapshot has no currency of its own; the subscriptions answer,
+// which is the same rule the engine used when it wrote the row.
+func TestGetLatestMetrics_LegacySnapshotFallsBackToSubscriptions(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+	aggregator := &mockMetricsAggregator{metrics: &entity.PeriodMetrics{
+		Current: &entity.MetricsSummary{ActiveMRRCents: 100000}, // Currency "" -- pre-000057
+	}}
+
+	h := NewMetricsHandler(aggregator, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+	h.SetSubscriptionRepo(&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+		{ID: uuid.New(), AppID: app.ID, Currency: "EUR"},
+	}})
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["currency"] != "EUR" {
+		t.Errorf("currency = %v, want the EUR fallback for a pre-000057 snapshot", resp["currency"])
+	}
+}

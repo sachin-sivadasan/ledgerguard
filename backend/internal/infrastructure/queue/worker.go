@@ -54,6 +54,21 @@ type WorkerPool struct {
 	registry    *ProcessorRegistry
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
+
+	// lockLostHook fires when the heartbeat loop discovers that ExtendLockIfOwner
+	// no longer sees us as the owner — i.e. the lock was stolen out from under a
+	// still-running job. Test-only seam; see SetLockLostHookForTest. Production
+	// leaves this nil, and nilCheck before calling it is required.
+	lockLostHook func(jobID uuid.UUID)
+}
+
+// SetLockLostHookForTest registers a callback fired when the heartbeat loop's
+// periodic ExtendLockIfOwner call discovers the lock is no longer ours (i.e.
+// someone else now holds it). Tests only; follows LockManager.SetIntervalsForTest's
+// style for this kind of seam. This task deliberately does not act on the loss
+// beyond reporting it — no cancellation, no fencing (out of scope per spec §5).
+func (wp *WorkerPool) SetLockLostHookForTest(hook func(jobID uuid.UUID)) {
+	wp.lockLostHook = hook
 }
 
 // NewWorkerPool creates a new worker pool
@@ -266,7 +281,13 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 	// Write initial heartbeat immediately after lock acquisition.
 	// This prevents the steal-lock race: another worker checking HasHeartbeat
 	// between our lock acquisition and the heartbeat goroutine starting.
-	_ = wp.lockManager.Heartbeat(ctx, jobID)
+	if err := wp.lockManager.Heartbeat(ctx, jobID); err != nil {
+		logging.FromContext(ctx).Error("initial heartbeat write failed",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", payload.AppID.String()),
+			zap.Error(err))
+	}
 
 	// Now mark job as started (after lock acquired)
 	if err := wp.syncJobRepo.MarkStarted(ctx, jobID, workerID); err != nil {
@@ -397,6 +418,18 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	defer hbTicker.Stop()
 	defer lockTicker.Stop()
 
+	// This goroutine runs off a ticker, detached from any HTTP request, so there is
+	// no request_id on ctx to inherit — generate one correlation id for the whole
+	// life of this job's heartbeat loop and attach it to every entry the loop emits,
+	// the same way jobLogger (processors/logging.go) scopes a logger onto ctx.
+	loopID := uuid.NewString()
+	ctx = logging.ContextWithLogger(ctx, logging.FromContext(ctx).With(
+		zap.String("request_id", loopID),
+		zap.String("job_id", jobID.String()),
+		zap.String("app_id", appID.String()),
+		zap.String("worker_id", workerID),
+	))
+
 	// Per-iteration recovery, NOT a recover at the top of this function. A top-level
 	// recover returns, which kills the heartbeat for the rest of the job — and a dead
 	// heartbeat is not merely a stall: periodic recovery gates on HasHeartbeat
@@ -404,12 +437,27 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	// would silently start a SECOND worker on a still-running sync.
 	beat := func() {
 		defer logging.Recover(ctx, "queue-heartbeat-tick")
-		_ = wp.lockManager.Heartbeat(ctx, jobID)
+		if err := wp.lockManager.Heartbeat(ctx, jobID); err != nil {
+			logging.FromContext(ctx).Error("heartbeat write failed", zap.Error(err))
+		}
 	}
 	extend := func() {
 		defer logging.Recover(ctx, "queue-lock-extend")
 		// Bug 12 fix: Ownership-aware lock extension
-		_, _ = wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+		extended, err := wp.lockManager.ExtendLockIfOwner(ctx, appID, syncType, workerID)
+		switch {
+		case err != nil:
+			logging.FromContext(ctx).Error("lock extension failed", zap.Error(err))
+		case !extended:
+			// Not an error from Redis — the script ran fine and told us plainly that
+			// someone else now owns this lock. That is the finding: our heartbeat is
+			// still beating on a job whose lock was stolen out from under it. Report
+			// it loudly; do NOT cancel the job here — fencing is out of scope (spec §5).
+			logging.FromContext(ctx).Error("lock lost: no longer the owner")
+			if wp.lockLostHook != nil {
+				wp.lockLostHook(jobID)
+			}
+		}
 	}
 
 	// Initial heartbeat

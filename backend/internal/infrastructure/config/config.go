@@ -26,6 +26,7 @@ type Config struct {
 	Session    SessionConfig    `yaml:"session"`
 	Log        LogConfig        `yaml:"log"`
 	Webhook    WebhookConfig    `yaml:"webhook"`
+	Role       string           `yaml:"role"` // "api", "worker", "scheduler", "all" (default "all")
 }
 
 type LogConfig struct {
@@ -210,6 +211,7 @@ func Load(configPath string) (*Config, error) {
 		Log: LogConfig{
 			Level: "info",
 		},
+		Role: "all", // Default role is "all" for backward compatibility
 	}
 
 	// Load from file if provided
@@ -393,6 +395,11 @@ func applyEnvOverrides(cfg *Config) {
 	// Logging
 	if v := os.Getenv("LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
+	}
+
+	// Role (process role: api, worker, scheduler, all). Set via ROLE.
+	if v := os.Getenv("ROLE"); v != "" {
+		cfg.Role = v
 	}
 
 	// Shopify webhook ingestion (F74). Its own function because, unlike every

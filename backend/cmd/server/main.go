@@ -70,6 +70,13 @@ func run() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
+	// Parse and validate the role early. An unrecognised role is an error,
+	// not a default, so the process refuses to boot on a typo.
+	role, err := parseRole(cfg.Role)
+	if err != nil {
+		return fmt.Errorf("failed to parse role: %w", err)
+	}
+
 	// Structured logging: install zap globally + redirect the stdlib log into it, so
 	// every existing log.Printf becomes structured JSON (ECS fields) immediately.
 	_, logCleanup := logging.Init(cfg.Log.Level, version)
@@ -78,6 +85,8 @@ func run() error {
 	if *configPath != "" {
 		zap.L().Info("loaded config", zap.String("path", *configPath))
 	}
+
+	zap.L().Info("process role", zap.String("role", string(role)))
 
 	// Initialize database connection
 	var db *persistence.PostgresDB

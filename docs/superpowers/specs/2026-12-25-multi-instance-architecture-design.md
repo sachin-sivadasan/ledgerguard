@@ -1,0 +1,587 @@
+# Multi-Instance Backend Architecture
+
+**Status:** design, awaiting approval.
+**Verified against:** `backend/` at `main` (0d0d583), 2026-12-25.
+**Revision 2** — revision 1 was reviewed and materially corrected. See §10.
+
+**Goal:** run the LedgerGuard backend as N instances — safely, with each role scaled
+independently — instead of the single `ledgerguard-api` container it runs as today.
+
+---
+
+## 1. The target shape
+
+One binary, three roles, selected by config. Each role scales on its own axis.
+
+```
+                    nginx (checkoutmate, shared)
+                             │
+              ┌──────────────┴──────────────┐
+              │                             │
+        api × N                       (no HTTP traffic)
+   stateless HTTP only          ┌──────────────────────┐
+   no schedulers                │  worker × N          │
+   no worker pools              │  Redis queue consumer │
+   no recovery sweep            │  all Partner API I/O  │
+              │                 │  owns recovery        │
+              │                 └──────────────────────┘
+              │                             │
+              │                 ┌──────────────────────┐
+              │                 │  scheduler × N       │
+              │                 │  exactly ONE active    │
+              │                 │  (Redis lease)         │
+              │                 └──────────────────────┘
+              │                             │
+        ┌─────┴─────────────────────────────┴─────┐
+   Postgres (1)                              Redis (1)
+   migrations run by a                  locks, queue, leases,
+   one-shot job, not here               rate-limit tokens
+```
+
+**Why three roles and not two.** `worker` and `scheduler` have opposite scaling rules.
+A queue consumer is safe at N by construction — Redis `BRPOP` hands each payload to
+exactly one consumer, and `queue/lock.go` serialises per `(appID, syncType)`. A
+scheduler is a *producer* with no such arbiter: N schedulers produce N copies of each
+tick. One process would force the stricter rule onto both.
+
+**Why `scheduler × N` rather than `× 1`.** One replica is correct but has no failover:
+if it dies at 02:50 the night is lost. N replicas contending for one Redis lease gives
+correctness *and* failover for the price of one key.
+
+**Why `api` does not run the recovery sweep.** See §4.11 — it is destructive and
+unsynchronised, and it is the one thing in scope that can admit two workers to one
+app's critical section.
+
+---
+
+## 2. Why each role scales the way it does
+
+| Role | Replicas | Bound by | Notes |
+|---|---|---|---|
+| `api` | N, freely | Postgres connections, RAM, Firebase calls | §6 |
+| `worker` | N, **after §4.2** | Shopify **3 req/s** per org | N today = 3N req/s |
+| `scheduler` | N, one active | nothing — the lease elects | Standby replicas cost ~nothing |
+
+**The rate figure is 3, not 4.** `DefaultRateLimiterConfig` says 4
+(`shopify_partner_client.go:48`), but `main.go:233` applies
+`external.WithRequestsPerSecond(cfg.Shopify.RateLimitRPS)` **unconditionally**, and that
+default is `3.0` (`config.go:175`). `WithRequestsPerSecond` also overwrites burst —
+`c.config.BurstSize = int(rps)` (`:147-151`) — so live behaviour is **3 req/s, burst 3**,
+deliberately under Shopify's ceiling. Two in-repo comments still say 4
+(`full_sync_processor.go:36-37`); they are stale and should be corrected. *Shopify's own
+documented limit carries no citation anywhere in this repo and should be confirmed from
+Shopify's docs before §4.2 is built.*
+
+Scaling `worker` without §4.2 does not make syncs faster — it makes them 429.
+
+---
+
+## 3. What is genuinely stateless — and how that was established
+
+> **Revision 1's version of this section was not an audit.** It was a table of
+> assertions, one of which ("recovery cannot stomp a live job — correct") was false and
+> is now §4.11. This revision states the method so the claim can be re-run.
+
+**Method.** `grep` for `init()` (zero in tree), `sync.Once` (one —
+`fx_rate_scheduler.go:91`, shutdown idempotency only), package-level `var` (all error
+sentinels, read-only lookup tables, interface assertions, compiled regexes, or generated
+gqlgen metadata — none authoritative), and local filesystem writes
+(`os.Create`/`WriteFile`/`TempFile`/`sqlite` — zero non-test hits). Then each long-lived
+struct field reachable from the `api` role was checked individually.
+
+**Per-process state that is correct at N:**
+
+| Component | Why |
+|---|---|
+| Audit buffer | Per-process `inFlight` + `Flush` at shutdown is the right scope (`audit_service.go:29-96`) |
+| Progress tracker | Its maps are write *throttles*, not state; authority is the Redis hash (`queue/progress.go:32-46`) |
+| Chat SSE | No server session, no `Last-Event-ID`; any instance serves any stream (`chat/handler.go:16-27`) |
+| Webhook URL-token auth | Stateless, fails closed (`webhook_identity.go:62-88`) |
+| Idle timeout | A number served by `GET /me`; enforcement is client-side |
+
+**Dead packages — recorded so nobody "fixes them for N".** Both have **zero importers
+outside themselves**: `internal/infrastructure/observability` (so there is no `/metrics`
+endpoint and no Prometheus scrape to label — revision 1 cited this as its one piece of
+positive evidence, which was worthless) and `internal/infrastructure/cache`
+(in-memory OAuth CSRF state at `oauth_state_store.go:21-25`, carrying its own
+"should be replaced with Redis" comment).
+
+**What this section does NOT cover:** webhook handler idempotency (§4.12), Firebase
+(§6), and recovery (§4.11). Those are defects, not stateless components.
+
+---
+
+## 4. What must change
+
+Ordered by phase in §7. Numbering is stable across revisions.
+
+### 4.1 Role selection — the enabling change
+
+Add `Role` to `config.Config` (`config.go:14-29`), `ROLE` env var, values
+`api` | `worker` | `scheduler` | `all`. Default `all` = today's behaviour exactly, so the
+change ships without altering the running deployment.
+
+`main.go` is 1297 lines in one `run()`, but already gates subsystems on config
+(`:318-321`, `:879`, `:979`, `:989`). Role gating follows that pattern — additive.
+
+Two consequences, both must be accepted:
+
+- **Admin triggers become async.** `admin.go:307` and `:382` call
+  `notifSched.RunForHour(...)` and `catchupSched.RunOnce(...)` *synchronously inside the
+  request*, returning counts. Under a role split those pointers are nil (the handlers
+  guard at `:287`, `:362`, so they fail cleanly). They become Redis-published triggers,
+  and the responses become `202 Accepted` with a job id.
+- **Non-`api` roles still need an HTTP listener for `/health` only.**
+  `docker-compose.cohost.yml:135-139` probes `wget http://localhost:8080/health` and
+  `api` is a `depends_on: service_healthy` target; a listener-less role cloned from that
+  block is permanently unhealthy. Decision: keep a listener on every role, serving
+  `/health` alone for non-`api`.
+
+### 4.2 Distributed Partner API rate limiting — gates `worker × N`
+
+**This is the largest piece of new work and the only one with no pattern in the repo to
+copy.** Revision 1 specified it in one sentence, which was not enough to build from.
+
+What the current limiter does (`shopify_partner_client.go:56-115`, `:177-230`, `:311-320`):
+one client per process built at `main.go:238`; `limiters map[string]*tokenBucket`
+(`:118`) behind an `RWMutex` with double-checked lazy create (`:179-205`); buckets
+**start full**, so a newly-created per-org bucket grants 3 immediate requests; `wait()`
+is a **poll loop, not a reservation** (`:75-97`) — take a token or sleep a fixed ~333 ms
+and retry, with no fairness, deadline or bound; and retry/backoff is **local and does
+not feed back into the bucket** (`:270-298`) — on 429 the one goroutine backs off while
+every other instance keeps firing.
+
+A Redis version must decide all of the following. Each can independently make the result
+worse than today:
+
+1. **Fail-open or fail-closed on a Redis error.** Fail-open = a Redis blip produces an
+   unbounded 429 storm against the partner org. Fail-closed = a Redis blip kills the
+   nightly for every tenant. No default can be inferred: the precedent at `main.go:613-615`
+   is *degrade to per-process*, which is exactly the behaviour this section exists to remove.
+   **Proposed: fail-closed with a bounded retry**, because a 429 storm against a partner
+   org risks the API access the whole product depends on. Operator's call.
+2. **Fleet-global vs per-instance burst**, and the initial fill on key creation. A Lua
+   bucket with `maxTokens = 3` is a *fleet-wide* burst of 3 — a behaviour change from
+   today's per-process 3, and the correct one, but it is a change.
+3. **Where the rate comes from.** `WithRequestsPerSecond` couples rate and burst and is
+   applied once at construction from one env var. A per-org bucket needs the rate stored
+   per key or passed per call if a partner account ever gets its own ceiling.
+4. **The wait strategy.** Today's 333 ms poll is a mutex and free. In Redis it is a
+   network round trip per poll per blocked goroutine. With `QUEUE_NUM_WORKERS=3` +
+   `FULL_SYNC_WORKERS=1` (`compose:123-124`), N=3 gives 12 pollers against one Redis that
+   also serves locks, heartbeats, the queue and the API limiter. **Proposed: Lua returns a
+   precise wait-until so each caller sleeps exactly once.**
+5. **429 feedback — this is what makes it distributed rather than a bucket that happens
+   to live in Redis.** A 429 means the *shared* budget was exceeded; a fleet-wide penalty
+   (drain the bucket, or a `Retry-After` key the script honours) is required.
+6. **The empty-org key.** `executeWithRetry` falls back to the process-global
+   `c.rateLimiter` when the org id is unset (`:219-224`). Four processors set it
+   (`transaction_processor.go:94`, `event_processor.go:87`, `status_processor.go:79`,
+   `sync_service.go:224`); anything through `AppHandler` (`main.go:242`) does not. There
+   are two budgets today and the key shape must cover both.
+7. **`childWaitTimeout` must be re-derived.** `status_sync` makes one Partner API call
+   **per subscription, serially** (`status_processor.go:98`) and runs as a Wave 2 child of
+   `full_sync`. The parent blocks in `waitForChildren` with `childWaitTimeout = 2 * time.Hour`
+   (`full_sync_processor.go:39`), whose own comment at `:36-37` budgets against the per-org
+   rate. A fleet-wide bucket means each app's `status_sync` queues behind every other
+   app's, so a wave that took 40 minutes at N=1 can exceed 2h at N=3 — and the parent then
+   **abandons its children** (ADR-060) and the nightly fails. `childWaitTimeout` also
+   equals `lockTTL` (`lock.go:13`), so both expire together. **Introducing a shared limiter
+   without changing this timeout converts a throughput ceiling into a nightly-sync failure.**
+8. **Cost vs request count.** The Partner API is GraphQL; whether the bucket decrements
+   per request or per query cost is unresolved.
+
+### 4.3 Scheduler leases — gates `scheduler × N`
+
+One Redis key per scheduler, `lg:sched:lease:<name>`, `SET NX PX`, renewed each tick,
+released on shutdown. Semantics already exist in `queue/lock.go`; a lease is a narrower
+case.
+
+**A tick must re-check the lease mid-loop.** `daily_catchup.enqueueAll` and
+`SyncScheduler.syncAll` walk every partner and every app; a lease lost at minute 4 of 7
+otherwise yields two concurrent passes. Specify: TTL = 3 × renewal interval, renewal on
+every loop iteration, and the loop aborts when a renewal returns false.
+
+| Scheduler | At N without a lease | Also needs |
+|---|---|---|
+| `fx_rate` | safe — watermark + append-only | nothing |
+| `audit_retention` | safe — `DELETE WHERE created_at < cutoff` | nothing |
+| `notification` | **N copies of every daily summary** to Slack and every device | §4.4 |
+| `daily_catchup` | double-enqueue — no unique index on `sync_jobs` | §4.5 |
+| `sync_scheduler` | no lock manager anywhere in `sync_service.go` | §4.6 |
+
+### 4.4 `sent_notifications` dedupe table
+
+`notification_scheduler.go:30` keeps `lastCheckedHour` in memory and `SendDailySummary`
+(`notification_service.go:215-265`) only reads prefs and device tokens before firing
+Slack + FCM. Nothing on the path is idempotent; the only relevant UNIQUE is
+`notification_preferences.user_id` (`migrations/000009:4`).
+
+New table, inserted before send. Three things revision 1 left unspecified:
+
+- **Grain.** The scheduler is hour-grained (`RunForHour(hour)`), so the key is
+  `(user_id, app_id, sent_date, hour, kind)`, not day-grained.
+- **Send failure.** `SendDailySummary` returns `lastErr` from Slack and FCM. Insert-first
+  means a failed send loses that summary permanently; insert-after means nothing is
+  idempotent. Decision: **insert first, delete the row on a total failure**, so a partial
+  failure does not re-spam and a total failure retries.
+- **The admin trigger is not a bug.** Revision 1 claimed this table "closes an existing
+  hole: the admin `RunForHour` trigger currently re-sends everything." Wrong —
+  `POST /admin/notifications/daily-summary?hour=N` (`admin.go:286-313`) **exists in order
+  to re-send**, with its own audit action (`:302`). Deduping it makes it a no-op. It needs
+  a `?force=true` parameter that bypasses the table.
+
+*Schema change — requires confirmation under CLAUDE.md §6.*
+
+### 4.5 `daily_catchup` → watermark
+
+Today `daily_catchup_scheduler.go:95-98` returns immediately when
+`now.Hour() != targetHour`, and `lastRunDate` (`:32`) is an in-memory field. So:
+
+- a process down across the whole of hour 3 skips that night with no catch-up;
+- `lastRunDate` is set *before* the per-app loop, so one app's `DuplicateActiveJobError`
+  costs that app its whole night (its own comment at `:192-196` says so).
+
+Both are live bugs **at one instance**.
+
+Unlike `fx_rate`, there is no data table to read a watermark off — `fx_rate` reads
+`LatestRateDate` from `fx_rates` itself (`fx_rate_scheduler.go:165`), and "the nightly
+ran" has no such artefact. So this needs **a new `scheduler_runs` table or column**
+(a second schema change, which revision 1 did not list), and the write must be a
+conditional `UPDATE … WHERE last_run_date < $today` whose rowcount gates the loop. A
+read-then-write watermark is no safer at N than `lastRunDate`.
+
+*Schema change — requires confirmation under CLAUDE.md §6.*
+
+### 4.6 `sync_scheduler`
+
+Behind `if !cfg.Queue.Enabled` (`main.go:318-321`), dead on the live box because
+`QUEUE_ENABLED` defaults true in both the config and `compose:122`. It drives the
+pre-queue `SyncService` path, which contains **no lock manager at all**
+(`grep -c lock internal/application/service/sync_service.go` → 0). One env var from
+starting a scheduler with no mutual exclusion.
+
+Delete it, or add a refuse-to-start guard. Either way a recorded decision, not silence.
+**This is a 1-line deletion or a 3-line guard** — it does not belong alongside the
+schema guard in weight, only in phase.
+
+### 4.7 Unique worker identity
+
+`main.go:946`/`:952` pass the literals `"regular"`/`"full"`; `worker.go:64` builds
+`fmt.Sprintf("%s-worker-%d", wp.name, i)`. Every container produces an identical set.
+That string is the ownership token in all three Lua scripts (`lock.go:63-68`, `:79-84`,
+`:96-103`).
+
+The collision does not by itself admit two workers to one app's critical section — the
+lock key is per `(appID, syncType)` and the steal is heartbeat-gated. It is harmful as a
+*compounding* factor: after any steal the new holder's token is byte-identical to the
+still-running old holder's, so the old worker successfully renews a lock it no longer
+holds and, on finish, `ReleaseLockIfOwner` (`worker.go:394`) deletes the **new** holder's
+live lock, admitting a third.
+
+Fix: hostname or boot UUID in the prefix. One line.
+
+### 4.8 Migrations move out of boot
+
+Every process runs `migrator.Up()` at startup (`main.go:95-104`). golang-migrate's
+Postgres driver takes `pg_advisory_lock` and waits indefinitely, so N boots serialise
+rather than race — but each loser blocks in `Up()` with no timeout and no log line
+explaining the hang.
+
+Move to a one-shot Compose job that must exit 0 before the other roles start.
+
+### 4.9 Fail the boot on a schema mismatch — **independent of N**
+
+`main.go:100` downgrades a failed migration to `zap.L().Warn("failed to run migrations")`
+and keeps serving. `health.go:91`'s `default:` branch then reports
+`"schema": "migrated (vN)"` with a **200** for a schema that is cleanly applied but
+behind the binary. The process serves on the wrong schema and fails only on endpoints
+touching the new columns — whatever shipped most recently.
+
+Embed the expected migration version at build time; compare it in `Up()`'s error path and
+in `/health`.
+
+**The comparison must be `binary_version <= db_version`, not `==`.** Revision 1 said
+"on mismatch" and was unbuildable: during any rolling deploy — the entire point of §4.10
+— old replicas necessarily run against a newer schema. Equality makes every old replica
+suicide the instant the migration job lands. `<=` catches the case this section exists
+for (binary ahead of schema) and tolerates the forward-compatible one. It does **not**
+protect against a destructive migration; that remains a deploy-discipline problem.
+
+**Honest scoping.** `health.go:87-90` already fails 503 on `dirty`, and dirty-version
+recovery is what `docs/GCP_SETUP_LOG.md` §12 documents. The genuinely uncovered case is
+*clean but behind*, which needs a migration to fail for a non-dirty reason. So this is
+the highest-value item **that costs almost nothing** — not the highest-value item.
+
+### 4.10 Deployment mechanics
+
+| Item | Today | Change |
+|---|---|---|
+| `container_name: ledgerguard-api` | `compose:45` — blocks `--scale` outright | Remove |
+| `MaxConns = 25`, `MinConns = 5` | hardcoded `postgres.go:21-22` | Config; budget against `max_connections` |
+| `mem_limit: 768m` | `compose:50` | Per-replica — 3 × api = 2.3 GB on a shared box |
+| `stop_grace_period` | **absent from all of `deploy/`** | Required — see §4.13 |
+| nginx | `proxy_pass http://ledgerguard-api:8080;` | See below |
+
+**nginx needs more than a table cell.** `deploy/cohost/nginx-ledgerguard.conf:31` is a
+bare literal host in `proxy_pass`, which nginx **resolves once at config load and caches
+forever** — Compose DNS round-robin will not be picked up. It needs
+`resolver 127.0.0.11 valid=10s;` plus a variable `proxy_pass`, or enumerated replica
+names. Open-source nginx has no `health_check`, so a replica that §4.9 has not killed
+keeps receiving traffic. **And this nginx belongs to checkoutmate — a different product's
+production ingress.** That makes it a cross-product change requiring its own care.
+
+**Connection budget — this bites in phase 2, not phase 3.** At 25 max / 5 idle per
+process, phase 2's end state (`api×1 + worker×1 + scheduler×N + migration job`) is
+already ≥4 processes = 100 max against a default `max_connections=100` in a 512 MB
+container. Phase 2 exhausts the pool on its own.
+
+### 4.11 Lock the recovery sweep — **the top correctness item**
+
+> Revision 1's §3 said recovery "cannot stomp a live job. Correct." **That is false**,
+> and it is the only thing in scope that can admit two workers to one app's critical
+> section. Found by the builder check re-running the enumeration rather than reading the
+> row.
+
+`main.go:941` calls `recoveryService.RecoverOnStartup(ctx)` **unconditionally on every
+boot**; `StartPeriodicRecovery` then repeats the sweep every 10 minutes in every process.
+`grep -rn 'pg_advisory\|AdvisoryLock\|leader\|LeaderElect' internal/ cmd/` → **zero
+hits**. There is no leader election anywhere in the codebase.
+
+The defect is that the gate and the destructive action are in **different passes**:
+
+```
+recovery.go:73   hasHB, err := rs.lockManager.HasHeartbeat(...)   // first pass: READ
+...
+recovery.go:98   _ = rs.lockManager.ForceReleaseLock(...)          // second pass: DEL
+```
+
+`ForceReleaseLock` is `rs.client.Del(ctx, key)` with no owner check (`lock.go:113-116`) —
+not the Lua compare-and-delete that §3 credited it with.
+
+So: N instances boot together (a `docker compose up -d --build` — the documented
+redeploy). No job has a heartbeat, because every process just died. All N build the same
+stale list. Instance A wins `MarkPendingIfProcessing` (`sync_job_repository.go:231-242`
+— `RowsAffected()==0` → `ErrStatusConflict`, so the *re-enqueue* really is serialised,
+and that part is sound), A's worker acquires the lock. Instance B, three seconds behind,
+is already past its `HasHeartbeat` read and executes `ForceReleaseLock`, **deleting A's
+live lock.** A third worker is now free to enter.
+
+The pending path is worse and is not conditional at all (`recovery.go:121-164`): it
+builds a payload inline and `Enqueue`s it with no status guard, no age check, and — unlike
+`recoverOrphanedPending` (`:320+`, which checks Redis membership first for exactly this
+reason, per its comment at `:316-319`) — **no check that the payload is already queued.**
+Redis is RDB-persisted on `lg_redisdata`, so the queue survives a restart: this
+double-enqueues at N=1 and N-times-enqueues at N.
+
+Three changes: (a) make recovery a `worker`-role-only subsystem; (b) wrap each sweep in a
+Redis lease so only one worker sweeps; (c) replace `ForceReleaseLock` with a
+compare-and-delete against the holder read in the same pass, or re-check `HasHeartbeat`
+immediately before the `DEL`.
+
+### 4.12 Webhook idempotency
+
+> Revision 1 did not contain the word "webhook". This section is the builder check's
+> finding, verified.
+
+- **Shopify webhooks are off by default** and mounted only under
+  `cfg.WebhookVerifyEnabled` (`router.go:162`), with `WEBHOOK_VERIFY_MODE` defaulting to
+  `off` (`config.go:496-518`). Five of six endpoints are dark. That is the mitigating fact.
+- **The Razorpay webhook is live and ungated** — `r.Post("/webhooks/razorpay", ...)` under
+  only `if cfg.BillingHandler != nil` (`router.go:173-176`). `HandleWebhookEvent` →
+  `updateUserPlanTier` is a read-modify-write of a whole `users` row
+  (`billing_service.go:397-407` → `user_repository.go:110-128`, writing `email`, `role`,
+  `plan_tier`, `onboarding_completed_at`) with no transaction, no row lock, no version
+  column. Two concurrent deliveries on two instances = last-writer-wins across four
+  columns. **This is billing state.**
+- **No delivery-id dedupe anywhere.** `X-Shopify-Webhook-Id` is captured into
+  `WebhookEvent.WebhookID` at `webhook.go:61, 92, 117, 142, 167` and **read nowhere** —
+  grep confirms the only other occurrences are the field declaration and its comment.
+  Razorpay's event id is never parsed at all.
+- `PostgresSubscriptionRepository.Upsert` is whole-row last-writer-wins
+  (`subscription_repository.go:97-100`), and the Shopify handlers are four unprotected
+  read-modify-write sequences through it. A concurrent uninstall and subscription-update
+  yields a row that is soft-deleted *and* ACTIVE/SAFE, because `deleted_at` is `COALESCE`d
+  (`:67`) while `status` is not. **The same `Upsert` is called by `status_processor.go:112`**,
+  so Wave 2 and a webhook can clobber each other once webhooks are on, even today.
+
+Minimum: a `processed_webhooks (provider, delivery_id)` unique insert at handler entry,
+and `updateUserPlanTier` moved into a transaction with `SELECT … FOR UPDATE`.
+
+*Schema change — requires confirmation under CLAUDE.md §6.*
+
+### 4.13 Graceful shutdown
+
+`stop_grace_period` is **absent from all of `deploy/`** (zero hits), so Docker's default
+applies: SIGTERM → 10s → SIGKILL. The sequence (`main.go:1230-1295`) is: worker pools
+stop first with an **unbounded `wg.Wait()`** (`worker.go:75-81`), then schedulers (each
+also an unbounded wait on an in-flight tick), *then* the 30s `shutdownCtx` is constructed
+(`:1269`), *then* `server.Shutdown`, *then* the audit flush with a separate 10s budget
+against a 15s `auditWriteTimeout` (`audit_service.go:21`). The HTTP server keeps
+accepting throughout steps 1-4.
+
+Nothing is lost outright — terminal status writes derive from `context.Background()` so
+cancellation cannot skip them (`worker.go:186`, `:258`, `:274`), and an interrupted job is
+deliberately left `processing` with its lock released for recovery to reclaim
+(`:279-286`). But that hands every drain straight into §4.11. And a SIGKILL *before*
+`cleanup` runs leaves the heartbeat key alive for `heartbeatTTL = 20m` (`lock.go:14`),
+during which the job is unreclaimable.
+
+Also: `AuditRetentionScheduler` is started without keeping the handle (`main.go:981`) and
+is never stopped; `redisClient.Close()` is never called; `dequeueTimeout = 5s`
+(`worker.go:19`) means an idle worker takes up to 5s to notice cancellation; and Mixpanel
+`Track` is a bare `go c.send(...)` (`mixpanel_client.go:55`, `:67`) covered by no
+`WaitGroup`, so analytics drop on every drain.
+
+`stop_grace_period: 120s` is one line of YAML and is a prerequisite for N instances
+draining.
+
+---
+
+## 5. What this does NOT deliver
+
+- **No availability improvement.** Postgres, Redis, nginx and the VPS are each single
+  instances. The box is the failure domain, and `recovery-plan-2026-12.md` step 4 is
+  "rebuild the host".
+- **No sync throughput improvement.** The ceiling is Shopify's per-org rate. §4.2
+  preserves it across N workers; it does not raise it.
+- **No fencing.** §4.7 makes the ownership token unique; it does not make writes reject a
+  stale holder. Honest fencing means monotonic tokens stamped on every write — a schema
+  change plus a write-path rewrite.
+
+  **The reason for deferring it, stated correctly.** Revision 1 justified this by saying
+  `ReplaceForApp` is atomic, examining one of four write paths.
+  `ReplaceForApp` *is* one transaction (`subscription_repository.go:114-140`), but
+  `transactions`, `daily_metrics_snapshot` and `api_subscription_status` are separate
+  commits with no shared transaction, and `migrations/000023:5` is
+  `subscription_id UUID NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE` — so a
+  `ReplaceForApp` that prunes a domain destroys that store's entire `subscription_events`
+  history, which the repository's own comment at `:106-109` calls "the whole point" to
+  preserve. Two interleaved rebuilds can therefore cost event history, not just a flapping
+  risk value. Deferring fencing may still be right; it is deferred on cost, with the real
+  blast radius recorded, not because the blast radius is small.
+- **No Redis durability by default.** `redis-server --requirepass` only (`compose:33`) —
+  RDB, no AOF. A restart drops heartbeats, locks and queued payloads since the last
+  snapshot. `--appendonly yes` is one line and belongs **before** §4.2/§4.3 make more
+  things Redis-dependent.
+
+---
+
+## 6. `api` statelessness — the one real cost
+
+§3 establishes nothing authoritative lives in the `api` role. One thing it does not make
+free:
+
+**Firebase.** `firebase.NewApp` is called **twice per process** —
+`firebase_auth.go:27` and `firebase_messaging.go:21` — so N replicas = 2N SDK apps, each
+independently refreshing Google's signing keys and minting its own service-account token.
+Credentials are a read-only file mount (`compose:69`, `:125-126`) every replica needs.
+
+And **`CheckRevoked` costs one Firebase `GetUser` per authenticated request**
+(`firebase_auth.go:15-18`, `:57-61`; enabled at `main.go:111`), with no cache. This is per
+*request*, so N does not multiply it — but it is a per-request external dependency on the
+hot auth path, and it is what makes `api × N` cost money linearly with traffic.
+
+**Auth init failure leaves the replica in rotation.** `main.go:123-126` logs Error and
+`:1064-1083` skips the auth middleware; the process still boots. `/health` does report it
+(`health.go:98-105` → 503) — but nginx has no health-based ejection (§4.10), so the
+replica keeps serving a router with no authenticated routes. Messaging init failure is a
+bare `Warn` (`:133-139`) and push silently stops.
+
+---
+
+## 7. Phasing
+
+**Phase 1 — live bugs at one instance. Ship regardless of topology.**
+In order, because the first two are prerequisites:
+
+1. §4.11 recovery lock *(the top correctness item)*
+2. Redis `--appendonly yes` + §4.13 `stop_grace_period` *(two lines of YAML)*
+3. Log the discarded `ExtendLockIfOwner` (`worker.go:374`) and `Heartbeat`
+   (`:231`, `:369`) failures, so a lost lock stops being invisible
+4. §4.9 schema guard
+5. §4.7 unique worker id
+6. §4.5 catch-up watermark *(schema change)*
+7. §4.6 `sync_scheduler` decision
+8. §4.12 webhook dedupe + billing transaction *(schema change)*
+
+Per CLAUDE.md §5 these are separate commits, not one phase-sized change.
+
+**Phase 2 — role split.** §4.1, §4.3 leases, §4.4 `sent_notifications`, §4.8 one-shot
+migration job, §4.10 including the connection budget. End state:
+`api × 1`, `worker × 1`, `scheduler × N`. Topology is now N-capable.
+
+**Phase 3 — scale out.** §4.2 distributed rate limiter *(with §4.2.7's timeout
+re-derivation)*, nginx resolver work, then scale `api` and `worker` when something
+measured says to.
+
+---
+
+## 8. Approaches considered
+
+**A. Phase 1 only.** Fixes everything live today, leaves no path to N.
+
+**B. Role split, one replica each.** Phases 1-2. Makes scheduler duplication
+structurally impossible rather than solved, and sidesteps §4.2 by keeping all Partner API
+traffic in one process.
+
+**C. Full N instances.** Phases 1-3. **Chosen**, because the requirement is N instances.
+Note that **B is contained in C** — phase 2's end state *is* B — so nothing in phase 2 is
+wasted if phase 3 never happens, and phase 3 holds the only genuinely new engineering.
+
+**Rejected: leader election without a role split.** Keeping schedulers inside `api` and
+electing a leader among N replicas. Same lease machinery, but it leaves the Partner API
+limiter and the worker pools inside the HTTP process, so scaling `api` for request load
+would also multiply sync concurrency. The roles have different scaling rules; the process
+boundary should follow them.
+
+---
+
+## 9. Decisions needed
+
+1. **Schema changes** under CLAUDE.md §6 — `sent_notifications` (§4.4),
+   `scheduler_runs` (§4.5), `processed_webhooks` (§4.12), and `MaxConns`/`MinConns` as
+   config (§4.10).
+2. **§4.2 fail-open or fail-closed** on a Redis error. Proposal: fail-closed. This is the
+   single most consequential unresolved decision in the document.
+3. **`sync_scheduler`** — delete, or refuse-to-start guard (§4.6).
+4. **Admin trigger semantics** — accept `202 Accepted` in place of synchronous counts
+   (§4.1), and add `?force=true` to the notification trigger (§4.4).
+5. **Shopify's actual documented per-org rate limit** — unsourced anywhere in this repo
+   (§2). Confirm before building §4.2.
+6. **The checkoutmate nginx change** (§4.10) touches another product's production ingress.
+
+---
+
+## 10. Revision history
+
+**Revision 2 (2026-12-25)** — after a builder check that verified every citation against
+the tree. Material changes:
+
+- **§4.11 added.** Revision 1's §3 asserted recovery was safe. It is not, and it is the
+  top correctness item. The `HasHeartbeat` gate and the unconditional `ForceReleaseLock`
+  are in different passes.
+- **§4.12 added.** Revision 1 did not contain the word "webhook". The Razorpay billing
+  webhook is live, ungated and non-transactional.
+- **§4.13 added.** `stop_grace_period` is absent everywhere.
+- **Rate limit corrected from 4 req/s to 3** (§2) — revision 1 read a struct literal
+  instead of the wiring at `main.go:233`.
+- **§4.9 made buildable** — `<=`, not `==`; revision 1's version would kill every old
+  replica during the rolling deploys §4.10 enables.
+- **§4.2 expanded from one sentence to eight decisions**, including the
+  `childWaitTimeout` interaction that can turn a throughput ceiling into a nightly-sync
+  failure.
+- **§4.4 corrected** — the admin re-send trigger is a feature, not a bug, and needs a
+  `?force` escape.
+- **§4.5 corrected** — needs a new table; `fx_rate`'s watermark has no analogue here.
+- **§5's fencing justification corrected** — the `ON DELETE CASCADE` on
+  `subscription_events` means the blast radius is not bounded by `ReplaceForApp`.
+- **§3 and §6 rewritten.** Revision 1's versions asserted conclusions without stating a
+  method, and §6's one affirmative finding (`observability.DefaultMetrics`) was about a
+  package with zero importers. They now state what was searched. This repeated the repo's
+  own recorded lesson — *"fix the defect, not the description"*, and *"prefer guards that
+  discover their subjects over ones that list them"* — which is why §3 now leads with
+  method.
+- Line-number corrections throughout: `main.go:946`/`:952`, `:979`/`:989`;
+  `health.go:91`; `worker.go:231`/`:369`; `lock.go:63-68`/`:79-84`/`:96-103`;
+  `shopify_partner_client.go:118`; `compose:45`.

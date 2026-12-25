@@ -261,9 +261,22 @@ pre-queue `SyncService` path, which contains **no lock manager at all**
 (`grep -c lock internal/application/service/sync_service.go` → 0). One env var from
 starting a scheduler with no mutual exclusion.
 
-Delete it, or add a refuse-to-start guard. Either way a recorded decision, not silence.
-**This is a 1-line deletion or a 3-line guard** — it does not belong alongside the
-schema guard in weight, only in phase.
+**DECIDED 2026-12-25: guard, do not delete.** The scheduler refuses to start and the
+process exits with a clear message naming `QUEUE_ENABLED`, rather than starting a sync
+loop with no mutual exclusion.
+
+Scope note, because "delete" was ambiguous when the option was offered: only
+`SyncScheduler` is dead. `SyncService` itself is live — `main.go:315` builds the sync
+handler from it and `:1116` uses it as `appHandler.SetSyncTrigger`'s fallback. A delete
+would have removed ~40 lines of scheduler, not the service.
+
+Rationale for guarding over deleting: a recorded reason is reversible, a deletion needs
+git archaeology to recover — the operator's own standing preference on this project. The
+guard costs three lines against forty deleted, and it converts a silent hazard into a
+loud refusal, which is the actual goal. The argument for deleting — that the
+"run without the queue" fallback is not real, since the queue needs only Redis from the
+same compose file that already provides Postgres — remains true and is recorded here
+rather than acted on.
 
 ### 4.7 Unique worker identity
 
@@ -677,7 +690,7 @@ boundary should follow them.
    config (§4.10).
 2. **§4.2 fail-open or fail-closed** on a Redis error. Proposal: fail-closed. This is the
    single most consequential unresolved decision in the document.
-3. **`sync_scheduler`** — delete, or refuse-to-start guard (§4.6).
+3. ~~**`sync_scheduler`** — delete, or refuse-to-start guard~~ — **DECIDED: guard** (§4.6).
 4. **Admin trigger semantics** — accept `202 Accepted` in place of synchronous counts
    (§4.1), and add `?force=true` to the notification trigger (§4.4).
 5. **Shopify's actual documented per-org rate limit** — unsourced anywhere in this repo
@@ -723,6 +736,8 @@ the tree. Material changes:
 - **§4.15 added** on request — three derivations, two of them must-have. The absence of
   `mutual-exclusion.md` is traceable to §4.11 and the absence of `rate-limit-budget.md` to
   the 4-vs-3 error, so they are filed as defects with a cause, not as documentation wishes.
+- **§4.6 decided** — guard, not delete. Also corrects the option as originally offered:
+  only `SyncScheduler` is dead; `SyncService` is live at `main.go:315` and `:1116`.
 - Line-number corrections throughout: `main.go:946`/`:952`, `:979`/`:989`;
   `health.go:91`; `worker.go:231`/`:369`; `lock.go:63-68`/`:79-84`/`:96-103`;
   `shopify_partner_client.go:118`; `compose:45`.

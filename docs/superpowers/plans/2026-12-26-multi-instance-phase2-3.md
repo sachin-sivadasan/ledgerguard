@@ -183,6 +183,42 @@ func TestStandbyRunsPromptlyAfterFailover(t *testing.T) {
 - [ ] **Step 6: Register a retention pruner.** One row per notification, forever, otherwise — and Task 11 of phase 1 made the retention guard discover every table, so an unpruned one fails it.
 - [ ] **Step 7: Bump `ExpectedSchemaVersion` to 62 in this commit.** Verify, mutate, commit.
 
+### Task 5b: Construction must follow the role gates, not just startup
+
+**Added 2026-12-26** after Task 3's review. Not in the original plan — Task 3 gated every
+subsystem's *startup* on a role predicate, and the review then found that several are still
+*constructed* under `cfg.Queue.RunsWorkers`, which the api role sets false.
+
+**Files:** Modify `cmd/server/main.go`. Test: extend
+`internal/infrastructure/persistence/sync_handler_queue_wiring_guard_test.go`.
+
+**The defect.** `queueSyncService` and `queueSyncHandler` are built inside the block gated on
+`cfg.Queue.RunsWorkers`. The api role is defined as `QUEUE_OWNS_SYNC=true,
+QUEUE_RUNS_WORKERS=false` (pinned by `queue_flags_test.go`). Under exactly that config:
+
+- `queueSyncHandler` is nil, so `router.go:580` mounts **none** of `/enqueue/{appID}`,
+  `/jobs`, `/jobs/{jobID}`, `/jobs/{jobID}/progress`, `/jobs/{jobID}/cancel` → 404. The
+  legacy sync route already refuses on `OwnsSync`, so **an api instance would have no sync
+  surface at all** — and the live Flutter app calls `/enqueue` and `/jobs`.
+- On `ROLE=scheduler`, `dailyCatchupScheduler` is never constructed, so the nightly silently
+  does not run and the trigger consumer logs "no daily catchup scheduler in this process".
+
+`TestEverySubsystemIsGatedOnRole` stays green throughout, because it checks the **gate**, not
+**reachability**. That gap is the point of this task.
+
+- [ ] **Step 1: Write the failing test.** For each role, assert that everything the role is
+  supposed to serve or run is actually non-nil after wiring. `ROLE=api` must have a
+  `queueSyncHandler`; `ROLE=scheduler` must have a `dailyCatchupScheduler`. Assert on
+  reachability, not on the presence of a gate.
+- [ ] **Step 2: Run and verify it fails.**
+- [ ] **Step 3: Separate construction from startup.** Anything the api role must *serve* is
+  constructed whenever its dependencies exist, independent of `RunsWorkers`; `RunsWorkers`
+  then gates only whether this process *consumes* the queue. Say in a comment which side of
+  that line each construction sits on and why.
+- [ ] **Step 4: Verify, mutate, commit.** Mutation: put one construction back inside the
+  `RunsWorkers` block — compiles, and the reachability test must fail where the gate test
+  did not.
+
 ### Task 6: Migrations as a one-shot job
 
 **Files:** Modify `deploy/cohost/docker-compose.cohost.yml`, `cmd/server/main.go`. Test: extend `internal/infrastructure/config/deploy_guard_test.go`.

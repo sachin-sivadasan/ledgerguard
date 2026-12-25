@@ -438,6 +438,61 @@ draining.
 
 ---
 
+### 4.14 Documentation and diagrams
+
+Not a cleanup pass at the end — the architecture is not delivered until the documents a
+future reader trusts describe it. Two kinds of work, and the first is the urgent one.
+
+**(a) Documents this work proved STALE.** These are wrong *today*, independently of
+whether any phase ships. A reader acting on them is misled right now.
+
+| File | What is wrong | Correct value |
+|---|---|---|
+| `docs/developer/03-shopify-partner-integration.md:153` | "Rate limit is 4 req/s per partner" | Live is **3** (`main.go:233` ← `config.go:175`) |
+| `docs/developer/05-transaction-sync-engine.md:83,103` | "4 requests/second" (twice) | Same |
+| `backend/internal/infrastructure/queue/processors/full_sync_processor.go:36-37` | Comment says 4 req/s, and it is the comment that justifies `childWaitTimeout` | Same — and §4.2.7 changes the derivation |
+| `docs/MUST_FIX_FINDINGS.md:49` | Lists "Ledger rebuild is not atomic" as **open**, citing `ledger_service.go:98-109` | Fixed — `ReplaceForApp` is one transaction (`subscription_repository.go:114-140`) |
+| `docs/derivations/sync-pipeline.md:194` | Diagram node says "non-atomic" | Same |
+| `CLAUDE.md` §8 | Describes the rebuild as delete-then-replay with no mention of `ReplaceForApp` | Same |
+
+The two `4 req/s` claims are why revision 1 of this document got the number wrong: the
+figure was read from the docs and the struct literal rather than the wiring. A stale doc
+propagated into a design. Fix these first.
+
+**(b) Documents each phase must update.** Per CLAUDE.md's pre-commit checklist, which
+already requires most of these — listed here so no phase can claim completion without them.
+
+| Artefact | Phase | Change |
+|---|---|---|
+| `docs/C4_current.puml` | 2 | One container becomes three (`api`/`worker`/`scheduler`) + the migration job; Redis gains the lease and token-bucket responsibilities |
+| `docs/C4_planned.puml` | 2 | Converge with `_current` or state why it differs |
+| `docs/SEQUENCE_current.puml` | 1, 2 | Recovery sweep under a lease (§4.11); admin trigger becomes async (§4.1) |
+| `docs/ER_current.puml` | 1, 2 | `scheduler_runs`, `sent_notifications`, `processed_webhooks` |
+| `DATABASE_SCHEMA.md` | 1, 2 | The three migrations |
+| `DECISIONS.md` | 1, 2, 3 | One ADR per non-trivial choice: three roles not two; fail-closed on Redis; `<=` not `==` for the schema guard; `sync_scheduler`'s fate |
+| `TAD.md` | 2 | Process topology, role selection, what each role may and may not touch |
+| `docs/prds/06-sync-pipeline.md` + `docs/designs/06-sync-pipeline.md` | 1, 3 | Recovery is not safe at N; the shared limiter; the re-derived `childWaitTimeout` |
+| `docs/prds/09-notifications.md` + `docs/designs/09-notifications.md` | 2 | Dedupe table and the `?force` escape |
+| `docs/prds/16-billing.md` + `docs/designs/16-billing.md` | 1 | Razorpay webhook idempotency and the transaction (§4.12) |
+| `docs/derivations/durability-and-recovery.md` | 1 | §4.11 — the gate and the delete are in different passes |
+| `docs/derivations/shopify-webhook-ingress.md` | 1 | No delivery-id dedupe exists (§4.12) |
+| `docs/DISASTER_RECOVERY.md` | 1 | Redis AOF changes what a Redis loss costs |
+| `deploy/cohost/README.md` | 2 | Redeploy is no longer one container; migration job ordering |
+| `TEST_PLAN.md` | all | Scenarios per §4.11, §4.3, §4.12 |
+| `docs/blueprints/SYNC_PIPELINE_BLUEPRINT.md` | 1 | It advertises distributed locking as a solved pattern; §4.11 is a 15th pitfall |
+| `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md` | all | Per CLAUDE.md workflow |
+
+**(c) `docs/superpowers/specs/` is not a documented location.** CLAUDE.md's file-structure
+table and doc-update table do not mention it, so this document lives somewhere the project's
+own conventions do not describe. Either add the directory to CLAUDE.md or move specs under
+`docs/plans/`. A design doc nobody's index points at is the same failure as chat scrollback.
+
+**Diagram audit.** CLAUDE.md defines `run diagram audit` against
+`docs/prompts/diagram-audit-prompt.md`. Run it at the end of phase 2, when the container
+count actually changes — not per-commit.
+
+---
+
 ## 5. What this does NOT deliver
 
 - **No availability improvement.** Postgres, Redis, nginx and the VPS are each single
@@ -504,16 +559,19 @@ In order, because the first two are prerequisites:
 6. §4.5 catch-up watermark *(schema change)*
 7. §4.6 `sync_scheduler` decision
 8. §4.12 webhook dedupe + billing transaction *(schema change)*
+9. §4.14(a) the six stale documents — a wrong doc is what produced revision 1's wrong
+   rate figure, so this is a defect, not housekeeping
 
 Per CLAUDE.md §5 these are separate commits, not one phase-sized change.
 
 **Phase 2 — role split.** §4.1, §4.3 leases, §4.4 `sent_notifications`, §4.8 one-shot
 migration job, §4.10 including the connection budget. End state:
 `api × 1`, `worker × 1`, `scheduler × N`. Topology is now N-capable.
+Closes with §4.14(b) for phase 2 and the `run diagram audit` pass.
 
 **Phase 3 — scale out.** §4.2 distributed rate limiter *(with §4.2.7's timeout
 re-derivation)*, nginx resolver work, then scale `api` and `worker` when something
-measured says to.
+measured says to. §4.14(b) for phase 3.
 
 ---
 
@@ -550,6 +608,8 @@ boundary should follow them.
 5. **Shopify's actual documented per-org rate limit** — unsourced anywhere in this repo
    (§2). Confirm before building §4.2.
 6. **The checkoutmate nginx change** (§4.10) touches another product's production ingress.
+7. **Where specs live** — add `docs/superpowers/specs/` to CLAUDE.md, or move this
+   document under `docs/plans/` (§4.14c).
 
 ---
 
@@ -582,6 +642,9 @@ the tree. Material changes:
   own recorded lesson — *"fix the defect, not the description"*, and *"prefer guards that
   discover their subjects over ones that list them"* — which is why §3 now leads with
   method.
+- **§4.14 added** on request — the specific documents this work made stale (six, with
+  line numbers) and the per-phase doc/diagram updates. Two of the stale ones are why
+  revision 1 quoted 4 req/s.
 - Line-number corrections throughout: `main.go:946`/`:952`, `:979`/`:989`;
   `health.go:91`; `worker.go:231`/`:369`; `lock.go:63-68`/`:79-84`/`:96-103`;
   `shopify_partner_client.go:118`; `compose:45`.

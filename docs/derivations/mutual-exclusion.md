@@ -1,16 +1,23 @@
 # Mutual exclusion
 
-Verified against ledgerguard 8c8d51b (2026-12-25).
+Verified against ledgerguard a795092 (2026-12-25); corrected after a fresh-reader
+review (round 1) found the chain verified `processJob`'s exclusivity and then
+claimed rebuilding itself was exclusive, without enumerating the other writers of
+the thing being protected. All nine findings from that review are folded in below
+as dated corrections; three code-level defects (D3, D1, D2 in the review) are also
+recorded in `future.md` under "Found by the mutual-exclusion derivation review,
+2026-12-25".
 
 This chain explains why a sync job for one app, of one type, can never have two
-workers running it at once — across one process's goroutines, across two
-workers in the same pool, and across two instances of the whole backend. Read
-the centrepiece first if you only read one section: it is the question this
-document exists to answer.
+*queue workers* running it at once — across one process's goroutines, across two
+workers in the same pool, and across two instances of the whole backend. Read the
+centrepiece first if you only read one section: it is the question this document
+exists to answer, and the answer has a large asterisk this round of review put
+there.
 
 ```
-① WANT: a worker does not start a sync for an app+type that another worker is
-         already running
+① WANT: a worker does not start a sync job for an app+type that another worker
+         is already running
         └─ need: a mutex scoped to exactly (appID, syncType), checked and set
                  as one operation so two workers racing the same pair cannot
                  both win
@@ -21,20 +28,63 @@ document exists to answer.
                   backend/internal/infrastructure/queue/worker.go:249
                   ⚠ The lock's value is the worker id, not the job id. Nothing
                     in Redis maps a held lock back to the sync_jobs row it
-                    belongs to — relevant to ⑥.
+                    belongs to — relevant to ⑤ and ⑦.
+                  ⚠ Corrected 2026-12-25 (review round 1, D3 — the worst
+                    finding): this step, and every step after it, guards ONLY
+                    callers that reach RebuildFromTransactions through
+                    WorkerPool.processJob. SyncService.SyncApp — reached from
+                    POST /api/v1/sync/{appID}
+                    (backend/internal/interfaces/http/router/router.go:577),
+                    wired UNCONDITIONALLY at
+                    backend/cmd/server/main.go:328 — calls
+                    RebuildFromTransactions with zero presence in this chain:
+                    SyncService has no lock manager at all. DemoService's seed
+                    path (demo_service.go:144) is a second unlocked caller.
+                    Neither this step's AcquireLock nor any step below it runs
+                    for either. See the centrepiece.
 
-② WANT: a worker that crashes while holding the lock does not block every
+② WANT: two workers in different containers must not have their compare-and-
+         delete operations match each other's worker id, which would let one
+         instance's lock renewal or cleanup act on a DIFFERENT instance's lock
+        └─ need: a worker id that is unique per OS process, not merely per
+                 pool position
+           ⟹ ADD (new in this plan, 2026-12-25, commit 2ef38bd): instanceID()
+                  — hostname, UUID fallback on error — prefixed onto every
+                  worker id by workerIDsFor
+                  backend/internal/infrastructure/queue/worker.go:22-43,
+                  :98-108
+                  ⚠ Before this, two Compose replicas of the same pool each
+                    produced a worker literally named "pool-worker-0". A
+                    steal's compare-and-delete could then match the OTHER
+                    instance's own id string: the stale holder's heartbeat/
+                    lock-extension goroutine kept renewing using the same id
+                    the new holder was using, so its renewal looked like a
+                    legitimate extension of its own lock, and it could delete
+                    the new holder's lock on cleanup — reopening the job for a
+                    third, uncoordinated pickup. ①, ④ and ⑤ below are correct
+                    ownership checks only because this step makes "ownership"
+                    mean something across instances.
+
+③ WANT: a worker that crashes while holding the lock does not block every
          future sync for that app+type forever
         └─ need: the lock expires on its own, without anyone having to notice
                  the crash
            ⟹ ADD: lockTTL = 2 hours, passed as the SETNX TTL
                   backend/internal/infrastructure/queue/lock.go:13, :54
-                  ⚠ Two hours is a ceiling on how long a crash can block an
-                    app's syncs with NOTHING else running — ⑤ and ⑥ exist to
-                    reclaim it much sooner when they can tell the holder is
-                    actually dead.
+                  ⚠ Corrected 2026-12-25 (review round 1, D4): an earlier
+                    draft said the sweep (⑥/⑦) "exists to reclaim it much
+                    sooner." That is true of ⑤'s steal (triggered by
+                    contention, no age gate) and of the BOOT sweep (no age
+                    gate either) — but NOT of the periodic sweep, which only
+                    examines a processing job once its own age already
+                    exceeds this same lockTTL (recovery.go:319). The periodic
+                    sweep reclaims nothing sooner than the ceiling this step
+                    sets; it is a second expiry check on the same clock, not
+                    an earlier one. `future.md`'s "Faster periodic recovery"
+                    entry already parks narrowing this to heartbeatTTL (20m).
+                    See What this does not include.
 
-③ WANT: a sync that legitimately runs for hours is not interrupted by its own
+④ WANT: a sync that legitimately runs for hours is not interrupted by its own
          lock expiring out from under it
         └─ need: the TTL is extended while work continues, and only by the
                  worker that actually holds it — a dead worker's lock must NOT
@@ -48,16 +98,17 @@ document exists to answer.
                     now owns this key — the loop only logs "lock lost: no
                     longer the owner" and fires lockLostHook. It does not stop
                     the job: "fencing is out of scope (spec §5)"
-                    (worker.go:450-459). See What this does not include.
+                    (worker.go:450-459). Same unfenced shape one level up at
+                    ⑧. See What this does not include.
 
-④ WANT: a lock whose holder is actually dead is reclaimed sooner than the
+⑤ WANT: a lock whose holder is actually dead is reclaimed sooner than the
          full 2-hour TTL, by exactly one of the workers contending for it
         └─ need: a liveness signal independent of the lock key itself, and a
                  check-then-steal that happens as one operation so two workers
                  cannot both decide the holder is dead and both win the steal
            ⟹ ADD: a heartbeat key (20m TTL, written every 10m) as the liveness
-                  oracle, consulted by StealLock — a single Lua script reached
-                  only when HasHeartbeat is false
+                  oracle, consulted before StealLock — a single Lua script
+                  that performs the actual ownership transfer atomically
                   backend/internal/infrastructure/queue/lock.go:14-15, :97-114,
                   :202-216
                   backend/internal/infrastructure/queue/worker.go:259-269
@@ -68,31 +119,83 @@ document exists to answer.
                     starts (worker.go:281-289) — closing the window where a
                     brand-new holder could be judged dead and stolen from
                     before its own first tick.
+                  ⚠ Corrected 2026-12-25 (review round 1, D1 — this is NOT a
+                    clean atomic check-then-steal). HasHeartbeat
+                    (worker.go:265) and StealLock (worker.go:268) are two
+                    SEPARATE Redis round trips, and `hasHB, _ :=` DISCARDS
+                    HasHeartbeat's error — a Redis failure reads as "no
+                    heartbeat," so the steal proceeds against a holder that
+                    may be perfectly alive. Contrast ⑦'s releaseIfDead, which
+                    treats the identical class of failure as "leave
+                    everything alone" (recovery.go:319-322,
+                    err != nil || hasHB → continue). One liveness oracle,
+                    consulted with OPPOSITE error policies depending on which
+                    code path asks. No duplicate sync_jobs row and no race
+                    window are required for this one — a single failed
+                    Heartbeat write or Redis blip is enough, combined with ④'s
+                    lack of fencing.
+                  ⚠ Corrected 2026-12-25 (review round 1, D2 — the grain
+                    mismatch is worse here than at ⑦). worker.go:261-268
+                    reads the lock holder (a worker id), then
+                    FindActiveByAppIDAndType (the newest active row for the
+                    app+type), then THAT row's heartbeat — never checking the
+                    row belongs to the holder being stolen from. This is the
+                    same (appID,syncType)-vs-job-id grain mismatch parked for
+                    ⑦'s ReleaseLockIfNoHeartbeat, but worse in effect: the
+                    sweep deletes a lock and re-enqueues, while the steal
+                    hands the lock to a worker that starts the processor
+                    IMMEDIATELY. "Phase 1 narrowed this to a sweep while a
+                    duplicate row exists" was too kind — the steal path was
+                    never narrowed and was never named until this review.
 
-⑤ WANT: a worker PROCESS that crashes — not merely one job inside it — has its
+⑥ WANT: a worker PROCESS that crashes — not merely one job inside it — has its
          locks reclaimed even though no other worker happens to contend for
          the same (appID, syncType) afterward
         └─ need: something that runs independent of any specific contending
                  worker and proactively re-examines every processing job
-           ⟹ ADD: the recovery sweep — RecoverOnStartup at boot, plus a
-                  10-minute periodic ticker (recoverStuckJobs)
+           ⟹ ADD: the recovery sweep — RecoverOnStartup at boot (no age gate),
+                  plus a 10-minute periodic ticker, recoverStuckJobs (age-
+                  gated at lockTTL — see ③'s correction)
                   backend/internal/infrastructure/queue/recovery.go:111-260,
                   :293-357
-                  ⚠ Two independent sweep entry points means ⑦ has two things
-                    to serialize, not one.
+                  ⚠ Corrected 2026-12-25 (review round 1, D5): an earlier
+                    draft said this step has two live entry points while ⑧
+                    named three. There really are two:
+                    recoverOrphanedPending — the leased wrapper around
+                    recoverOrphanedPendingImpl — has NO production caller.
+                    Task 4's lease collapse made recoverStuckJobsImpl call
+                    recoverOrphanedPendingImpl directly (recovery.go:298-302),
+                    because calling the leased wrapper from inside a function
+                    already holding that same lease would always decline.
+                    recoverOrphanedPending is reached only by its own tests
+                    (commit 178b3ee). ⑧'s lease is shared by exactly two live
+                    entry points: RecoverOnStartup and recoverStuckJobs.
 
-⑥ WANT: the sweep must never reclaim a lock whose holder is alive but merely
-         slow, or still legitimately within its grace period
+⑦ WANT: the sweep must never reclaim a lock whose holder is alive, checked and
+         released as one atomic operation rather than a separate read-then-
+         delete that leaves a window for the worker to start beating in
+         between
         └─ need: the sweep's release is gated on the SAME liveness oracle as
-                 ④, checked and released as one atomic operation — not a
-                 separate read-then-delete, which leaves a window for the
-                 worker to start beating in between
-           ⟹ ADD (not built before this plan): ReleaseLockIfNoHeartbeat — Lua
-                  EXISTS-then-DEL in one round trip — wrapped by releaseIfDead,
-                  which treats a decline OR a failed check as "leave the lock,
-                  heartbeat and status completely alone"
+                 ⑤, atomically
+           ⟹ ADD: ReleaseLockIfNoHeartbeat — Lua EXISTS-then-DEL in one round
+                  trip — wrapped by releaseIfDead, which treats a decline OR a
+                  failed check as "leave the lock, heartbeat and status
+                  completely alone" (the fail-CLOSED counterpart to ⑤'s
+                  fail-open bug)
                   backend/internal/infrastructure/queue/lock.go:122-153
                   backend/internal/infrastructure/queue/recovery.go:359-391
+                  ⚠ Corrected 2026-12-25 (review round 1, D6): an earlier
+                    draft's WANT line also promised this step would not
+                    reclaim a job "still legitimately within its grace
+                    period." It does not implement that — recoveryGracePeriod
+                    (2 minutes) is checked only inside recoverStuckJobsImpl
+                    (recovery.go:17, :314), BEFORE this ADD is ever reached,
+                    and is a property of ⑥'s periodic entry point, not of
+                    ReleaseLockIfNoHeartbeat itself. RecoverOnStartup has no
+                    grace check at all — a job started one second before a
+                    restart has no heartbeat yet and is indistinguishable
+                    from a dead one. The grace period is real but belongs to
+                    ⑥, not to this step's ADD.
                   ⚠ Before releaseIfDead existed, the three call sites
                     discarded the release's bool and ran DeleteHeartbeat plus
                     the re-enqueue path unconditionally on a decline — erasing
@@ -103,206 +206,295 @@ document exists to answer.
                     the sweep is EXAMINING (jobID), then deletes the lock keyed
                     on (appID, syncType) — not the heartbeat of whoever the
                     lock's value says holds it. See the centrepiece and What
-                    this does not include.
+                    this does not include. ⑤'s steal has the same mismatch,
+                    and worse consequences.
 
-⑦ WANT: two instances' sweeps — or one instance's two sweep entry points —
-         must not run at the same time, because two concurrent sweeps race the
-         same ⑥ release and the same pending-job re-enqueue
-        └─ need: a mutual-exclusion lease for the SWEEP ITSELF, acquired before
-                 any sweep entry point does anything, shared across every
-                 entry point rather than one lease per kind of sweep
-           ⟹ ADD (not built before this plan): sweepLeaseName — one Redis
+⑧ WANT: two instances' sweeps — or one instance's two live sweep entry points
+         (⑥) — must not run at the same time, because two concurrent sweeps
+         race the same ⑦ release and the same pending-job re-enqueue
+        └─ need: a mutual-exclusion lease for the SWEEP ITSELF, acquired
+                 before any sweep entry point does anything, shared across
+                 both live entry points rather than one lease per kind of
+                 sweep
+           ⟹ ADD (new in this plan, 2026-12-25): sweepLeaseName — one Redis
                   SETNX lease, acquired via withSweepLease, wrapping
-                  RecoverOnStartup, recoverStuckJobs and
-                  recoverOrphanedPending alike
+                  RecoverOnStartup and recoverStuckJobs (see ⑥'s correction on
+                  the entry-point count)
                   backend/internal/infrastructure/queue/lock.go:45-47,
                   :155-187
                   backend/internal/infrastructure/queue/recovery.go:19-24,
                   :26-44, :53-78
-                  ⚠ A prior version gave the three entry points three
-                    independent lease names, which meant "one sweep at a time"
-                    was actually "one of each KIND of sweep at a time" — one
-                    instance's startup sweep could run concurrently with
-                    another's periodic sweep, both re-enqueueing the same
-                    pending rows off independent snapshots (Review round 1,
-                    Important 1). One shared name closes that.
+                  ⚠ A prior version gave the entry points independent lease
+                    names, which meant "one sweep at a time" was actually
+                    "one of each KIND of sweep at a time" — one instance's
+                    startup sweep could run concurrently with another's
+                    periodic sweep, both re-enqueueing the same pending rows
+                    off independent snapshots (Review round 1, Important 1 —
+                    the pre-existing implementation review, not this
+                    document's review).
                   ⚠ sweepLeaseTTL (5 minutes) must outlast any real sweep but
                     stay under the 10-minute periodic interval, so a sweeper
                     that dies mid-sweep does not block the next scheduled run
                     (recovery.go:19-24).
+                  ⚠ Corrected 2026-12-25 (review round 1, D7): this is a
+                    LEASE, not a mutex — the same unfenced shape as ④'s lock,
+                    one level up. A sweep that runs longer than sweepLeaseTTL
+                    loses the lease silently, is never told, and its deferred
+                    ReleaseSweepLease then no-ops (the compare fails) against
+                    whichever instance now holds it. Nothing stops that sweep
+                    from continuing its own work regardless.
 
 CONSUMER: every sync job processor (full_sync, transaction_sync, event_sync,
 status_sync, store_sync, review_sync, snapshot_sync) reaches this chain through
-WorkerPool.processJob, which is the one call site that acquires a lock before a
-processor runs and releases it after. No processor talks to LockManager
-directly.
+WorkerPool.processJob, which is the one call site that acquires or releases a
+lock before and after a processor runs. Corrected 2026-12-25 (review round 1,
+D9): an earlier version claimed no processor talks to LockManager directly —
+false. All seven call LockManager.IsCancelled directly, on a third key (the
+per-job cancellation flag, lock.go:41-43, :223-237) that this chain does not
+otherwise mention. The true claim is narrower: no processor itself ACQUIRES or
+RELEASES the (appID, syncType) lock this chain is about.
 ```
 
 ## Can two workers rebuild one app at once?
 
-No, with one caveat that is not about this chain at all.
+Yes — unconditionally, through a path this chain does not touch at all; and,
+separately, through a real bug in the path it does touch.
 
-Within the lock-and-heartbeat machinery (①–⑤), the answer is a clean no, for
-every way a second worker could end up trying:
+**The unguarded route (①'s correction, D3).** `POST /api/v1/sync/{appID}`
+(`router.go:577`) reaches `SyncHandler.SyncApp` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously, and `SyncService` holds no
+`LockManager` reference anywhere — `grep -c 'lockManager\|LockManager\|AcquireLock'`
+over `sync_service.go` returns 0. The handler is wired **unconditionally** at
+`main.go:328`, outside the `if !cfg.Queue.Enabled` block directly beneath it
+(`main.go:330-336`). Two concurrent POSTs to the same `appID` — or one POST
+racing a queued `transaction_sync` for that app — rebuild the ledger
+concurrently. No lock contention, no heartbeat race, no duplicate row: **no
+precondition at all.** This is true at a single instance; it needed none of
+phase 1's multi-instance work to exist.
 
-- **Two workers, one process, racing the same queue item.** ① decides it
-  before either touches the database — SETNX is atomic, so exactly one
-  AcquireLock call wins.
-- **A slow-but-alive holder, TTL about to expire.** ③ extends the lock from
-  underneath the same job, so a second worker's AcquireLock still fails.
-- **A holder that is actually dead, TTL not yet expired.** ④'s StealLock is
-  reached only when HasHeartbeat says no, and it is a single Lua script —
-  "check current holder, then take over" happens as one Redis operation, so
-  two workers racing the steal cannot both win it.
-- **A worker process that crashed with no one left contending.** ⑤'s sweep
-  finds it; ⑥ makes the sweep's own release atomic and heartbeat-gated, so the
-  sweep cannot delete a lock whose holder started beating again in between a
-  read and a delete.
-- **Two sweeps, same moment, different instances or different entry points on
-  one instance.** ⑦ serializes the sweep itself.
+The project has already written down that `SyncService` is unsafe for this:
+Task 8 made `SyncScheduler.Start` refuse to run it, verbatim:
 
-Each of these is a *different* race, and each has its own ADD — that is why
-the chain has seven steps and not one. Remove any single one and a specific,
-nameable scenario starts double-running a rebuild:
+```
+refusing to start sync scheduler: set QUEUE_ENABLED=true (default) or accept
+the risk — SyncService has no mutual exclusion for multi-instance use
+```
 
-- Remove ① (AcquireLock) → every sync races every other sync for that app and
-  type, unconditionally.
-- Remove ② (lockTTL) → a crashed holder's lock never expires; nothing downstream
-  of it (③–⑦) has anything to act on, because there is no window to act in.
-- Remove ③ (ExtendLockIfOwner) → any sync running longer than lockTTL loses its
-  own lock mid-run, and a second worker then starts a concurrent rebuild of the
-  same app while the first is still writing.
-- Remove ④ (StealLock / HasHeartbeat) → a genuinely dead holder's lock survives
-  the full two hours before anyone can act on it; nothing is double-run, but
-  the app goes two hours without syncing for no reason.
-- Remove ⑤ (the sweep) → a crashed process's locks sit until TTL with no
-  second worker ever contending to trigger ④'s steal (steal only fires when
-  something else tries to acquire the same lock) — same two-hour stall as
-  above, now with no automatic recovery at all short of a restart.
-- Remove ⑥ (ReleaseLockIfNoHeartbeat / releaseIfDead) → the sweep goes back to
-  a bare check-then-delete; a worker that starts beating in the gap between the
-  sweep's read and its delete loses its lock while still running, and a second
-  worker then starts rebuilding the same app concurrently. This is exactly the
-  regression F:task-3-review-1 names.
-- Remove ⑦ (the sweep lease) → two sweeps — two instances, or one instance's
-  startup and periodic sweeps — can both decide the same job is dead and both
-  attempt ⑥'s release and re-enqueue at once, which is the double-enqueue Task
-  4 step 6 exists to prevent (see `sync-pipeline.md` ⑲'s 2026-12-25 correction).
+(`sync_scheduler.go:48`). The scheduler that called `SyncService` on a timer
+was guarded into refusing to start. The HTTP route that calls the exact same
+`SyncService.SyncApp` on every request was not touched. `demo_service.go:144`
+is a fourth caller with the same exposure, lower stakes. Whether to guard the
+route — reject it when queue mode is on, route it through the queue instead,
+or something else — is a decision for whoever owns this plan next; this
+document's job is only to say the path is live and unguarded today.
 
-**The caveat, and it is real:** ⑥'s own hazard line is the one place this
-chain does not fully hold. `ReleaseLockIfNoHeartbeat` is correct about the
-heartbeat key it checks — but that key belongs to the *job the sweep is
-examining*, not necessarily to whoever the lock's value currently names as
-holder. If two `sync_jobs` rows ever exist for the same `(appID, syncType)` —
-reachable today because `FindActiveByAppIDAndType` is check-then-insert with
-no unique index — a sweep examining the stale row's heartbeat can still delete
-the lock a different, live row is actually using. Phase 1 narrowed this from
-"any sweep can delete any live lock" to "a sweep can do so only while a
-duplicate active row exists for that app and type." It did not close it. So
-the honest answer to the title question is: not through the lock-and-heartbeat
-machinery itself, which is sound — but yes, in the one case where the
-precondition (two active rows, one lock key) already holds, which is a data
-problem this chain does not prevent.
+**The guarded route is not as clean as it looks (⑤'s corrections, D1 + D2).**
+Even restricting the question to jobs that go through `processJob`, the steal
+path at ⑤ is not the "atomic check-then-steal" its own code comment claims:
+`HasHeartbeat`'s error is discarded, so it fails OPEN (a Redis hiccup reads as
+"dead," and the steal proceeds against a live holder with no duplicate row or
+other precondition needed) — while ⑦'s `releaseIfDead` fails CLOSED on the
+identical class of error. The same oracle, read two different ways depending
+on which code path asks, is itself a defect independent of anything else in
+this document. Layered on top, the steal also shares ⑦'s job-grain-vs-lock-
+grain mismatch (checks the newest active row's heartbeat, not the actual
+holder's) — and there it is worse, because the steal hands the lock to a
+worker that starts running immediately, where the sweep only deletes and
+re-enqueues.
+
+**What the remaining machinery still gets right.** Once a lock is correctly
+held, ②'s instance-unique worker ids make ④'s ownership-checked extension and
+⑦'s ownership-checked release mean what they say across container boundaries,
+and ⑥+⑧ reclaim a genuinely crashed process's lock without two sweeps
+trampling each other. Remove any one of ②, ③, ④, ⑥, ⑦ or ⑧ and a specific,
+nameable scenario starts double-running a rebuild *within the queue path*:
+
+- Remove ② (instance-unique worker ids) → two containers' workers collide on
+  the same id string; a steal or cleanup by one can silently act on the
+  other's lock.
+- Remove ③ (lockTTL) → a crashed holder's lock never expires; nothing
+  downstream has anything to act on.
+- Remove ④ (ExtendLockIfOwner) → any sync longer than lockTTL loses its own
+  lock mid-run, and a second worker starts a concurrent rebuild of the same
+  app while the first is still writing.
+- Remove ⑥ (the sweep) → a crashed process's locks sit until TTL with no
+  automatic recovery short of a restart (no scenario where this directly
+  causes a double-rebuild, since nothing else is contending — but it removes
+  the only non-contention path to reclaiming a dead holder's lock at all).
+- Remove ⑦ (ReleaseLockIfNoHeartbeat / releaseIfDead) → the sweep goes back to
+  a bare check-then-delete; a worker that starts beating in the gap between
+  the sweep's read and its delete loses its lock while still running, and a
+  second worker then starts rebuilding the same app concurrently
+  (F:task-3-review-1).
+- Remove ⑧ (the sweep lease) → two sweeps — two instances, or (before this
+  plan collapsed the lease names) two of this instance's own entry points —
+  can both decide the same job is dead and both attempt ⑦'s release and
+  re-enqueue at once (`sync-pipeline.md` ⑲'s 2026-12-25 correction).
+
+So the honest answer: within the queue, the machinery is close but has two
+live bugs (D1, D2) layered on one real, narrower-than-claimed residual
+(duplicate `sync_jobs` rows); outside the queue, the question does not even
+arise because nothing checks.
 
 ## Detail
 
-<details><summary>③ — fencing is explicitly out of scope</summary>
+<details><summary>④ — fencing is explicitly out of scope</summary>
 
 `extend()`'s else-branch is a single log line and a hook call, not a
 cancellation. The in-code comment is explicit: "do NOT cancel the job here —
-fencing is out of scope (spec §5)." A worker that has lost its lock keeps
-running its processor to completion, writing to the database the whole time,
-with no mechanism that stops it. Whatever new holder wins the lock after a
-steal can therefore be writing the same app's ledger concurrently with the
-old holder for as long as the old holder's work takes to finish. See What
-this does not include.
+fencing is out of scope (spec §5)." That §5 is
+`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+(`:589-602`), not `future.md` — corrected 2026-12-25; an earlier draft cited
+`future.md` for this, which has no fencing entry of its own. A worker that has
+lost its lock keeps running its processor to completion, writing to the
+database the whole time, with no mechanism that stops it. Whatever new holder
+wins the lock after a steal can therefore be writing the same app's ledger
+concurrently with the old holder for as long as the old holder's work takes to
+finish. See What this does not include.
 
 </details>
 
-<details><summary>⑥ — the duplicate-row precondition</summary>
+<details><summary>⑤ — the steal's two defects, isolated</summary>
+
+D1 and D2 are independent bugs with independent fixes. D1 (fail-open on a
+discarded error) is closed by checking the error `HasHeartbeat` returns and
+treating it the same way `releaseIfDead` does — "cannot confirm dead, so leave
+it alone" — which turns a false "proceed" into a safe "decline and retry
+later." D2 (grain mismatch) needs the same fix the ⑦ residual needs: either
+store the job id in the lock's value so the steal can confirm it is stealing
+from the job it looked up, or key the heartbeat by the lock rather than the
+job. Fixing D1 alone still leaves D2; fixing D2 alone still leaves D1 — they
+were found together but do not depend on each other.
+
+</details>
+
+<details><summary>⑦ — the duplicate-row precondition</summary>
 
 `FindActiveByAppIDAndType` (`backend/internal/infrastructure/persistence/sync_job_repository.go:84`)
 is read-then-decide, not an upsert under a unique constraint. Nothing in the
 schema stops a second `sync_jobs` row from being created for an app and type
 that already has an active one, if two callers race the creation path itself
-(outside this chain — this chain starts once a job already exists and is being
-picked up by a worker). When that happens, both rows can be "active" by the
-database's own bookkeeping while only one Redis lock key exists for the pair,
-and `ReleaseLockIfNoHeartbeat`'s heartbeat check is keyed by job id while its
-lock delete is keyed by `(appID, syncType)` — the two grains disagree. Closing
-this is not a change at this call site: Redis holds no holder→job mapping to
-consult (the lock's value is a worker id, not a job id, per ①'s hazard), so the
-real fix is a key redesign — store the job id in the lock value, or key the
-heartbeat by the lock instead of the job — which `future.md` explicitly parks
-alongside the fencing work in ③, as carrying the same weight.
+(outside this chain — this chain starts once a job already exists and is
+being picked up by a worker, or examined by the sweep). When that happens,
+both rows can be "active" by the database's own bookkeeping while only one
+Redis lock key exists for the pair, and `ReleaseLockIfNoHeartbeat`'s heartbeat
+check is keyed by job id while its lock delete is keyed by `(appID,
+syncType)` — the two grains disagree. Closing this is not a change at this
+call site: Redis holds no holder→job mapping to consult (the lock's value is
+a worker id, not a job id, per ①'s hazard), so the real fix is a key
+redesign — store the job id in the lock value, or key the heartbeat by the
+lock instead of the job — which `future.md` parks alongside the fencing work
+in ④, as carrying the same weight. As D2 at ⑤ notes, the identical mismatch
+also lets the steal hand a live job's lock to a new worker, with no duplicate
+row even strictly required to trigger D1.
 
 </details>
 
-<details><summary>⑦ — why one lease name, not three</summary>
+<details><summary>⑥/⑧ — why one lease name, not three, and why only two entry points</summary>
 
-The lease existed first as three separate names, one per sweep entry point,
+The lease existed first as three separate names, one per sweep function
+(`RecoverOnStartup`, `recoverStuckJobs`, `recoverOrphanedPending`),
 specifically so that `recoverStuckJobs` (holding its own lease) could call
 into `recoverOrphanedPending` without deadlocking against itself. That design
-had a hole visible only across instances: instance A's `RecoverOnStartup`
-and instance B's `recoverStuckJobs` → `recoverOrphanedPending` chain held
+had a hole visible only across instances: instance A's `RecoverOnStartup` and
+instance B's `recoverStuckJobs` → `recoverOrphanedPending` chain held
 *different* lease names, so both could run at once, and both re-enqueue
 pending rows off a `queuedJobIDs` snapshot taken before either one enqueues —
 exactly the double-enqueue step 6 of the sync-pipeline derivation exists to
-prevent. The fix collapses all three sweep entry points onto one lease name
+prevent. The fix collapses all entry points onto one lease name
 (`sweepLeaseName`), which forces `recoverStuckJobsImpl` to call
-`recoverOrphanedPendingImpl` directly rather than through the leased wrapper —
-calling the wrapper while already holding the one lease it wants would always
-decline.
+`recoverOrphanedPendingImpl` directly rather than through the leased
+wrapper — calling the wrapper while already holding the one lease it wants
+would always decline. That same change is why `recoverOrphanedPending` (the
+wrapper) now has no production caller at all (commit `178b3ee`): it is dead
+outside its own tests, and ⑥/⑧ above describe two live entry points, not
+three.
 
 </details>
 
-## The reusable core = 4 pieces
+## The reusable core = 4 pieces, with one shared failure mode
 
 Strip the project's names off and this is a general pattern for exclusive
 ownership of a long-running unit of work across a worker fleet:
 
 1. **A scoped, atomic, self-expiring mutex** (check-and-set with a TTL) keyed
    on whatever "one at a time" actually means for the domain — here
-   (appID, syncType), not a global lock and not per-job.
+   (appID, syncType), not a global lock and not per-job — held by an owner id
+   that is unique across every process that can hold it, not merely unique
+   within one.
 2. **A liveness oracle independent of the mutex**, renewed by the holder on a
-   shorter cadence than the mutex's own expiry, so "the mutex is held" and
-   "the holder is alive" can disagree and the disagreement is checkable.
+   shorter cadence than the mutex's own expiry. This only delivers "the two
+   can disagree, and the disagreement is checkable" if every consumer of the
+   oracle treats a failed check the same way. This instance of the pattern did
+   not: ⑤'s steal and ⑦'s sweep read the identical failure mode (an error from
+   the heartbeat check) and reach opposite conclusions (D1). A reusable
+   version of this piece needs ONE documented error policy for "the oracle is
+   unreachable," applied everywhere the oracle is consulted — not one
+   discovered per call site.
 3. **An atomic check-and-transfer** gated on that oracle (steal) for the
-   common case — a live contender notices a dead holder.
+   common case — a live contender notices a dead holder. "Atomic" has to mean
+   the check and the transfer are one operation; checking the oracle and then
+   separately invoking the transfer script (as ⑤ does) is two operations with
+   a window between them, whatever either operation's own internal atomicity
+   is.
 4. **An atomic check-and-release** gated on the same oracle (sweep) for the
    case where nothing is contending — something has to proactively look, and
    its own look-and-act must be exactly as atomic as the holder's
    check-and-set was, or the sweep reintroduces the exact race the mutex was
    built to prevent. Running more than one such sweeper requires serializing
-   the sweepers themselves with the same primitive, one level up.
+   the sweepers themselves with the same primitive, one level up — and that
+   lease is itself unfenced in exactly the way the underlying mutex is (D7):
+   losing it mid-sweep is silent.
+
+This pattern's guarantee is also only as wide as its enforcement point: a
+component that reaches the protected resource WITHOUT going through the mutex
+at all (D3) is invisible to all four pieces, no matter how correctly they are
+built. Enumerating every writer of the protected resource is not optional
+scope — it is part of the pattern, and the easiest piece to skip.
 
 ## What this does not include
 
-- **Fencing.** Losing the lock is detected (③'s hazard) and logged, but the
+- **Fencing.** Losing the lock is detected (④'s hazard) and logged, but the
   worker that lost it is never told to stop. It keeps writing until its own
   processor finishes. A design that needed two holders of the same resource to
   never both write — not merely to agree on who owns the lock key — would need
   a fencing token checked at every write, which this system does not have.
-  Recorded as explicitly deferred in the worker code itself ("spec §5") and in
-  `future.md`.
-- **The duplicate-sync_jobs-row residual.** ⑥'s Detail toggle and the
-  centrepiece caveat above are the same gap: `ReleaseLockIfNoHeartbeat` keys
-  its heartbeat check off the examined job, not off whoever the lock's value
-  names as holder, so two active rows on one lock key can still lose the live
-  row's lock to a sweep examining the stale one. `future.md` ("Recovery
-  releases a lock by the job it names, not by the job that holds it") records
-  this as parked deliberately, not closed, and names the fix as a key
-  redesign, not a call-site patch.
+  Recorded as explicitly deferred in
+  `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+  §5 (`:589-602`) — not in `future.md`, which has no fencing entry of its own.
+- **The duplicate-sync_jobs-row residual, and its worse twin at the steal.**
+  ⑦'s Detail toggle, ⑤'s D2 correction, and the centrepiece above are the same
+  underlying gap: the lock's value names a worker, not a job, so nothing that
+  checks "is this job's heartbeat present" can confirm the job IS the lock's
+  current holder. `future.md` records this as parked deliberately, not
+  closed, and names the fix as a key redesign, not a call-site patch.
+- **The steal's fail-open error handling (D1).** Recorded in `future.md` under
+  "Found by the mutual-exclusion derivation review" as a standalone defect,
+  independent of the grain mismatch above — closing it is a one-line fix
+  (stop discarding `HasHeartbeat`'s error) but it has not been made, and this
+  document only describes what is built, not what is proposed.
+- **The periodic sweep's reclaim latency.** ③'s correction and ⑥ both note
+  that the periodic sweep only examines a job once it is already as old as
+  `lockTTL` — it narrows nothing below the two-hour ceiling. `future.md`'s
+  "Faster periodic recovery" entry proposes gating on `heartbeatTTL` (20m)
+  instead; not built.
+- **The two unlocked rebuild callers (D3).** `SyncService.SyncApp` (via
+  `POST /api/v1/sync/{appID}`) and `DemoService`'s seed path call
+  `RebuildFromTransactions` with no lock manager in the call chain at all.
+  This is not a gap in this chain's coverage of a mechanism — it is a writer
+  this chain's mechanism never reaches. Recorded in `future.md`; not fixed as
+  of this writing, and this document takes no position on how it should be.
 - **What runs inside the lock.** This chain is silent on whether the sync
   itself is correct, idempotent, or atomic — that is `ledger-rebuild.md`
   (the rebuild's own transaction) and `sync-truthfulness.md` (whether a
-  *completed* sync can be trusted). This chain only says at most one worker is
-  running it.
+  *completed* sync can be trusted). This chain only says at most one *queue
+  worker* is running it, and, as of this review, says so with two caveats.
 - **Crash-restart re-enqueueing, two-pass child recovery, and the pending-jobs
   Redis-flush pass.** Those are `sync-pipeline.md` ⑰–⑳, which this document's
-  ⑤–⑦ summarize only as far as the lock-and-heartbeat mechanics they share.
+  ⑥–⑧ summarize only as far as the lock-and-heartbeat mechanics they share.
   Read that derivation for what happens to the *job*, not the lock, after a
   crash.
 - **Why the lock is scoped to (appID, syncType) rather than per-app or
   global.** That is a design decision made before this chain starts; nothing
-  here argues for the scope, only for what keeps it exclusive once chosen.
+  here argues for the scope, only for what keeps it exclusive once chosen —
+  and, per D3, only for the one call path that respects it.

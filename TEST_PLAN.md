@@ -1785,3 +1785,35 @@ guarantee** — Go's `internal/` rule does not restrain siblings.
   charge predates the floor still 503s a whole earnings report and nothing catches it.
 - **18 of ~21 report endpoints ignore `display_currency`** and nothing asserts that they do so
   consistently, or that the client never sends it to them beyond the three it targets.
+
+## §28 Mutual-exclusion derivation and stale-doc corrections (2026-12-25)
+
+No new test scenarios — this was a documentation task (six stale claims corrected, two
+derivations updated, one new derivation written) plus comment-only changes to
+`full_sync_processor.go` and `recovery_lease_test.go`. `go build ./...`, `go vet ./...` and
+`go test ./...` (full suite) pass unchanged.
+
+The fresh-reader review of `docs/derivations/mutual-exclusion.md` surfaced three real,
+currently **untested** defects in the lock/heartbeat/steal/sweep machinery it documents.
+These are findings, not test scenarios yet — recorded here so the gap is visible rather than
+only living in `future.md`:
+
+- **No test exercises `POST /api/v1/sync/{appID}` racing itself**, or racing a queued
+  `transaction_sync` for the same app. `SyncService` has no lock manager at all
+  (`grep -c 'lockManager\|LockManager\|AcquireLock' sync_service.go` → `0`), so two concurrent
+  calls would both run `RebuildFromTransactions` to completion. A test that fires two
+  goroutines at `SyncHandler.SyncApp` for one app and asserts they do not interleave writes
+  would fail today.
+- **No test exercises the steal path's (`worker.go:259-269`) behavior when `HasHeartbeat`
+  errors.** The error is discarded (`hasHB, _ :=`), so a Redis failure is read as "dead" and
+  the steal proceeds against a live holder. A test that injects a `HasHeartbeat` error and
+  asserts the steal does NOT proceed would fail today — `recoverStuckJobsImpl`'s equivalent
+  path (`recovery.go:319-322`) already has this coverage via `releaseIfDead`'s tests; the steal
+  side does not.
+- **No test exercises the steal choosing the wrong job's heartbeat** when two `sync_jobs` rows
+  exist for one `(appID, syncType)`. `FindActiveByAppIDAndType` returns the newest active row;
+  nothing confirms it is the row the lock holder is actually running.
+
+None of these are proposed test IDs yet — they need a plan, not a slot in this table — but
+leaving them undocumented here would repeat the exact gap the review found in the derivation
+itself: a guard that covers the common path and omits the other writers.

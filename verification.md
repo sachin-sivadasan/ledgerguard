@@ -883,3 +883,63 @@ Ledger: `.superpowers/sdd/2026-12-25-currency-display/progress.md`
       needed to keep it compiling) was re-run in a compiling form.
 - [x] `gofmt -l`, `go build ./...`, `go vet ./...`, `go test ./... -count=1`,
       `flutter analyze`, `flutter test` all clean.
+
+## Plan: Multi-instance phase 1 — Task 10 (stale docs + mutual-exclusion derivation)
+**Date:** 2026-12-25
+
+- [x] Partner API effective rate limit is 3 req/s — verified `main.go:246` calls
+      `external.WithRequestsPerSecond(cfg.Shopify.RateLimitRPS)` unconditionally and
+      `config.go:175` defaults `RateLimitRPS` to `3.0`, overriding the `4` struct default in
+      `shopify_partner_client.go:48`.
+- [x] Ledger rebuild is one transaction — `ReplaceForApp`
+      (`subscription_repository.go:114-140`) opens a `tx`, upserts each subscription, then
+      deletes departed rows, all before `tx.Commit`.
+- [x] `sync-pipeline.md` ⑰ — `RecoverOnStartup` is lease-gated: `withSweepLease` wraps it
+      (`recovery.go:111-114`, `:44-78`).
+- [x] `sync-pipeline.md` ⑲ — the pending-jobs pass checks `queuedJobIDs` membership before
+      re-enqueueing (`recovery.go:205-209`, `:225-227`), on top of the pre-existing
+      no-ForceReleaseLock behavior.
+- [x] `sync-pipeline.md` ⑳ — the dead-worker release goes through `releaseIfDead` →
+      `ReleaseLockIfNoHeartbeat` (`recovery.go:359-391`, `lock.go:122-153`), not a bare
+      `HasHeartbeat`-then-unconditional-release.
+- [x] `shopify-webhook-ingress.md` ④ — `ClaimDelivery` exists
+      (`processed_webhook_repository.go:22-33`) and Razorpay is wired (`billing.go:133`);
+      all five Shopify handlers (`webhook.go:61,92,117,142,167`) still never call it.
+- [x] `recovery_lease_test.go:85,112` comments no longer name the retired
+      `periodicSweepLease`/`pendingSweepLease` constants.
+- [x] Citation diff (derivations skill) run on every edited derivation after every round —
+      zero `file:line` references lost, both rounds.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` (full suite) clean after both rounds —
+      Go changes were comment-only (one processor comment, one test file's comments).
+
+**Round 2 — fresh-reader review findings, each independently re-verified against the code
+before being folded into `mutual-exclusion.md` as dated corrections:**
+
+- [x] D3: `grep -c 'lockManager\|LockManager\|AcquireLock' sync_service.go` returns `0`;
+      `main.go:328` wires `SyncHandler` unconditionally, outside the `if !cfg.Queue.Enabled`
+      block at `:331-336`; `router.go:577` mounts `POST /sync/{appID}` to it;
+      `sync_scheduler.go:48` is the project's own "SyncService has no mutual exclusion"
+      refusal; `demo_service.go:144` is a second unlocked `RebuildFromTransactions` caller.
+- [x] D1: `worker.go:265` is `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — error discarded;
+      `recovery.go:319-322` checks the identical error and declines (`err != nil || hasHB →
+      continue`) — opposite policies confirmed by reading both call sites side by side.
+- [x] D2: `worker.go:261-268` reads the holder, then `FindActiveByAppIDAndType`, then that
+      row's heartbeat, with no check that the row belongs to the holder — same grain mismatch
+      as the `ReleaseLockIfNoHeartbeat` residual, confirmed by reading both call sites.
+- [x] D4: `recoverStuckJobsImpl` (`recovery.go:319`) only examines a job once
+      `time.Since(*job.StartedAt) > lockTTL` — confirmed the periodic sweep has no earlier
+      trigger; `future.md`'s "Faster periodic recovery" entry (line 61) already parks the fix.
+- [x] D5: `recoverOrphanedPending` (the leased wrapper, `recovery.go:460`) has no caller outside
+      its own tests — `recoverStuckJobsImpl` calls `recoverOrphanedPendingImpl` directly
+      (`recovery.go:298-302`); confirmed via commit `178b3ee`'s message and a grep for callers.
+- [x] D6: `recoveryGracePeriod` (`recovery.go:17`) is read only inside `recoverStuckJobsImpl`
+      (`:314`) — confirmed `RecoverOnStartup` and `ReleaseLockIfNoHeartbeat` have no grace logic.
+- [x] D7: confirmed `ReleaseSweepLease` is a compare-and-delete with no fencing — a sweep that
+      outlives `sweepLeaseTTL` (5m) has nothing telling it the lease is gone.
+- [x] D8: confirmed via commit `2ef38bd` and `worker.go:22-43,:98-108` — `workerIDsFor` prefixes
+      `instanceID()` onto every worker id; this did not exist before this plan.
+- [x] D9: confirmed all seven processors (`event_, full_sync_, review_, transaction_,
+      snapshot_, status_, store_processor.go`) call `LockManager.IsCancelled` directly — the
+      original CONSUMER line's "no processor talks to LockManager directly" was false.
+- [x] Citation diff re-run against the round-1 committed version of `mutual-exclusion.md` —
+      zero references lost.

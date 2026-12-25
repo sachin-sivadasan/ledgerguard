@@ -2300,3 +2300,38 @@ our own append-only table, with conversion only at the HTTP boundary.
 **Reusable pattern:** when a question arrives framed as a standards question, check what the
 code actually does with the concept first. The standards were real and the framing was wrong —
 the product was not failing to internationalise, it was failing to record a unit.
+
+## Multi-instance phase 1, Task 10 — stale docs and the mutual-exclusion derivation (2026-12-25)
+
+**Original (task brief, condensed):** correct six stale claims (Partner API rate limit,
+ledger-rebuild atomicity) with dated correction lines, update the sync-pipeline and
+webhook-ingress derivations this plan falsified, then write
+`docs/derivations/mutual-exclusion.md` deriving the lock/heartbeat/sweep chain, reviewed by a
+fresh reader before committing.
+
+**Improved:** same scope, with the citation diff run after every derivation edit and every ADD
+individually verified `file:line` against the current code rather than against the brief's own
+line numbers, which had drifted.
+
+**Result, round 1:** six claims corrected (one deviation from the brief's own table — the
+second "rebuild not atomic" doc was `docs/designs/06-sync-pipeline.md:55`, not
+`docs/derivations/sync-pipeline.md:194`, which turned out to be unrelated lock-steal text).
+Three sync-pipeline steps (⑰⑲⑳) and one webhook-ingress step (④) corrected with dated lines.
+Wrote `mutual-exclusion.md`, a 7-step chain, citations later confirmed 100% accurate by the
+fresh-reader review — but the review found the chain's real failure anyway: it verified
+`processJob` was exclusive and concluded *rebuilding* was exclusive, without enumerating the
+resource's other writers. Three defects followed from that one framing error: an entire
+unlocked HTTP rebuild route (`POST /sync/{appID}` → `SyncService`, no lock manager at all), a
+steal path that fails open on an error the sweep fails closed on, and the same job-grain
+mismatch already parked for the sweep, present and unnamed at the steal too.
+
+**Result, round 2:** renumbered the chain to add the instance-unique-worker-id step the first
+draft had skipped, folded all nine review findings in as dated corrections, rewrote the
+centrepiece to lead with the unlocked route rather than a confident "clean no", and repurposed
+(rather than cut) "the reusable core" section to carry the shared-oracle/opposite-error-policy
+lesson the review found. Citation diff re-run: zero references lost across either round.
+
+**Reusable pattern:** a derivation that proves one call site is exclusive has proved nothing
+about the resource unless every other path to that resource is also enumerated and checked —
+"guard the scheduler, forget the identical HTTP route" is exactly the shape this plan's own
+`SyncScheduler.Start` refusal should have generalized from and did not.

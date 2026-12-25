@@ -5379,3 +5379,68 @@ collect rather than carry.
 503s converted and silently 200s native over the same dataset; conversion cannot reach before
 2024-01-01 so one pre-2024 charge 503s a whole earnings report; and a settlement currency
 outside the hand-maintained list refuses with nothing telling the operator to extend it.
+
+## 2026-12-25 — Multi-instance phase 1, Task 10: six stale claims, three falsified
+derivations, and a mutual-exclusion derivation that needed its own review to pass
+
+### The six stale claims
+
+Three documents still said the Shopify Partner API rate limit was 4 req/s
+(`docs/developer/03-shopify-partner-integration.md`, `05-transaction-sync-engine.md` twice,
+plus a code comment in `full_sync_processor.go`). The struct default in
+`shopify_partner_client.go:48` is in fact 4 — but `main.go:246` calls
+`WithRequestsPerSecond(cfg.Shopify.RateLimitRPS)` unconditionally, and `config.go:175`
+defaults that to `3.0`, so the effective limit has been 3 for as long as that config default
+has existed. Three more said the ledger rebuild was not transactionally atomic
+(`docs/MUST_FIX_FINDINGS.md`, `docs/designs/06-sync-pipeline.md` D3, `CLAUDE.md` §8) — fixed
+2026-12-17 (`a9ad62a`, F10) by `ReplaceForApp`, which this doc update had not caught up with.
+All six corrected with dated lines, matching CLAUDE.md §9/§13's own precedent, rather than
+silently overwritten. One deviation from the task's own file-path table: the second
+"non-atomic" document was named as `docs/derivations/sync-pipeline.md:194`, which turned out
+to be unrelated lock-steal text on reading it — the real second occurrence was
+`docs/designs/06-sync-pipeline.md:55`.
+
+### Falsified derivations
+
+Tasks 3, 4 and 9 of this plan changed mechanisms three derivation steps described.
+`sync-pipeline.md` ⑰ (the startup sweep is now lease-gated), ⑲ (the pending-jobs pass now also
+checks Redis queue membership) and ⑳ (the dead-worker release now goes through
+`releaseIfDead`/`ReleaseLockIfNoHeartbeat`, not a bare heartbeat-check-then-release) each got a
+dated correction with current citations. `shopify-webhook-ingress.md` ④'s "the handlers still
+do nothing" was narrowed, not deleted: `ClaimDelivery` exists and Razorpay is wired, but
+Shopify's five webhook handlers still capture `WebhookID` and never spend it.
+
+### The new derivation needed its own review — and the review was right
+
+`docs/derivations/mutual-exclusion.md` was written first as a clean 7-step chain from
+`AcquireLock` through the sweep lease, every citation individually verified against the code.
+A fresh-reader review confirmed all 19 citations resolved and said what the steps claimed —
+and then found the chain had proved the wrong thing. It verified that `WorkerPool.processJob`
+is exclusive and concluded that *rebuilding* is exclusive, without checking whether anything
+else could reach `RebuildFromTransactions`. Two things could: `SyncService.SyncApp`, reached
+synchronously from `POST /api/v1/sync/{appID}` and wired unconditionally in `main.go` with no
+lock manager anywhere in `SyncService`, and `DemoService`'s seed path. The project had already
+half-noticed: Task 8 made `SyncScheduler.Start` refuse to run, quoting "SyncService has no
+mutual exclusion for multi-instance use" — but the HTTP route to the same service was never
+touched. Two further, smaller defects surfaced in the steal path itself: `HasHeartbeat`'s
+error is discarded, so it fails open where the sweep's equivalent check fails closed on the
+identical error class; and the steal shares the job-grain-vs-lock-grain mismatch already
+parked for the sweep, with worse consequences, because the steal hands the lock to a worker
+that starts immediately.
+
+The rewrite added a step the first draft had skipped entirely (instance-unique worker ids,
+`2ef38bd`, without which the ownership checks in every later step don't mean what they claim
+across containers), corrected the entry-point count for the sweep (`recoverOrphanedPending`
+turned out to have no production caller, per `178b3ee`), fixed a WANT line that promised grace
+period behavior its ADD never implemented, and rewrote the centrepiece to lead with the
+unlocked route rather than a confident "clean no." The reusable-core section, which the review
+called decoration, now carries the lesson instead: a liveness oracle shared by two consumers
+with different error policies is not one oracle.
+
+### Recorded, not fixed
+
+Three code-level defects from the review are now in `future.md` (commit `99b3276`): the
+unlocked `SyncService`/`DemoService` rebuild paths, the steal's fail-open `HasHeartbeat` error
+handling, and the steal's unnamed job-grain mismatch. None were fixed in this task — this was
+a documentation task, and the brief for whatever fixes these is a decision above this task's
+scope.

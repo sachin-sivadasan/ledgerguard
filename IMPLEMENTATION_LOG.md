@@ -5444,3 +5444,25 @@ unlocked `SyncService`/`DemoService` rebuild paths, the steal's fail-open `HasHe
 handling, and the steal's unnamed job-grain mismatch. None were fixed in this task — this was
 a documentation task, and the brief for whatever fixes these is a decision above this task's
 scope.
+
+### Review round 2 — the fix over-corrected
+
+A second review pass confirmed eight of the nine round-1 findings landed correctly, D3
+"at full strength" — but found four residues, all introduced BY the round-1 fix rather than
+present in the original defects: three true statements deleted along with the false claims
+they sat next to (the steal's own Lua script genuinely is atomic against a competing steal —
+only the liveness check in front of it is not; `① removed → no step guards anything` belongs
+in the removal list; the "each race has its own ADD, eight steps" summary sentence was dropped
+with the enumeration it summarized), a credit misattributed to `⑦ ReleaseLockIfNoHeartbeat`
+(which compares no owner at all) that belonged to `ReleaseLockIfOwner` (never named in the
+document despite being the most frequently executed owner-compare in the system), and one
+wrong-function citation — `releaseIfDead` cited as `recovery.go:319-322`, which is
+`recoverStuckJobsImpl`'s own pre-check, not `releaseIfDead` (`:372-391`) — the same class of
+defect round 1 itself was found for. All four folded in as dated corrections; the same wrong
+citation was also present in `verification.md` and `TEST_PLAN.md` and fixed there too.
+
+**Reusable pattern, round 2:** removing a false claim can destroy a true one standing next to
+it. The fix for an over-broad claim is a narrower TRUE claim, not silence where the claim used
+to be — silence reads as "nothing to say here," which is its own kind of wrong when the
+original sentence (the chain's length is self-justifying; the foundational step has a removal
+consequence) was carrying real information.

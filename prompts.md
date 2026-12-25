@@ -2331,7 +2331,23 @@ centrepiece to lead with the unlocked route rather than a confident "clean no", 
 (rather than cut) "the reusable core" section to carry the shared-oracle/opposite-error-policy
 lesson the review found. Citation diff re-run: zero references lost across either round.
 
+**Result, round 3 (the fix reviewed again):** a second pass over the round-2 fix confirmed
+eight of nine findings landed correctly and D3 landed "at full strength" — but found four
+residues, every one an artefact of the FIX, not of the original defects: the round-2 edit had
+deleted three true statements along with the false ones they sat beside (the steal's own Lua
+script genuinely is atomic against a second steal; only the liveness check in front of it is
+not), credited `⑦ ReleaseLockIfNoHeartbeat` with an ownership check it does not perform while
+never naming the actual owner-compare release (`ReleaseLockIfOwner`) at all, and cited
+`releaseIfDead` at the wrong function (`recovery.go:319-322`, which is a different function's
+own pre-check — the exact class of defect round 1 found, reproduced by round 2's own fix). All
+four corrected, plus the same wrong citation found and fixed in `verification.md` and
+`TEST_PLAN.md`, which had copied it.
+
 **Reusable pattern:** a derivation that proves one call site is exclusive has proved nothing
 about the resource unless every other path to that resource is also enumerated and checked —
 "guard the scheduler, forget the identical HTTP route" is exactly the shape this plan's own
-`SyncScheduler.Start` refusal should have generalized from and did not.
+`SyncScheduler.Start` refusal should have generalized from and did not. Second pattern, from
+round 3: deleting a false claim is not free — if it sat next to a true one, the fix has to
+replace both with a narrower true statement, not with silence. Silence reads as "nothing to
+say here," which is itself a claim, and it was wrong twice in one round (the steal's atomicity,
+and the chain's foundational step having no stated removal consequence).

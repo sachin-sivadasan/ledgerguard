@@ -917,12 +917,15 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 
 - [x] D3: `grep -c 'lockManager\|LockManager\|AcquireLock' sync_service.go` returns `0`;
       `main.go:328` wires `SyncHandler` unconditionally, outside the `if !cfg.Queue.Enabled`
-      block at `:331-336`; `router.go:577` mounts `POST /sync/{appID}` to it;
+      block at `:331-337`; `router.go:577` mounts `POST /sync/{appID}` to it;
       `sync_scheduler.go:48` is the project's own "SyncService has no mutual exclusion"
       refusal; `demo_service.go:144` is a second unlocked `RebuildFromTransactions` caller.
 - [x] D1: `worker.go:265` is `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — error discarded;
-      `recovery.go:319-322` checks the identical error and declines (`err != nil || hasHB →
-      continue`) — opposite policies confirmed by reading both call sites side by side.
+      `releaseIfDead` (`recovery.go:372-391`) checks the identical error and declines
+      (`err != nil → return false`, `:374-381`) — opposite policies confirmed by reading both
+      call sites side by side. (Corrected in review round 2: an earlier version of this line
+      cited `recovery.go:319-322`, which is `recoverStuckJobsImpl`'s own pre-check, not
+      `releaseIfDead` — right behavior, wrong function.)
 - [x] D2: `worker.go:261-268` reads the holder, then `FindActiveByAppIDAndType`, then that
       row's heartbeat, with no check that the row belongs to the holder — same grain mismatch
       as the `ReleaseLockIfNoHeartbeat` residual, confirmed by reading both call sites.

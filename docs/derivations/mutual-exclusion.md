@@ -61,9 +61,21 @@ there.
                     the new holder was using, so its renewal looked like a
                     legitimate extension of its own lock, and it could delete
                     the new holder's lock on cleanup — reopening the job for a
-                    third, uncoordinated pickup. ①, ④ and ⑤ below are correct
-                    ownership checks only because this step makes "ownership"
-                    mean something across instances.
+                    third, uncoordinated pickup. ④'s ExtendLockIfOwner, ⑤'s
+                    StealLock and ReleaseLockIfOwner (lock.go:64-78; called on
+                    every normal and panicked job teardown, worker.go:299,
+                    :480) are correct ownership checks only because this step
+                    makes "ownership" mean something across instances.
+                  ⚠ Corrected 2026-12-25 (review round 2, N1+N2): an earlier
+                    version credited ① here instead of ReleaseLockIfOwner. ①
+                    (AcquireLock) is a plain SETNX with no ownership check to
+                    protect — nothing else can hold the key yet when it runs,
+                    so it does not depend on this step. ReleaseLockIfOwner —
+                    the most frequently executed owner-compare in the system,
+                    run on every clean and panicked job exit — was omitted
+                    entirely. ⑦'s ReleaseLockIfNoHeartbeat was never on this
+                    list and still is not: it compares no owner at all. See
+                    the centrepiece for the same correction there.
 
 ③ WANT: a worker that crashes while holding the lock does not block every
          future sync for that app+type forever
@@ -119,21 +131,34 @@ there.
                     starts (worker.go:281-289) — closing the window where a
                     brand-new holder could be judged dead and stolen from
                     before its own first tick.
-                  ⚠ Corrected 2026-12-25 (review round 1, D1 — this is NOT a
-                    clean atomic check-then-steal). HasHeartbeat
-                    (worker.go:265) and StealLock (worker.go:268) are two
-                    SEPARATE Redis round trips, and `hasHB, _ :=` DISCARDS
-                    HasHeartbeat's error — a Redis failure reads as "no
-                    heartbeat," so the steal proceeds against a holder that
-                    may be perfectly alive. Contrast ⑦'s releaseIfDead, which
+                  ⚠ Corrected 2026-12-25 (review round 1, D1 — narrowed in
+                    review round 2, N4: the earlier correction over-corrected
+                    and deleted a true claim along with the false one).
+                    HasHeartbeat (worker.go:265) and StealLock (worker.go:268)
+                    are two SEPARATE Redis round trips, so this is not one
+                    atomic check-then-steal — but the second half, StealLock
+                    itself, genuinely IS atomic against a competing steal: two
+                    workers racing the SAME StealLock call cannot both win,
+                    because the Lua script compares against the OLD holder's
+                    id, and whichever caller's script runs second finds the
+                    key already rewritten to the first caller's new holder id
+                    and declines. What is not atomic, and not even checked
+                    for its own error, is the liveness read IN FRONT of it:
+                    `hasHB, _ :=` DISCARDS HasHeartbeat's error — a Redis
+                    failure reads as "no heartbeat," so the steal proceeds
+                    against a holder that may be perfectly alive. Contrast
+                    ⑦'s releaseIfDead (recovery.go:372-391), whose fail-closed
+                    branch (recovery.go:374-381, err != nil → return false)
                     treats the identical class of failure as "leave
-                    everything alone" (recovery.go:319-322,
-                    err != nil || hasHB → continue). One liveness oracle,
-                    consulted with OPPOSITE error policies depending on which
-                    code path asks. No duplicate sync_jobs row and no race
-                    window are required for this one — a single failed
-                    Heartbeat write or Redis blip is enough, combined with ④'s
-                    lack of fencing.
+                    everything alone" — corrected 2026-12-25 (review round 2,
+                    N3): an earlier draft cited recovery.go:319-322 for this,
+                    which is recoverStuckJobsImpl's own pre-check, not
+                    releaseIfDead; right behaviour, wrong function. One
+                    liveness oracle, consulted with OPPOSITE error policies
+                    depending on which code path asks. No duplicate
+                    sync_jobs row and no race window are required for this
+                    one — a single failed Heartbeat write or Redis blip is
+                    enough, combined with ④'s lack of fencing.
                   ⚠ Corrected 2026-12-25 (review round 1, D2 — the grain
                     mismatch is worse here than at ⑦). worker.go:261-268
                     reads the lock holder (a worker id), then
@@ -266,7 +291,7 @@ separately, through a real bug in the path it does touch.
 `LockManager` reference anywhere — `grep -c 'lockManager\|LockManager\|AcquireLock'`
 over `sync_service.go` returns 0. The handler is wired **unconditionally** at
 `main.go:328`, outside the `if !cfg.Queue.Enabled` block directly beneath it
-(`main.go:330-336`). Two concurrent POSTs to the same `appID` — or one POST
+(`main.go:331-337`). Two concurrent POSTs to the same `appID` — or one POST
 racing a queued `transaction_sync` for that app — rebuild the ledger
 concurrently. No lock contention, no heartbeat race, no duplicate row: **no
 precondition at all.** This is true at a single instance; it needed none of
@@ -290,7 +315,13 @@ document's job is only to say the path is live and unguarded today.
 
 **The guarded route is not as clean as it looks (⑤'s corrections, D1 + D2).**
 Even restricting the question to jobs that go through `processJob`, the steal
-path at ⑤ is not the "atomic check-then-steal" its own code comment claims:
+at ⑤ is two operations, not one — `HasHeartbeat` then `StealLock` — and only
+the second is where "atomic" actually applies. That second half genuinely IS
+clean: two workers racing the SAME `StealLock` call cannot both win it,
+because the Lua script's compare is against the OLD holder's id, and
+whichever caller's script runs second finds the key already rewritten to the
+first caller's new holder id and declines. What is not atomic, and not even
+checked for its own error, is the liveness read in front of it:
 `HasHeartbeat`'s error is discarded, so it fails OPEN (a Redis hiccup reads as
 "dead," and the steal proceeds against a live holder with no duplicate row or
 other precondition needed) — while ⑦'s `releaseIfDead` fails CLOSED on the
@@ -300,15 +331,36 @@ this document. Layered on top, the steal also shares ⑦'s job-grain-vs-lock-
 grain mismatch (checks the newest active row's heartbeat, not the actual
 holder's) — and there it is worse, because the steal hands the lock to a
 worker that starts running immediately, where the sweep only deletes and
-re-enqueues.
+re-enqueues. (Corrected 2026-12-25, review round 2, N4: an earlier correction
+of this paragraph deleted the true half of the original "clean no" claim —
+the ownership TRANSFER's atomicity — along with the false half. Removing a
+verified-true claim because it sat next to a false one trades one inaccuracy
+for another; see ⑤'s own hazard line above for the same fix.)
 
 **What the remaining machinery still gets right.** Once a lock is correctly
 held, ②'s instance-unique worker ids make ④'s ownership-checked extension and
-⑦'s ownership-checked release mean what they say across container boundaries,
-and ⑥+⑧ reclaim a genuinely crashed process's lock without two sweeps
-trampling each other. Remove any one of ②, ③, ④, ⑥, ⑦ or ⑧ and a specific,
-nameable scenario starts double-running a rebuild *within the queue path*:
+`ReleaseLockIfOwner`'s ownership-checked release — called on every normal and
+panicked job teardown, `worker.go:299`, `:480`; defined `lock.go:64-78` — mean
+what they say across container boundaries, and ⑥+⑧ reclaim a genuinely
+crashed process's lock without two sweeps trampling each other. (Corrected
+2026-12-25, review round 2, N1+N2: an earlier version credited this to "⑦'s
+ownership-checked release" and never named `ReleaseLockIfOwner` at all. ⑦ is
+`ReleaseLockIfNoHeartbeat`, which compares no owner — it checks only whether
+the heartbeat key exists. `ReleaseLockIfOwner` is the actual owner-compare
+release, is not a numbered step in this chain, and is the most frequently
+executed owner-compare in the system.) Each of these is a different race,
+and each has its own ADD — that is why the chain has eight steps and not
+one. Remove any one of ①, ②, ③, ④, ⑥, ⑦ or ⑧ and a specific, nameable
+scenario starts double-running a rebuild *within the queue path* (⑤ is left
+out of this list on purpose: it already has two live defects above, so
+"remove it" would not isolate one clean new failure the way it does for the
+others):
 
+- Remove ① (AcquireLock) → every sync races every other sync for that app and
+  type, unconditionally — nothing downstream of this step has anything to
+  coordinate. (Corrected 2026-12-25, review round 2, N4: an earlier version
+  of this list omitted ① entirely, leaving the chain's foundational ADD with
+  no answer to the question the README says a derivation exists to answer.)
 - Remove ② (instance-unique worker ids) → two containers' workers collide on
   the same id string; a steal or cleanup by one can silently act on the
   other's lock.
@@ -433,10 +485,16 @@ ownership of a long-running unit of work across a worker fleet:
    discovered per call site.
 3. **An atomic check-and-transfer** gated on that oracle (steal) for the
    common case — a live contender notices a dead holder. "Atomic" has to mean
-   the check and the transfer are one operation; checking the oracle and then
-   separately invoking the transfer script (as ⑤ does) is two operations with
-   a window between them, whatever either operation's own internal atomicity
-   is.
+   the ORACLE CHECK and the transfer are one operation, not merely that the
+   transfer is atomic against a second contender once it runs — ⑤'s
+   `StealLock` genuinely is the latter (two workers racing the same steal
+   cannot both win it, since the second one's compare fails against the
+   first's already-written id) but not the former: consulting the oracle and
+   then separately invoking the transfer script, as ⑤ does, is two operations
+   with a window between them regardless of how clean either one is on its
+   own. Corrected 2026-12-25 (review round 2, N4): an earlier version of this
+   point read as a denial that the steal is atomic at all, which deleted a
+   verified-true claim along with the real defect.
 4. **An atomic check-and-release** gated on the same oracle (sweep) for the
    case where nothing is contending — something has to proactively look, and
    its own look-and-act must be exactly as atomic as the holder's

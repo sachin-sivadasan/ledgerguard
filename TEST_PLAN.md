@@ -1807,9 +1807,11 @@ only living in `future.md`:
 - **No test exercises the steal path's (`worker.go:259-269`) behavior when `HasHeartbeat`
   errors.** The error is discarded (`hasHB, _ :=`), so a Redis failure is read as "dead" and
   the steal proceeds against a live holder. A test that injects a `HasHeartbeat` error and
-  asserts the steal does NOT proceed would fail today — `recoverStuckJobsImpl`'s equivalent
-  path (`recovery.go:319-322`) already has this coverage via `releaseIfDead`'s tests; the steal
-  side does not.
+  asserts the steal does NOT proceed would fail today — the sweep's equivalent liveness check,
+  `releaseIfDead` (`recovery.go:372-391`), already has this coverage via its own tests; the
+  steal side does not. (Corrected in review round 2: an earlier version of this line cited
+  `recovery.go:319-322`, `recoverStuckJobsImpl`'s own pre-check rather than `releaseIfDead`
+  itself.)
 - **No test exercises the steal choosing the wrong job's heartbeat** when two `sync_jobs` rows
   exist for one `(appID, syncType)`. `FindActiveByAppIDAndType` returns the newest active row;
   nothing confirms it is the row the lock holder is actually running.

@@ -64,7 +64,7 @@ func (r Role) ServesOnlyHealth() bool {
 	}
 }
 
-// RunsWorkers reports whether this role should start the queue worker pools.
+// RunsWorkers reports whether this role should start the queue worker pools and recovery service.
 func (r Role) RunsWorkers() bool {
 	switch r {
 	case RoleWorker, RoleAll:
@@ -83,18 +83,6 @@ func (r Role) RunsSchedulers() bool {
 	case RoleScheduler, RoleAll:
 		return true
 	case RoleAPI, RoleWorker:
-		return false
-	default:
-		return false
-	}
-}
-
-// RunsRecovery reports whether this role should start the queue recovery service.
-func (r Role) RunsRecovery() bool {
-	switch r {
-	case RoleWorker, RoleAll:
-		return true
-	case RoleAPI, RoleScheduler:
 		return false
 	default:
 		return false

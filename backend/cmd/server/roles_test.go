@@ -34,16 +34,15 @@ func TestParseRole_CaseInsensitive(t *testing.T) {
 	}
 }
 
-// TestRolePredicates tests all five predicates across all four roles.
-// This is the comprehensive table test covering 4 roles × 5 predicates = 20 cases.
+// TestRolePredicates tests all four predicates across all four roles.
+// This is the comprehensive table test covering 4 roles × 4 predicates = 16 cases.
 func TestRolePredicates(t *testing.T) {
 	tests := []struct {
-		role           Role
-		servesHTTP     bool
+		role            Role
+		servesHTTP      bool
 		servesOnlyHealth bool
-		runsWorkers    bool
-		runsSchedulers bool
-		runsRecovery   bool
+		runsWorkers     bool
+		runsSchedulers  bool
 	}{
 		// RoleAPI: serves HTTP (authenticated routes), runs nothing else
 		{
@@ -52,7 +51,6 @@ func TestRolePredicates(t *testing.T) {
 			servesOnlyHealth: false,
 			runsWorkers:      false,
 			runsSchedulers:   false,
-			runsRecovery:     false,
 		},
 		// RoleWorker: runs workers and recovery, no HTTP
 		{
@@ -61,7 +59,6 @@ func TestRolePredicates(t *testing.T) {
 			servesOnlyHealth: false,
 			runsWorkers:      true,
 			runsSchedulers:   false,
-			runsRecovery:     true,
 		},
 		// RoleScheduler: serves only health, runs schedulers
 		{
@@ -70,7 +67,6 @@ func TestRolePredicates(t *testing.T) {
 			servesOnlyHealth: true,
 			runsWorkers:      false,
 			runsSchedulers:   true,
-			runsRecovery:     false,
 		},
 		// RoleAll: serves HTTP, runs workers, schedulers, and recovery
 		{
@@ -79,7 +75,6 @@ func TestRolePredicates(t *testing.T) {
 			servesOnlyHealth: false,
 			runsWorkers:      true,
 			runsSchedulers:   true,
-			runsRecovery:     true,
 		},
 	}
 
@@ -96,9 +91,6 @@ func TestRolePredicates(t *testing.T) {
 			}
 			if got := tt.role.RunsSchedulers(); got != tt.runsSchedulers {
 				t.Errorf("%s.RunsSchedulers() = %v, want %v", tt.role, got, tt.runsSchedulers)
-			}
-			if got := tt.role.RunsRecovery(); got != tt.runsRecovery {
-				t.Errorf("%s.RunsRecovery() = %v, want %v", tt.role, got, tt.runsRecovery)
 			}
 		})
 	}
@@ -118,8 +110,5 @@ func TestUnrecognisedRolePredicates(t *testing.T) {
 	}
 	if unrecognised.RunsSchedulers() {
 		t.Error("unrecognised role.RunsSchedulers() = true, want false")
-	}
-	if unrecognised.RunsRecovery() {
-		t.Error("unrecognised role.RunsRecovery() = true, want false")
 	}
 }

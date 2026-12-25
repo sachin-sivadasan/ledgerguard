@@ -121,10 +121,16 @@ func TestSyncHandlerQueueOwnsSyncArgumentReadsConfig(t *testing.T) {
 func TestWorkerPoolStartupGateReadsRunsWorkers(t *testing.T) {
 	run := mainRunFunc(t)
 
-	ifStmt := findIfStmtGuardingCall(t, run, "NewLockManager")
+	// NewProgressTracker, not NewLockManager: since the scheduler lease
+	// (multi-instance phase 2, task 4) there are TWO queue.NewLockManager
+	// calls in run() — one for the scheduler leases, built early and gated
+	// only on `redisClient != nil`, and this block's own. The progress
+	// tracker is constructed once, in this block, and nowhere else, so it is
+	// the unambiguous marker for the worker-pool gate.
+	ifStmt := findIfStmtGuardingCall(t, run, "NewProgressTracker")
 	paths := collectSelectorPaths(ifStmt.Cond)
 	if !containsPath(paths, "cfg.Queue.RunsWorkers") {
-		t.Fatalf("the if-statement guarding queue.NewLockManager(...) does not "+
+		t.Fatalf("the if-statement guarding queue.NewProgressTracker(...) does not "+
 			"read cfg.Queue.RunsWorkers (found %v); a ROLE=api process must not "+
 			"start worker pools", paths)
 	}
@@ -491,10 +497,6 @@ func TestEverySubsystemIsGatedOnRole(t *testing.T) {
 		{"recoveryService", "StartPeriodicRecovery", "RunsWorkers"},
 		{"regularWorkerPool", "Start", "RunsWorkers"},
 		{"fullSyncWorkerPool", "Start", "RunsWorkers"},
-		{"dailyCatchupScheduler", "Start", "RunsSchedulers"},
-		{"notificationScheduler", "Start", "RunsSchedulers"},
-		{"fxRateScheduler", "Start", "RunsSchedulers"},
-		{"auditRetentionScheduler", "Start", "RunsSchedulers"},
 		{"adminTriggerConsumer", "Start", "RunsSchedulers"},
 	}
 
@@ -505,6 +507,155 @@ func TestEverySubsystemIsGatedOnRole(t *testing.T) {
 				fmt.Sprintf("%s.%s(...)", s.varName, s.startCall))
 		})
 	}
+
+	// The four schedulers no longer start themselves: they are started
+	// through startLeased(...), so the role gate is asserted on that call
+	// instead. The lease is INSIDE the role gate, not a replacement for it —
+	// re-parenting a startLeased call out of RunsSchedulers() would put the
+	// nightly jobs back on every api instance, where they would then fight
+	// over the lease instead of simply not running.
+	for _, varName := range leasedSchedulerVars() {
+		t.Run(varName, func(t *testing.T) {
+			ifStmt := findIfStmtGuardingLeasedStart(t, run, varName)
+			requireRoleGate(t, ifStmt.Cond, roleVar, "RunsSchedulers",
+				fmt.Sprintf("startLeased(... %s ...)", varName))
+		})
+	}
+}
+
+// leasedSchedulerVars is the set of run() variables started through
+// startLeased. Literal on purpose, like roleGatedSubsystem's names: a rename
+// must fail loudly rather than let the guard find nothing.
+func leasedSchedulerVars() []string {
+	return []string{
+		"notificationScheduler",
+		"dailyCatchupScheduler",
+		"fxRateScheduler",
+		"auditRetentionScheduler",
+	}
+}
+
+// TestNoSchedulerStartsOutsideItsLease is the guard for the mistake that
+// actually matters here, which is NOT "is each start role-gated" — task 3
+// already pins that — but "does each start go through the lease at all".
+//
+// Adding `notificationScheduler.Start(ctx)` back next to the startLeased call
+// compiles, boots, passes every scheduler test, and is invisible on one
+// instance: it only shows up as N copies of every daily summary once a second
+// scheduler replica exists. So every call to a leased scheduler's own
+// loop-starting Start(ctx) must sit INSIDE a startLeased(...) argument — which
+// is where the no-Redis fallback closure legitimately lives — and nowhere
+// else.
+func TestNoSchedulerStartsOutsideItsLease(t *testing.T) {
+	run := mainRunFunc(t)
+
+	// The lexical extents of every startLeased(...) call in run().
+	var leasedCalls [][2]token.Pos
+	ast.Inspect(run, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "startLeased" {
+			leasedCalls = append(leasedCalls, [2]token.Pos{call.Pos(), call.End()})
+		}
+		return true
+	})
+	if want := len(leasedSchedulerVars()); len(leasedCalls) != want {
+		t.Fatalf("run() contains %d startLeased(...) calls, want %d (one per leased scheduler); "+
+			"a scheduler started without a lease runs on every scheduler replica", len(leasedCalls), want)
+	}
+
+	within := func(pos token.Pos) bool {
+		for _, extent := range leasedCalls {
+			if pos > extent[0] && pos < extent[1] {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, varName := range leasedSchedulerVars() {
+		var outside int
+		ast.Inspect(run, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Start" {
+				return true
+			}
+			recv, ok := sel.X.(*ast.Ident)
+			if !ok || recv.Name != varName {
+				return true
+			}
+			if !within(call.Pos()) {
+				outside++
+			}
+			return true
+		})
+		if outside > 0 {
+			t.Errorf("%s.Start(...) is called %d time(s) outside any startLeased(...) call; "+
+				"its own ticker loop would then run on every scheduler replica, which is exactly "+
+				"what the lease exists to prevent", varName, outside)
+		}
+	}
+}
+
+// findIfStmtGuardingLeasedStart finds the single if-statement whose body
+// directly contains a startLeased(...) call mentioning varName.
+func findIfStmtGuardingLeasedStart(t *testing.T, fn *ast.FuncDecl, varName string) *ast.IfStmt {
+	t.Helper()
+
+	var found *ast.IfStmt
+	var count int
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		for _, stmt := range ifStmt.Body.List {
+			expr, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				continue
+			}
+			call, ok := expr.X.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			id, ok := call.Fun.(*ast.Ident)
+			if !ok || id.Name != "startLeased" {
+				continue
+			}
+			mentions := false
+			for _, arg := range call.Args {
+				ast.Inspect(arg, func(a ast.Node) bool {
+					if ident, ok := a.(*ast.Ident); ok && ident.Name == varName {
+						mentions = true
+					}
+					return true
+				})
+			}
+			if mentions {
+				found = ifStmt
+				count++
+			}
+		}
+		return true
+	})
+
+	if count == 0 {
+		t.Fatalf("found no if-statement inside run() whose body directly calls "+
+			"startLeased(...) for %s — the scheduler may have been renamed, removed, "+
+			"or moved out of its role gate, every one of which is worth investigating", varName)
+	}
+	if count > 1 {
+		t.Fatalf("found %d if-statements inside run() starting %s via startLeased(...); "+
+			"this guard assumed exactly one and needs updating rather than guessing "+
+			"which one matters", count, varName)
+	}
+	return found
 }
 
 // TestHealthOnlyRouterIsChosenByRole: a non-api role still needs an HTTP

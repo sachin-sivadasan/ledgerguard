@@ -207,6 +207,55 @@ func run() error {
 		}
 	}
 
+	// schedulerLocks is the lease store that makes MORE THAN ONE scheduler-role
+	// instance safe: Role.RunsSchedulers() decides whether this process is in
+	// the running at all, and the lease decides which of those instances is the
+	// active one. Constructed here, before any scheduler, because the
+	// notification scheduler is wired several hundred lines before the queue's
+	// own lock manager exists.
+	//
+	// nil when Redis is absent (queue disabled). The schedulers then fall back
+	// to their own unleased loops, which is correct for the single-instance
+	// deployment that configuration describes -- there is nothing to exclude.
+	// Running N instances with Redis off is the one unsafe combination, and it
+	// is logged as such at every scheduler start.
+	var schedulerLocks *queue.LockManager
+	if redisClient != nil {
+		schedulerLocks = queue.NewLockManager(redisClient)
+	}
+
+	// leasedSchedulers collects every LeasedScheduler for the shutdown drain.
+	var leasedSchedulers []*scheduler.LeasedScheduler
+
+	// startLeased starts work behind the named lease when Redis is available,
+	// and falls back to fallback() (the scheduler's own loop) when it is not.
+	// installGate, when non-nil, receives the predicate the wrapped scheduler
+	// must consult BETWEEN units of work inside a pass. It is installed before
+	// Start, and deliberately not in the unleased fallback: with no lease there
+	// is nothing to lose mid-pass.
+	startLeased := func(name string, interval time.Duration, work func(context.Context), installGate func(func() bool), fallback func()) {
+		if schedulerLocks == nil {
+			zap.L().Warn("scheduler started WITHOUT a lease (Redis unavailable): safe for one instance only",
+				zap.String("scheduler", name))
+			fallback()
+			return
+		}
+		ls := scheduler.NewLeasedScheduler(name, schedulerLocks, interval, work)
+		if installGate != nil {
+			installGate(ls.HoldsLease)
+		}
+		if err := ls.Start(ctx); err != nil {
+			// A refusal here means the wiring is wrong, not that the lease is
+			// contended (standing by is a silent, normal outcome). Falling back
+			// to the unleased loop would start on every instance, so this
+			// starts nothing at all.
+			zap.L().Error("refusing to start scheduler: leased wrapper rejected the wiring",
+				zap.String("scheduler", name), zap.Error(err))
+			return
+		}
+		leasedSchedulers = append(leasedSchedulers, ls)
+	}
+
 	// Initialize repositories
 	var userRepo *persistence.PostgresUserRepository
 	var partnerRepo *persistence.PostgresPartnerAccountRepository
@@ -773,7 +822,16 @@ func run() error {
 				partnerRepo,
 			)
 			if role.RunsSchedulers() {
-				notificationScheduler.Start(ctx)
+				// The one scheduler that is genuinely unsafe at N instances:
+				// lastCheckedHour is per-process, so N instances send N copies
+				// of every daily summary. CheckOnce (not RunOnce, which forces
+				// a resend) is one pass; the lease gate also stops a pass
+				// part-way through the user list if the lease is lost.
+				startLeased(scheduler.LeaseNameNotification,
+					notificationScheduler.Interval(),
+					func(c context.Context) { notificationScheduler.CheckOnce(c) },
+					func(gate func() bool) { notificationScheduler.WithLeaseGate(gate) },
+					func() { notificationScheduler.Start(ctx) })
 				zap.L().Info("Notification scheduler started (15-minute check interval)")
 			}
 		}
@@ -1091,7 +1149,11 @@ func run() error {
 		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
 		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
 		if role.RunsSchedulers() {
-			dailyCatchupScheduler.Start(ctx)
+			startLeased(scheduler.LeaseNameDailyCatchup,
+				dailyCatchupScheduler.Interval(),
+				func(c context.Context) { dailyCatchupScheduler.CheckOnce(c) },
+				func(gate func() bool) { dailyCatchupScheduler.WithLeaseGate(gate) },
+				func() { dailyCatchupScheduler.Start(ctx) })
 			zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
 		}
 
@@ -1110,7 +1172,13 @@ func run() error {
 	if role.RunsSchedulers() && cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
 		auditRetentionScheduler = scheduler.NewAuditRetentionScheduler(auditRetentionSvc)
-		auditRetentionScheduler.Start(ctx)
+		// No mid-pass gate to install: a prune is a single DELETE per table,
+		// not a walk over per-tenant units of work.
+		startLeased(scheduler.LeaseNameAuditRetention,
+			auditRetentionScheduler.Interval(),
+			func(c context.Context) { auditRetentionScheduler.PruneOnce(c) },
+			nil,
+			func() { auditRetentionScheduler.Start(ctx) })
 		zap.L().Info("audit retention enabled", zap.Int("stores", len(auditPruners)), zap.Int("retention_days", cfg.Audit.RetentionDays))
 	}
 
@@ -1126,7 +1194,14 @@ func run() error {
 		// fx_rates and stays on every role; it is the fetch-and-write loop
 		// that must have exactly one owner.
 		if role.RunsSchedulers() {
-			fxRateScheduler.Start(ctx)
+			// NOT "safe -- append-only": fx_rates' primary key includes
+			// observed_at DEFAULT NOW(), so two instances inserting the same
+			// ECB rate write two rows and ON CONFLICT DO NOTHING never fires.
+			startLeased(scheduler.LeaseNameFXRate,
+				fxRateScheduler.Interval(),
+				func(c context.Context) { fxRateScheduler.RunOnce(c) },
+				nil,
+				func() { fxRateScheduler.Start(ctx) })
 			zap.L().Info("fx rate scheduler started")
 		}
 
@@ -1459,6 +1534,9 @@ func run() error {
 	}
 	if fxRateScheduler != nil {
 		appendDrain(fxRateScheduler.Stop, "FX rate scheduler")
+	}
+	for _, ls := range leasedSchedulers {
+		appendDrain(ls.Stop, "Leased scheduler")
 	}
 	if auditRetentionScheduler != nil {
 		appendDrain(auditRetentionScheduler.Stop, "Audit retention scheduler")

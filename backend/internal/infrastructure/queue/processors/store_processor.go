@@ -133,7 +133,7 @@ func (p *StoreProcessor) Process(ctx context.Context, payload *queue.SyncJobPayl
 		}
 
 		if int(completed.Load())%500 == 0 {
-			if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+			if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 				wg.Wait()
 				return fmt.Errorf("job cancelled")
 			}

@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 )
 
 const (
@@ -234,6 +237,31 @@ func (lm *LockManager) IsCancelled(ctx context.Context, jobID uuid.UUID) (bool, 
 		return false, err
 	}
 	return exists > 0, nil
+}
+
+// CheckCancelled reads the cancellation flag and reports it, logging a read
+// failure instead of letting it pass as "not cancelled" in silence.
+//
+// This is the shared reason every cooperative cancellation check in the
+// processors refers to: IsCancelled returns (false, err) on a Redis fault,
+// and `cancelled, _ :=` turns that into a confident "keep going" — so a
+// user who hit Cancel watches the sync run to completion with nothing
+// logged anywhere. Continuing is still the right ACTION (a cancellation we
+// cannot read is not a cancellation, and aborting real work on a transient
+// Redis blip would be worse), but it must be visible, and the next check in
+// the same processor gets another chance to see the flag.
+//
+// Not for the worker's post-run check (worker.go): there, "not cancelled"
+// selects MarkFailed, which is terminal and never corrected, so that one
+// falls back to the job row instead of proceeding.
+func (lm *LockManager) CheckCancelled(ctx context.Context, jobID uuid.UUID) bool {
+	cancelled, err := lm.IsCancelled(ctx, jobID)
+	if err != nil {
+		logging.FromContext(ctx).Warn("could not read the cancellation flag; continuing as not cancelled",
+			zap.String("job_id", jobID.String()), zap.Error(err))
+		return false
+	}
+	return cancelled
 }
 
 // CleanupCancellation removes the cancellation flag

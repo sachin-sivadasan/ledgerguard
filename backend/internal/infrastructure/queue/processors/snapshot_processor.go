@@ -79,7 +79,7 @@ func (p *SnapshotProcessor) Process(ctx context.Context, payload *queue.SyncJobP
 		return fmt.Errorf("failed to load transactions: %w", err)
 	}
 
-	if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+	if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 		return fmt.Errorf("job cancelled")
 	}
 

@@ -58,7 +58,7 @@ func (p *ReviewProcessor) Process(ctx context.Context, payload *queue.SyncJobPay
 
 	p.progress.Update(ctx, payload.JobID, queue.Progress{Message: "Scraping app store reviews..."})
 
-	if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+	if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 		return fmt.Errorf("job cancelled")
 	}
 

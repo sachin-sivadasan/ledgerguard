@@ -346,12 +346,11 @@ func (p *FullSyncProcessor) waitForChildren(ctx context.Context, payload *queue.
 			return fmt.Errorf("timed out after %s waiting for children %v", p.childTimeout(), outstanding)
 		}
 
-		if cancelled, err := p.lockManager.IsCancelled(ctx, payload.JobID); err != nil {
-			// Do not read a Redis failure as "not cancelled" in silence; a cancelled
-			// parent would otherwise keep waiting.
-			lg.Warn("could not read the cancellation flag; continuing to wait",
-				zap.String("job_id", payload.JobID.String()), zap.Error(err))
-		} else if cancelled {
+		// CheckCancelled, not IsCancelled: a Redis failure must not read as
+		// "not cancelled" in silence — see LockManager.CheckCancelled for the
+		// reason, which is shared by every cooperative cancellation check in
+		// this package.
+		if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 			return fmt.Errorf("job cancelled")
 		}
 

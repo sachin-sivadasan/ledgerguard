@@ -374,7 +374,31 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 			return
 		}
 		// Bug 13 fix: Check if job was cancelled — don't overwrite with "failed"
-		if cancelled, _ := wp.lockManager.IsCancelled(cleanupCtx, jobID); cancelled {
+		//
+		// This is the one cancellation check that must NOT use
+		// CheckCancelled's "continue as not cancelled" policy: "not
+		// cancelled" here selects MarkFailed, which is terminal and never
+		// corrected, so a Redis fault would stamp the processor's error
+		// permanently onto a job the user cancelled. CancelJob writes the
+		// job row's status as well as the Redis flag
+		// (queue_sync_service.go), so an unreadable flag falls back to the
+		// row rather than guessing.
+		cancelled, cerr := wp.lockManager.IsCancelled(cleanupCtx, jobID)
+		if cerr != nil {
+			logging.FromContext(ctx).Error("could not read the cancellation flag after a job failure; falling back to the job row rather than marking it failed on a guess",
+				zap.String("worker_id", workerID),
+				zap.String("job_id", jobID.String()),
+				zap.Error(cerr))
+			job, ferr := wp.syncJobRepo.FindByID(cleanupCtx, jobID)
+			switch {
+			case ferr != nil:
+				logging.FromContext(ctx).Error("could not read the job row either; recording the processor's error, which may misattribute a cancelled job",
+					zap.String("job_id", jobID.String()), zap.Error(ferr))
+			case job != nil && job.Status == entity.SyncJobStatusCancelled:
+				cancelled = true
+			}
+		}
+		if cancelled {
 			// Skipping MarkFailed is right — a cancelled job did not fail. But
 			// writing NOTHING left the row `processing`, and cleanup then
 			// removed the heartbeat, producing exactly the state both recovery

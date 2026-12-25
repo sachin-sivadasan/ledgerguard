@@ -91,7 +91,7 @@ func (p *StatusProcessor) Process(ctx context.Context, payload *queue.SyncJobPay
 			continue
 		}
 
-		if cancelled, _ := p.lockManager.IsCancelled(ctx, payload.JobID); cancelled {
+		if p.lockManager.CheckCancelled(ctx, payload.JobID) {
 			return fmt.Errorf("job cancelled")
 		}
 

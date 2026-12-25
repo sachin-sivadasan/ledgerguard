@@ -24,7 +24,7 @@ see [[no-ssh-to-servers]]).
 - **Deploy:** `deploy/cohost/docker-compose.cohost.yml` — `ledgerguard-api` (Go), `ledgerguard-db` (pg16), `ledgerguard-redis`, nginx front; networks `lg-internal` + `checkoutmate_default`. **FACT.**
 - **Logging (at inventory time, pre-migration):** Go **stdlib `log`** — ~376 `log.Printf`/`Println` (approx., grep-counted), **no structured logger**. *(Now migrated to zap/ecszap — Phase 4 below; only ~2 deliberate stdlib `log` calls remain.)* **FACT.**
 - **Correlation:** chi `RequestID` middleware + `lgmw.ResponseLogger` are wired in `router.go`, but the request ID is **not** in the `log.Printf` lines. **FACT** — this is the highest-leverage gap (Phase 4).
-- **Logs today:** default `json-file` driver → `docker logs ledgerguard-api`. No ES/Loki/Datadog. **FACT.**
+- **Logs today:** default `json-file` driver → `docker compose -f deploy/cohost/docker-compose.cohost.yml logs ledgerguard-api` (ledgerguard-api has no fixed `container_name` as of the Task 7 multi-instance compose, so `docker logs <name>` by itself no longer resolves — see deploy/cohost/README.md). No ES/Loki/Datadog. **FACT.**
 - **Tenant fields available:** every request has an org (`X-Org-Id`, `OrgContextMW`) and most an `appID` — these become the keyword fields that make "one org's / one app's story" queryable.
 
 ---
@@ -95,7 +95,15 @@ the Docker socket read-only + a config:
 # vector.toml
 [sources.docker]
 type = "docker_logs"
-include_containers = ["ledgerguard-api"]     # label-filtered — not the whole box
+include_containers = ["ledgerguard-api"]     # Vector matches by substring on the
+                                              # container's actual name, so this still
+                                              # matches once ledgerguard-api has no
+                                              # fixed container_name (real name is
+                                              # compose-project-derived, e.g.
+                                              # "cohost-ledgerguard-api-1") — verify
+                                              # this against the installed Vector
+                                              # version before relying on it, since this
+                                              # phase is not yet implemented.
 
 [transforms.parse]
 type = "remap"

@@ -47,7 +47,7 @@ docker compose --env-file /opt/ledgerguard/.env -f deploy/cohost/docker-compose.
 docker exec checkoutmate-nginx-1 wget -qO- http://ledgerguard-api:8080/health
 # expect {"status":"ok","database":"connected"}
 ```
-Service keys (also the DNS names other containers resolve, now that none of them pin a
+Service keys (also the DNS names other containers resolve, independently of
 `container_name`): `ledgerguard-db`, `ledgerguard-redis`, `migrate`, `ledgerguard-api`,
 `worker`, `scheduler`. `ledgerguard-db`/`ledgerguard-redis`/`ledgerguard-api` are intentionally
 *not* the short `postgres`/`redis`/`api` — the shared `checkoutmate_default` network already
@@ -56,6 +56,20 @@ at checkoutmate's own datastores (see the connection-budget comment at the top o
 file for related arithmetic). `worker` drains the Redis-backed sync queue; `scheduler` runs
 the background schedulers with exactly one instance active via a Redis lease — neither needs
 a unique name since nothing outside this compose project addresses them by hostname.
+
+**`container_name` is pinned on `ledgerguard-db`/`ledgerguard-redis` only**, restored after
+the rename above (Finding 1, 2026-12-26) because `scripts/backup/pg-backup.sh` and
+`scripts/backup/restore-check.sh` resolve the Postgres container by that exact literal name
+(`BACKUP_DB_CONTAINER` default `ledgerguard-db`), not by the compose-project-derived name
+(`cohost-ledgerguard-db-1`) a service gets once `container_name` is absent — and these two
+never scale, so pinning them costs nothing. `migrate`/`ledgerguard-api`/`worker`/`scheduler`
+still have none, because they do (or, for `migrate`, legitimately could) run as multiple
+instances, and a fixed name blocks `docker compose --scale <service>=N`. One consequence:
+**`docker logs ledgerguard-api` and `docker exec ledgerguard-api ...` no longer resolve by
+that bare name** — use `docker compose -f deploy/cohost/docker-compose.cohost.yml logs
+ledgerguard-api` / `... exec ledgerguard-api sh` instead. `docker exec -i ledgerguard-db ...`
+and `docker logs ledgerguard-db` still work as written, because `ledgerguard-db` keeps its
+pinned name.
 
 ### 4. Issue the TLS cert (webroot via checkoutmate's nginx) — two-phase
 **4a.** Append ONLY the `listen 80` (ACME) block from `nginx-ledgerguard.conf` to

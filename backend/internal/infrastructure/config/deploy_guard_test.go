@@ -426,13 +426,33 @@ services:
 // TestNoComposeServiceDeclaresContainerName guards against a fixed
 // container_name: it pins one container to that exact name, so a second
 // replica under `docker compose --scale <service>=N` collides on the name
-// and refuses to start. Discovers every service rather than naming the
-// three/four that historically had it, so a service added later inherits
-// the check for free.
+// and refuses to start.
+//
+// Scope (Finding 1, 2026-12-26): app services only, discovered via the
+// existing discoverAppServices() — NOT every service in the file. The two
+// infra singletons (ledgerguard-db/ledgerguard-redis) deliberately DO
+// declare container_name now (scripts/backup/pg-backup.sh and
+// restore-check.sh `docker exec`/`docker inspect` them by that literal
+// name, and they never scale), so a blanket "no service may declare
+// container_name" guard would fail permanently against the real compose
+// file. ledgerguard-api/worker/scheduler (and migrate — see below) must
+// still have none, because they must scale.
+//
+// migrate-scope decision: migrate IS included here, because
+// discoverAppServices() already includes it (it builds from the backend
+// context) and excluding it would need a second carve-out for no benefit
+// — migrate has no container_name today and gains nothing from one (see
+// the comment on the migrate service in the compose file), so leaving it
+// in scope just means this guard also catches an accidental one on it.
 func TestNoComposeServiceDeclaresContainerName(t *testing.T) {
 	services := loadComposeServices(t)
+	appServices := discoverAppServices(services)
+	if len(appServices) == 0 {
+		t.Fatal("no app service found in the compose file — guard would silently pass vacuously")
+	}
 
-	for name, svc := range services {
+	for name := range appServices {
+		svc := services[name]
 		if svc.ContainerName != "" {
 			t.Errorf("service %q declares container_name: %q; this blocks `docker compose "+
 				"--scale %s=N` — Compose refuses to start a second replica under a name "+
@@ -441,30 +461,107 @@ func TestNoComposeServiceDeclaresContainerName(t *testing.T) {
 	}
 }
 
-// roleServiceDiscriminator is the env var that marks a compose service as
-// one of this app's role instances (api/worker/scheduler) rather than the
-// one-shot migrate job or an infra service (postgres/redis). migrate runs
-// golang-migrate directly (persistence.NewMigrator), never pgxpool, so it
-// has no connection-budget or queue-ownership opinion to assert — discovery
-// here is "declares a ROLE", not discoverAppServices()'s "runs this app's
-// binary", which would wrongly include migrate.
-const roleServiceDiscriminator = "ROLE"
+// TestInfraSingletonsDeclareContainerName is the cheap complementary guard
+// for Finding 1: it protects the restored container_name pins on
+// ledgerguard-db/ledgerguard-redis with something stronger than the code
+// comment next to them. Scope is "every service that is NOT an app
+// service" (discoverAppServices()'s complement) — which also excludes
+// migrate automatically, since migrate qualifies as an app service by
+// build context. Without this, pg-backup.sh/restore-check.sh's dependency
+// on the literal name "ledgerguard-db" is enforced by nothing but a
+// comment, and a future "remove container_name for scaling" sweep could
+// silently remove it again.
+func TestInfraSingletonsDeclareContainerName(t *testing.T) {
+	services := loadComposeServices(t)
+	appServices := discoverAppServices(services)
 
-// discoverRoleServices finds every compose service that sets ROLE in its
-// environment — the api/worker/scheduler instances the Task 7 compose
-// adds, found by that property rather than a hardcoded name list so a
-// future role service is swept in automatically.
-func discoverRoleServices(services map[string]composeService) map[string]composeService {
-	out := map[string]composeService{}
+	infra := map[string]composeService{}
 	for name, svc := range services {
-		if svc.Environment == nil {
+		if appServices[name] {
 			continue
 		}
-		if _, ok := svc.Environment[roleServiceDiscriminator]; ok {
-			out[name] = svc
+		infra[name] = svc
+	}
+	if len(infra) == 0 {
+		t.Fatal("no infra service found (every service discovered as an app service) — " +
+			"guard would silently pass vacuously")
+	}
+
+	for name, svc := range infra {
+		if svc.ContainerName == "" {
+			t.Errorf("infra service %q has no container_name; scripts/backup/pg-backup.sh "+
+				"and restore-check.sh resolve the postgres container by this literal name, "+
+				"not by the compose-project-derived name that appears once container_name "+
+				"is absent", name)
 		}
 	}
+}
+
+// roleServiceDiscriminator is the env var every role instance
+// (api/worker/scheduler) must declare. It is no longer what discovers the
+// role-service set — discoverRoleServices does that via
+// discoverAppServices() minus the migrator (Finding 2) — but it is still
+// the exact key TestEveryRoleServiceDeclaresRole checks for, and the key
+// TestEveryRoleServiceSetsConnectionBudget/TestEveryRoleServiceOwnsSync
+// read values out of once a service is in scope.
+const roleServiceDiscriminator = "ROLE"
+
+// discoverRoleServices finds every role-service candidate — every compose
+// service that runs this app's binary (discoverAppServices()) and is not
+// the migrator (isMigratorCommand) — and returns it keyed by name.
+//
+// Finding 2 (2026-12-26): this used to select by presence of a ROLE env
+// key, which meant a service templated without ROLE was silently OUT of
+// scope for TestEveryRoleServiceSetsConnectionBudget and
+// TestEveryRoleServiceOwnsSync, at the exact moment main.go's own default
+// for an unset ROLE is "all" — the most privileged role. The guard most
+// likely to catch that misconfiguration was the one it made invisible to.
+// Scope is now a property a role service cannot omit (it runs this app's
+// binary and isn't the one-shot migrate job), not a property someone has
+// to remember to write. TestEveryRoleServiceDeclaresRole below is what
+// makes "no ROLE" fail loudly, by name, instead of silently narrowing
+// this function's result.
+func discoverRoleServices(services map[string]composeService) map[string]composeService {
+	appServices := discoverAppServices(services)
+	out := map[string]composeService{}
+	for name := range appServices {
+		svc := services[name]
+		if isMigratorCommand(svc.Command) {
+			continue
+		}
+		out[name] = svc
+	}
 	return out
+}
+
+// TestEveryRoleServiceDeclaresRole guards the scope discoverRoleServices
+// now uses (Finding 2): every service that runs this app's binary and is
+// not the migrator MUST declare ROLE explicitly. A service in that set
+// with no ROLE key is a real misconfiguration — main.go defaults an unset
+// ROLE to "all", the most privileged role — and must fail BY NAME here
+// rather than being quietly excluded from
+// TestEveryRoleServiceSetsConnectionBudget / TestEveryRoleServiceOwnsSync.
+func TestEveryRoleServiceDeclaresRole(t *testing.T) {
+	services := loadComposeServices(t)
+	candidates := discoverRoleServices(services)
+	if len(candidates) == 0 {
+		t.Fatal("no role-service candidate found (every app service is the migrator?) — " +
+			"guard would silently pass vacuously")
+	}
+
+	for name, svc := range candidates {
+		if svc.Environment == nil {
+			t.Errorf("service %q runs this app's binary but has no environment block at all, "+
+				"so no ROLE; an unset ROLE defaults to \"all\", the most privileged role", name)
+			continue
+		}
+		if _, ok := svc.Environment[roleServiceDiscriminator]; !ok {
+			t.Errorf("service %q runs this app's binary but declares no ROLE env var; an unset "+
+				"ROLE defaults to \"all\", the most privileged role, and this service would "+
+				"otherwise be silently excluded from TestEveryRoleServiceSetsConnectionBudget "+
+				"and TestEveryRoleServiceOwnsSync", name)
+		}
+	}
 }
 
 // TestEveryRoleServiceSetsConnectionBudget guards Task 7's connection-budget

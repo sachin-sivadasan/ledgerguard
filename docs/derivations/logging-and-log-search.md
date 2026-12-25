@@ -214,7 +214,10 @@ built ones were shaped for, and a reader who stops at ⑭ cannot tell why ② ch
                   ⚠ Verified absent: no vector config in the tree, no
                     ~/.local/bin/ledgerguard-logs-mcp, no ~/.config/ledgerguard-logs.
 
-CONSUMER: today, a human reading `docker logs ledgerguard-api` — who gets ECS JSON with
+CONSUMER: today, a human reading `docker compose -f deploy/cohost/docker-compose.cohost.yml
+          logs ledgerguard-api` (ledgerguard-api has no fixed container_name as of the
+          Task 7 multi-instance compose, so a bare `docker logs ledgerguard-api` no
+          longer resolves) — who gets ECS JSON with
           correlation fields INTERLEAVED with chi's unstructured access lines and any raw
           panic stacks (centrepiece 6 and 7), and must grep it by hand, because ⑯-⑱ are
           not running.

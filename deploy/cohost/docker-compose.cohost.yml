@@ -24,11 +24,29 @@ services:
   # (and now worker/scheduler) also join checkoutmate_default, where a
   # service named "postgres" already exists — plain service-name DNS would
   # have routed LedgerGuard at checkoutmate's database. Making the service
-  # key itself unique keeps that collision impossible without needing a
-  # pinned container_name (which blocks `docker compose --scale`).
+  # key itself unique keeps that collision impossible, independently of
+  # container_name (restored below on this singleton only — see its own
+  # comment; it is never scaled, so pinning it does not reopen the
+  # `--scale` problem that made container_name disappear from api/worker/
+  # scheduler).
   ledgerguard-db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # container_name is restored here deliberately (Finding 1, 2026-12-26).
+    # scripts/backup/pg-backup.sh and scripts/backup/restore-check.sh both
+    # `docker exec`/`docker inspect` this exact literal name
+    # (BACKUP_DB_CONTAINER default "ledgerguard-db"), not the
+    # compose-project-derived name ("<project>-ledgerguard-db-1") that
+    # appears once container_name is absent. This singleton never scales
+    # (nothing ever runs `--scale ledgerguard-db=N`), so pinning its name
+    # costs nothing: it does not interact with --scale, does not affect the
+    # healthcheck below (which targets the container regardless of its
+    # name), and does NOT affect service-key DNS — "ledgerguard-db" as a
+    # hostname resolves via the compose service key either way, pinned or
+    # not. A future "remove container_name for scaling" sweep must not
+    # touch this one — see TestInfraSingletonsDeclareContainerName in
+    # deploy_guard_test.go, which guards it independently of this comment.
+    container_name: ledgerguard-db
     mem_limit: 512m
     # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
@@ -53,6 +71,16 @@ services:
   ledgerguard-redis:
     image: redis:7-alpine
     restart: unless-stopped
+    # container_name is restored here for the same reason as
+    # ledgerguard-db above (Finding 1, 2026-12-26): nothing in this repo
+    # exec's into Redis by name today, but it is the same infra singleton
+    # shape — never scaled, so pinning it is free — and keeping both
+    # singletons consistent means a future scripts/backup/* addition that
+    # does need `docker exec ledgerguard-redis ...` (e.g. a Redis-side
+    # dump) does not silently break the day it is written. See
+    # pg-backup.sh / restore-check.sh for the sibling case that is already
+    # load-bearing on ledgerguard-db's pinned name.
+    container_name: ledgerguard-redis
     mem_limit: 256m
     # --appendonly yes: AOF persistence so queued/in-flight sync-job state
     # survives a container restart instead of vanishing with the in-memory
@@ -81,6 +109,17 @@ services:
   # a migration failure would never surface as failed; `up -d` would just
   # loop it while every service waiting on service_completed_successfully
   # never starts.
+  #
+  # migrate deliberately has NO container_name (Finding 1 migrate-scope
+  # decision, 2026-12-26): nothing ever `docker exec`/`docker logs`'s it by
+  # a fixed name — it is a one-shot job whose exit status matters, not an
+  # interactive target — so there is no backup-script-style consumer for a
+  # pinned name to serve, unlike ledgerguard-db/ledgerguard-redis above.
+  # It never scales either, so leaving it unpinned isn't forced by
+  # `--scale` — it is just that nothing needs the alternative. It is
+  # still covered by TestNoComposeServiceDeclaresContainerName (which
+  # scopes to discoverAppServices(), and migrate qualifies by build
+  # context) so an accidental container_name on it is still caught.
   migrate:
     build:
       context: ../../backend

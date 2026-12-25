@@ -19,6 +19,12 @@
 - **Domain layer has ZERO external dependencies** (CLAUDE.md §3). All work here is in `internal/infrastructure`, `internal/application`, `internal/interfaces` and `migrations/` — nothing in `internal/domain` except where a task names it explicitly.
 - **Migration numbers are `000060` (scheduler_runs) and `000061` (processed_webhooks).** Head is currently `000059`. Both were approved by the operator on 2026-12-25; no further schema changes are authorised by this plan.
 - **Every behavioural change gets a mutation check:** after the test passes, break the production code in a way that still COMPILES, re-run, confirm the test fails, restore. A build error proves nothing. Record the mutation in the commit body.
+- **Tests use the standard library's assertions, NOT testify.** 202 of this repo's 208 test
+  files use `t.Fatalf`/`t.Errorf`; testify is an indirect dependency and promoting it to a
+  direct one is adding an external dependency, which CLAUDE.md §6 requires the operator to
+  confirm. **Where a snippet in this plan shows `require.X(t, got, want)`, write the stdlib
+  equivalent** — the snippets communicate the assertion and its values, not the import. Do
+  not add `github.com/stretchr/testify` to `go.mod`.
 - **Time math is UTC** (CLAUDE.md §13).
 - **Every new background path attaches a correlation id.** The recovery sweep, the
   scheduler tick and both claim repositories run at boot or on a ticker, where no

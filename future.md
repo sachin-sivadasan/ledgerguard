@@ -944,3 +944,98 @@ Wiring them later is mechanical given `ClaimDelivery`'s existing shape: read
 `ClaimDelivery(ctx, "shopify", webhookID)` before processing, fail closed on an absent id the
 same way `billing.go` does. No new migration needed — `processed_webhooks` already has no
 provider-specific columns.
+
+### Five append-only tables with no retention pruner (found by Task 11's widened guard)
+
+Task 11 (multi-instance phase 1, 2026-12-25) widened `TestEveryTableIsEitherPrunedOrExemptWithAReason`
+(`backend/internal/infrastructure/persistence/audit_retention_coverage_test.go`) from matching
+tables named `*audit*` to discovering every table the migrations create. That is exactly the
+change needed to catch the next `processed_webhooks` — a table with no "audit" in its name that
+still grows one row per event, forever. Widening it surfaced five more tables in the same shape,
+none of which have a `NamedAuditPruner` registered in `main.go`. Each is currently listed in
+`retentionExempt` (`backend/internal/infrastructure/persistence/retention_exemptions.go`) so the
+guard passes today, but an exemption entry for an unpruned growth table is a placeholder, not a
+decision — these are findings, not settled design:
+
+- **`fx_rates`** (migration `000058_create_fx_rates.up.sql`) — explicitly append-only by design
+  (ADR-067: "Never UPDATE: a correction is a new row with a later observed_at"), and already has
+  an index (`idx_fx_rates_lookup`) built for range queries, but nothing deletes old rows. Daily
+  ECB rates going back to this table's creation accumulate forever.
+- **`app_events`** (migration `000034_create_app_events_table.up.sql`) — raw external event log
+  (`UNIQUE(app_id, shopify_shop_gid, event_type, occurred_at)`), no pruner.
+- **`subscription_events`** (migration `000023_create_subscription_events_table.up.sql`) —
+  lifecycle-transition log, its own comment says "Tracks all state transitions for churn analysis
+  and auditing" — audit-shaped, but missed by the old name-matching guard precisely because it
+  isn't named `*audit*`. This is the clearest near-miss of the five.
+- **`sync_jobs`** (migration `000033_create_sync_jobs_table.up.sql`) — one row per sync job ever
+  run; rows are updated in place while the job executes but never deleted once it finishes.
+- **`daily_insight`** (migration `000007_create_daily_insight_table.up.sql`) — one new row per
+  app per day forever (`UNIQUE(app_id, date)`), never updated after it's written, no pruner.
+
+Follow-up: for each, either register a `NamedAuditPruner` with a real retention window (the
+`processed_webhooks` / `DeleteOlderThan` pattern from Task 9 is the template) or, if a table
+turns out to need every row forever for a documented reason (the way `transactions` and
+`daily_metrics_snapshot` already are), upgrade its `retentionExempt` reason to say so explicitly
+rather than leaving "no pruner exists yet" as the reason.
+
+## Found by the mutual-exclusion derivation review, 2026-12-25
+
+The phase-1 concurrency plan guarded `processJob` and then concluded that *rebuilding* was
+exclusive. Nobody enumerated the other writers of the thing being protected. These three are
+the result, worst first. All verified against the code.
+
+### An authenticated HTTP route rebuilds the ledger with no lock at all
+
+`POST /api/v1/sync/{appID}` → `SyncHandler.SyncApp` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously. `SyncService` has **no lock manager** —
+`grep -c 'lockManager\|LockManager\|AcquireLock' backend/internal/application/service/sync_service.go`
+returns **0**. The handler is wired **unconditionally** at `backend/cmd/server/main.go:328`,
+*outside* the `if !cfg.Queue.Enabled` block beneath it, and the route is mounted at
+`backend/internal/interfaces/http/router/router.go:577`.
+
+**No precondition and no race window.** Two concurrent POSTs — or one POST concurrent with a
+queued `transaction_sync` — rebuild the same app's ledger at the same time. This is true at
+ONE instance, so it belongs to phase 1 by the plan's own definition.
+
+**The project already knows.** Task 8 of this plan made `SyncScheduler` refuse to start with
+the message *"SyncService has no mutual exclusion for multi-instance use"*
+(`sync_scheduler.go:48`). The scheduler that calls `SyncService` was guarded; the HTTP route
+to the same service was not. The router's own comment at `:579` says "Queue-based sync routes
+(alongside existing sync — zero breakage)" — the breakage is that both paths are live.
+
+`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions` caller. Lower stakes,
+same class.
+
+### The steal path fails OPEN on a failed liveness check
+
+`worker.go:265` is `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error is discarded, so
+a Redis error reads as "no heartbeat" and the steal proceeds against a **live** holder.
+`releaseIfDead` (`recovery.go`) treats the same failure as "leave everything alone". Two
+consulters of one liveness oracle with **opposite error policies**, and nothing records that.
+
+Combined with the absence of fencing, one failed heartbeat write is enough: `heartbeatTTL` is
+20m against a 10m beat interval (`lock.go:14-15`) — two beats of slack, not twenty minutes of
+certainty — and `Heartbeat`'s error is logged and never retried. **No duplicate `sync_jobs`
+row is required for two workers to rebuild one app.**
+
+### The steal path has the same grain mismatch as the parked sweep residual
+
+`worker.go:261-268` reads the holder (a worker id), then `FindActiveByAppIDAndType` (the
+newest row), then that row's heartbeat — and never checks that the row is the job the holder
+is running. Identical to the `ReleaseLockIfNoHeartbeat` residual already parked above, but
+**worse in effect**: the sweep deletes a lock and re-enqueues, while the steal hands the lock
+to a waiting worker that starts the processor immediately.
+
+So the parked residual's framing ("phase 1 narrowed this to a sweep while a duplicate active
+row exists") is too kind: **the steal was never narrowed and was never named.**
+
+### Smaller, from the same review
+
+- `recoverStuckJobsImpl` only examines a job after `StartedAt` exceeds `lockTTL` (2h), and
+  checks the heartbeat *inside* that branch — so the periodic sweep reclaims nothing sooner
+  than the TTL. Only the boot sweep has no age gate. This is the lock treated as the liveness
+  oracle instead of the heartbeat, and `future.md`'s own "Faster periodic recovery" entry
+  already parks the fix.
+- The sweep lease is a lease, not a mutex: a sweep running longer than `sweepLeaseTTL` (5m)
+  loses it silently and never learns, and its deferred compare-and-delete then no-ops against
+  the new holder. Same unfenced shape as the worker lock, one level up.

@@ -987,10 +987,15 @@ func run() error {
 		queueSyncService.SetTracker(tracker)
 		queueSyncHandler = handler.NewQueueSyncHandler(queueSyncService, partnerRepo, appRepo)
 
-		// Start daily catchup scheduler
-		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo)
+		// Start daily catchup scheduler, driven by a durable watermark
+		// (scheduler_runs) rather than an in-memory lastRunDate — a process
+		// down across the whole of the target hour used to skip the night
+		// with no catch-up at all (Task 7). db is guaranteed non-nil here:
+		// syncJobRepo (checked above) is only constructed from db.Pool.
+		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
+		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
 		dailyCatchupScheduler.Start(ctx)
-		zap.L().Info("Daily catchup scheduler started (3 AM UTC)")
+		zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
 
 		zap.L().Info("Queue-based sync system initialized")
 	}

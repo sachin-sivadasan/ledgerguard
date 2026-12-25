@@ -33,8 +33,9 @@ func (s *stubBlockedEnqueuer) EnqueueCatchupSync(ctx context.Context, appID, use
 
 // An app that is skipped loses its ENTIRE nightly — since ADR-059 the catch-up
 // is one orchestrated full_sync per app, so the skip costs transactions,
-// events, status reconciliation and the daily snapshot. lastRunDate is set
-// before the loop, so there is no second attempt that day.
+// events, status reconciliation and the daily snapshot. The watermark is now
+// claimed AFTER the per-app loop completes (Task 7), so a skip here is a
+// property of that one app's enqueue call, not of when the day gets marked done.
 //
 // The old code returned (nil, nil) and the loop's `else if job != nil` dropped
 // it on the floor: no log, no counter, nothing to alert on. This test asserts
@@ -55,7 +56,7 @@ func TestDailyCatchupScheduler_LogsSkippedAppWithBlockingJob(t *testing.T) {
 	}
 
 	enqueuer := &stubBlockedEnqueuer{blocking: blocking}
-	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account})
+	s := NewDailyCatchupScheduler(enqueuer, &stubAppRepo{apps: []*entity.App{app}}, &stubPartnerRepo{account: account}, nil)
 
 	count := s.RunOnce(ctx, 2)
 

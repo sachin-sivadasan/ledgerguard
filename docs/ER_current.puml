@@ -124,6 +124,20 @@ entity "fx_rates" as fx_rates <<reference>> {
   *source : TEXT
 }
 
+' Durable watermark for one-run-per-day background schedulers, starting with
+' DailyCatchupScheduler (multi-instance phase 1, Task 7). No app_id -- this
+' belongs to the scheduler, not a tenant. ClaimRun's conditional UPDATE
+' (WHERE last_run_date < $2) is what makes advancing it safe across multiple
+' instances; the claim now happens AFTER the per-app loop completes, not
+' before, so one app's DuplicateActiveJobError can no longer leave the rest
+' unattempted for the day.
+entity "scheduler_runs" as scheduler_runs <<reference>> {
+  *name : TEXT <<PK>>
+  --
+  *last_run_date : DATE
+  updated_at : TIMESTAMPTZ
+}
+
 entity "daily_metrics_snapshot" as daily_metrics_snapshot {
   *id : UUID <<PK>>
   --

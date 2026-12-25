@@ -1,0 +1,53 @@
+package persistence
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// PostgresSchedulerRunRepository persists the one-row-per-scheduler watermark
+// in scheduler_runs (migration 000060, Task 7).
+type PostgresSchedulerRunRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgresSchedulerRunRepository(pool *pgxpool.Pool) *PostgresSchedulerRunRepository {
+	return &PostgresSchedulerRunRepository{pool: pool}
+}
+
+// ClaimRun tries to advance the named scheduler's watermark to runDate and
+// reports whether THIS call is the one that advanced it.
+//
+// The INSERT ... ON CONFLICT DO UPDATE ... WHERE is the entire mechanism: the
+// WHERE on the DO UPDATE is what turns this into a claim rather than a plain
+// upsert. Without it, every caller's statement succeeds and every caller
+// would be told it claimed the run — across multiple instances or multiple
+// goroutines racing the same tick, the nightly job would then fire once per
+// caller instead of once per (name, date). With it, Postgres's own row lock
+// on the UPDATE serializes concurrent callers: exactly one sees
+// last_run_date < runDate and performs the update (RowsAffected() == 1,
+// claimed == true); everyone else's predicate is false by the time they
+// evaluate it, so they affect zero rows and get claimed == false.
+//
+// A later date for an already-advanced watermark correctly claims again; the
+// same or an earlier date never does. That one inequality is also what makes
+// a multi-day gap self-heal: whatever date is asked for next, as long as it
+// is after the stored one, wins.
+func (r *PostgresSchedulerRunRepository) ClaimRun(ctx context.Context, name string, runDate time.Time) (claimed bool, err error) {
+	const query = `
+		INSERT INTO scheduler_runs (name, last_run_date)
+		VALUES ($1, $2)
+		ON CONFLICT (name) DO UPDATE SET last_run_date = $2, updated_at = now()
+		WHERE scheduler_runs.last_run_date < $2
+	`
+
+	tag, err := r.pool.Exec(ctx, query, name, runDate.UTC())
+	if err != nil {
+		return false, fmt.Errorf("claim run for %q on %s: %w", name, runDate.Format("2006-01-02"), err)
+	}
+
+	return tag.RowsAffected() == 1, nil
+}

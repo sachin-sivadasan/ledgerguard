@@ -562,6 +562,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000057_snapshot_currency | Add `daily_metrics_snapshot.currency` — ten `*_cents` columns had no unit at all, so the Flutter dashboard hardcoded a `$` and the MRR report re-attached a unit by scanning subscriptions. Still ONE row per (app_id, date): per-currency buckets would mean re-keying, which silently changes what three finders mean for 26 call sites | ✓ Implemented |
 | 000058_create_fx_rates | Create `fx_rates` — **append-only** daily ECB rates via Frankfurter (ADR-067). Never `UPDATE`d: a correction is a new row with a later `observed_at` | ✓ Implemented |
 | 000059_currency_preference_native_default | `user_preferences.currency` DEFAULT `'USD'` → `''` (native), and backfill existing `'USD'` rows. Every existing user otherwise shipped with display_currency=USD, which 503'd mixed-currency and subscription-less apps and claimed "converted at the rate of…" over figures never converted | ✓ Implemented |
+| 000060_create_scheduler_runs | Create `scheduler_runs` — one row per named scheduler, holding the last date it completed. Gives `DailyCatchupScheduler` a durable watermark (`ClaimRun`) instead of an in-memory `lastRunDate`: a process down across the whole of the target hour used to skip the night with no catch-up at all, and a restart lost the field entirely (multi-instance phase 1, Task 7) | ✓ Implemented |
 
 ---
 
@@ -939,3 +940,43 @@ reasonable statement about today.
 Nothing deletes from this table. It is small (one row per pair per trading day — a few hundred
 rows a year) and it is the audit trail for every conversion ever shown, which
 `daily_metrics_snapshot` explicitly is not.
+
+## scheduler_runs (Migration 000060, 2026-12-25)
+
+A durable watermark for one-run-per-day background schedulers, starting with
+`DailyCatchupScheduler` (multi-instance phase 1, Task 7).
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| name | TEXT | NOT NULL, PK | The scheduler's identity, e.g. `"daily_catchup"` |
+| last_run_date | DATE | NOT NULL | The last calendar date (UTC) this scheduler completed a run for |
+| updated_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | When that row last advanced |
+
+`PRIMARY KEY (name)`, not `(name, date)` — one row per scheduler, because the operation is
+"advance the watermark," not "record every run that ever happened."
+
+### `ClaimRun` is the only write
+
+```sql
+INSERT INTO scheduler_runs (name, last_run_date) VALUES ($1, $2)
+ON CONFLICT (name) DO UPDATE SET last_run_date = $2, updated_at = now()
+WHERE scheduler_runs.last_run_date < $2
+```
+
+`claimed := RowsAffected() == 1`. The `WHERE` on the `DO UPDATE` is the entire mechanism: it
+turns the upsert into a claim that exactly one caller can win per `(name, date)`, which is what
+makes this safe under concurrent ticks within one instance **and** across multiple instances —
+the theme of this phase of work. Without it every caller's statement succeeds and every caller
+is told it claimed the run.
+
+### Why this replaced an in-memory field
+
+`DailyCatchupScheduler` used to track `lastRunDate` as a plain struct field and gate ticks with
+`now.Hour() != targetHour`. Two consequences: (1) a process down across the **whole** of the
+target hour skipped that night with no catch-up at all — a restart lost `lastRunDate`, but the
+equality check meant no later tick that day would ever retry either; (2) `lastRunDate` was set
+**before** the per-app loop ran, so a crash partway through, or one app's
+`DuplicateActiveJobError`, could leave the day marked done with apps never actually attempted.
+The watermark fixes (1) by surviving a restart, and the scheduler now claims **after** the
+per-app loop completes rather than before it, fixing (2). `targetHour` survives only as the
+earliest hour a run is attempted, not a one-shot window.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -17,6 +18,29 @@ import (
 )
 
 const dequeueTimeout = 5 * time.Second
+
+// instanceID identifies the process a worker belongs to, so two containers
+// running the same pool name (as two Compose replicas would) still produce
+// distinct worker ids. Hostname is the identity in Compose — each replica
+// gets a distinct container hostname — with a generated UUID fallback when
+// os.Hostname() errors.
+//
+// A package-level var (not a plain function) so tests can stub it to
+// simulate two different instances without starting two processes; see
+// LockManager.SetIntervalsForTest for this package's established style for
+// this kind of seam.
+var instanceID = func() string {
+	host, err := os.Hostname()
+	if err != nil {
+		// A silent fallback here is the same class of defect this plan
+		// exists to remove: an operator grepping logs for a hostname that
+		// never appears, with no record of why.
+		zap.L().Warn("failed to resolve hostname for worker instance id; falling back to a generated id",
+			zap.Error(err))
+		return uuid.NewString()
+	}
+	return host
+}
 
 // WorkerPool manages a pool of workers that process sync jobs from a queue
 type WorkerPool struct {
@@ -55,14 +79,28 @@ func NewWorkerPool(
 	}
 }
 
+// workerIDsFor builds the n worker ids for a pool named name, exactly as
+// Start uses them: <instance>-<pool>-worker-<ordinal>. Instance comes first
+// so two containers running a pool of the same name (as two Compose
+// replicas would) still produce distinct ids, while the pool name and
+// ordinal stay intact for existing log fields and operator greps.
+func workerIDsFor(name string, n int) []string {
+	instance := instanceID()
+	ids := make([]string, n)
+	for i := 0; i < n; i++ {
+		ids[i] = fmt.Sprintf("%s-%s-worker-%d", instance, name, i)
+	}
+	return ids
+}
+
 // Start launches all workers in the pool
 func (wp *WorkerPool) Start(ctx context.Context) {
 	ctx, wp.cancel = context.WithCancel(ctx)
 
+	workerIDs := workerIDsFor(wp.name, wp.numWorkers)
 	for i := 0; i < wp.numWorkers; i++ {
 		wp.wg.Add(1)
-		workerID := fmt.Sprintf("%s-worker-%d", wp.name, i)
-		go wp.workerLoop(ctx, workerID)
+		go wp.workerLoop(ctx, workerIDs[i])
 	}
 
 	logging.FromContext(ctx).Info("worker pool started",

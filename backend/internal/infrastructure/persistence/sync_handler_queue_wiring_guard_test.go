@@ -84,6 +84,70 @@ func TestShutdownGoesThroughShutdownSequence(t *testing.T) {
 	}
 }
 
+// TestSyncHandlerQueueOwnsSyncArgumentReadsConfig: handler.QueueOwnsSync(...)
+// — the argument that makes SyncHandler refuse legacy sync routes while the
+// queue owns syncing (ADR-073) — must read cfg.Queue.OwnsSync. Reverting it
+// to the deprecated cfg.Queue.Enabled alias, or to cfg.Queue.RunsWorkers,
+// compiles and stays green: nothing downstream of NewSyncHandler's required
+// argument checks which config field fed it, only that one was supplied.
+func TestSyncHandlerQueueOwnsSyncArgumentReadsConfig(t *testing.T) {
+	run := mainRunFunc(t)
+
+	call := findCallByName(t, run, "NewSyncHandler")
+	nested := findNestedCallByName(call, "QueueOwnsSync")
+	if nested == nil {
+		t.Fatalf("found handler.NewSyncHandler(...) inside run(), but no " +
+			"QueueOwnsSync(...) argument — the call may have been restructured, " +
+			"which is itself worth investigating")
+	}
+
+	paths := collectSelectorPaths(nested)
+	if !containsPath(paths, "cfg.Queue.OwnsSync") {
+		t.Fatalf("handler.QueueOwnsSync(...) does not read cfg.Queue.OwnsSync "+
+			"(found %v); a ROLE=api process needs this gate keyed on OwnsSync "+
+			"specifically, not RunsWorkers or the deprecated Enabled alias", paths)
+	}
+}
+
+// TestWorkerPoolStartupGateReadsRunsWorkers: the if-statement that builds
+// the queue's lock manager, progress tracker and worker pools must read
+// cfg.Queue.RunsWorkers. Reverting it to cfg.Queue.OwnsSync (or the
+// deprecated Enabled alias) compiles and leaves the suite green — a
+// ROLE=api process (OwnsSync=true, RunsWorkers=false) would then start
+// worker pools it was explicitly configured not to run.
+func TestWorkerPoolStartupGateReadsRunsWorkers(t *testing.T) {
+	run := mainRunFunc(t)
+
+	ifStmt := findIfStmtGuardingCall(t, run, "NewLockManager")
+	paths := collectSelectorPaths(ifStmt.Cond)
+	if !containsPath(paths, "cfg.Queue.RunsWorkers") {
+		t.Fatalf("the if-statement guarding queue.NewLockManager(...) does not "+
+			"read cfg.Queue.RunsWorkers (found %v); a ROLE=api process must not "+
+			"start worker pools", paths)
+	}
+}
+
+// TestSyncSchedulerGateReadsBothQueueFields: the if-statement guarding the
+// legacy SyncScheduler's always-erroring Start() must read BOTH
+// cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers. SyncScheduler.Start is
+// unconditionally fatal at boot (ADR-073 — SyncService has no lock
+// manager), so this gate must evaluate false — call Start — only for the
+// legacy no-queue config. Keying it on RunsWorkers alone calls Start() for
+// OwnsSync=true/RunsWorkers=false (the ROLE=api case this task exists to
+// unblock) and crashes boot, which compiles and passes every other test in
+// the suite because nothing else exercises main.go's wiring.
+func TestSyncSchedulerGateReadsBothQueueFields(t *testing.T) {
+	run := mainRunFunc(t)
+
+	ifStmt := findIfStmtGuardingCall(t, run, "NewSyncScheduler")
+	paths := collectSelectorPaths(ifStmt.Cond)
+	if !containsPath(paths, "cfg.Queue.OwnsSync") || !containsPath(paths, "cfg.Queue.RunsWorkers") {
+		t.Fatalf("the if-statement guarding scheduler.NewSyncScheduler(...) does "+
+			"not read both cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers (found %v)",
+			paths)
+	}
+}
+
 // mainRunFunc parses cmd/server/main.go and returns its top-level run().
 func mainRunFunc(t *testing.T) *ast.FuncDecl {
 	t.Helper()
@@ -178,6 +242,184 @@ func discoverVarAssignedFromCall(t *testing.T, fn *ast.FuncDecl, method string) 
 			count, method)
 	}
 	return found
+}
+
+// calleeName returns the plain function/method name a CallExpr invokes —
+// the *ast.Ident name for a bare call, or the Sel name for pkg.Func /
+// recv.Method — or "" if the callee is some other shape (e.g. a call
+// through a function value).
+func calleeName(call *ast.CallExpr) string {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		return fun.Name
+	case *ast.SelectorExpr:
+		return fun.Sel.Name
+	default:
+		return ""
+	}
+}
+
+// findCallByName finds the (only) CallExpr inside fn whose callee is named
+// name, by calleeName. It fails loudly — rather than returning nil — when
+// the call is missing or ambiguous, so a rename or duplication cannot make
+// this guard pass quietly on the wrong subject.
+func findCallByName(t *testing.T, fn *ast.FuncDecl, name string) *ast.CallExpr {
+	t.Helper()
+
+	var found *ast.CallExpr
+	var count int
+	ast.Inspect(fn, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || calleeName(call) != name {
+			return true
+		}
+		found = call
+		count++
+		return true
+	})
+
+	if count == 0 {
+		t.Fatalf("found no call to %s(...) inside run() — the call may have been "+
+			"removed, renamed, or restructured, which is itself worth investigating", name)
+	}
+	if count > 1 {
+		t.Fatalf("found %d calls to %s(...) inside run(); this guard assumed "+
+			"exactly one and needs updating rather than guessing which one matters",
+			count, name)
+	}
+	return found
+}
+
+// findNestedCallByName returns the (only) CallExpr among call's arguments —
+// searched recursively, so e.g. a wrapped or parenthesized argument is
+// still found — whose callee is named name, or nil if there is none.
+func findNestedCallByName(call *ast.CallExpr, name string) *ast.CallExpr {
+	var found *ast.CallExpr
+	for _, arg := range call.Args {
+		ast.Inspect(arg, func(n ast.Node) bool {
+			if found != nil {
+				return false
+			}
+			nested, ok := n.(*ast.CallExpr)
+			if ok && calleeName(nested) == name {
+				found = nested
+				return false
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// blockDirectlyContainsCall reports whether one of block's own top-level
+// statements — an assignment or a bare expression statement — calls a
+// function/method named name. It deliberately does NOT recurse into nested
+// blocks (nested if/for/etc.), because an outer if-statement that merely
+// wraps a narrower one containing the call would otherwise also count as
+// "containing" it, which is exactly how an unrelated enclosing if (e.g. the
+// "if subscriptionRepo != nil { ... }" wrapper around the whole sync-wiring
+// section) silently matched findIfStmtGuardingCall's first draft here.
+func blockDirectlyContainsCall(block *ast.BlockStmt, name string) bool {
+	for _, stmt := range block.List {
+		var exprs []ast.Expr
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+			exprs = s.Rhs
+		case *ast.ExprStmt:
+			exprs = []ast.Expr{s.X}
+		default:
+			continue
+		}
+		for _, e := range exprs {
+			if call, ok := e.(*ast.CallExpr); ok && calleeName(call) == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findIfStmtGuardingCall finds the (only) *ast.IfStmt inside fn whose Body
+// directly contains a call named innerName, and returns it. It fails
+// loudly when no such if-statement exists, or when more than one does, so
+// a restructuring that moves the call elsewhere cannot make the guard pass
+// quietly on the wrong condition.
+func findIfStmtGuardingCall(t *testing.T, fn *ast.FuncDecl, innerName string) *ast.IfStmt {
+	t.Helper()
+
+	var found *ast.IfStmt
+	var count int
+	ast.Inspect(fn, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		if blockDirectlyContainsCall(ifStmt.Body, innerName) {
+			found = ifStmt
+			count++
+		}
+		return true
+	})
+
+	if count == 0 {
+		t.Fatalf("found no if-statement inside run() whose body calls %s(...) — "+
+			"the guarded block may have been removed or restructured, which is "+
+			"itself worth investigating", innerName)
+	}
+	if count > 1 {
+		t.Fatalf("found %d if-statements inside run() whose body calls %s(...); "+
+			"this guard assumed exactly one and needs updating rather than "+
+			"guessing which one matters", count, innerName)
+	}
+	return found
+}
+
+// collectSelectorPaths walks n and returns every top-level dotted selector
+// chain it finds (e.g. "cfg.Queue.OwnsSync"), without also emitting the
+// partial chains nested inside it (e.g. "cfg.Queue"). It stops descending
+// once it successfully builds a chain rooted at a plain identifier, so a
+// chain whose base is something else (a call result, an index expression,
+// ...) is left alone rather than reported as a false partial match.
+func collectSelectorPaths(n ast.Node) []string {
+	var build func(e ast.Expr) (string, bool)
+	build = func(e ast.Expr) (string, bool) {
+		switch x := e.(type) {
+		case *ast.Ident:
+			return x.Name, true
+		case *ast.SelectorExpr:
+			base, ok := build(x.X)
+			if !ok {
+				return "", false
+			}
+			return base + "." + x.Sel.Name, true
+		default:
+			return "", false
+		}
+	}
+
+	var paths []string
+	ast.Inspect(n, func(node ast.Node) bool {
+		sel, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if path, ok := build(sel); ok {
+			paths = append(paths, path)
+			return false
+		}
+		return true
+	})
+	return paths
+}
+
+// containsPath reports whether target is present in paths.
+func containsPath(paths []string, target string) bool {
+	for _, p := range paths {
+		if p == target {
+			return true
+		}
+	}
+	return false
 }
 
 // hasMethodCallOnVar reports whether fn contains a call `<varName>.<method>(...)`

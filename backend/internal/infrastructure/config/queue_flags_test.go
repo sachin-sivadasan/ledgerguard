@@ -30,3 +30,22 @@ func TestOwnsSyncAndRunsWorkersAreIndependentlySettable(t *testing.T) {
 		t.Fatalf("OwnsSync=%v RunsWorkers=%v, want true/false", cfg.Queue.OwnsSync, cfg.Queue.RunsWorkers)
 	}
 }
+
+// The inverse pairing of the above. Both fields default to false, so a test
+// that only ever asks for RunsWorkers=false cannot tell "QUEUE_RUNS_WORKERS
+// was read and set it false" apart from "QUEUE_RUNS_WORKERS was never read
+// at all, and the zero value did the work" — the expected answer and the
+// broken answer are the same value either way. This case sets
+// RunsWorkers=true against OwnsSync=false, so a missing or deleted
+// QUEUE_RUNS_WORKERS env block cannot hide behind the default.
+func TestRunsWorkersAndOwnsSyncAreIndependentlySettable_InversePairing(t *testing.T) {
+	t.Setenv("QUEUE_OWNS_SYNC", "false")
+	t.Setenv("QUEUE_RUNS_WORKERS", "true")
+
+	cfg := &Config{}
+	applyEnvOverrides(cfg)
+
+	if cfg.Queue.OwnsSync || !cfg.Queue.RunsWorkers {
+		t.Fatalf("OwnsSync=%v RunsWorkers=%v, want false/true", cfg.Queue.OwnsSync, cfg.Queue.RunsWorkers)
+	}
+}

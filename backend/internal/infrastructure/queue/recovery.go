@@ -16,6 +16,57 @@ import (
 
 const recoveryGracePeriod = 2 * time.Minute
 
+// sweepLeaseTTL bounds how long one instance's crash-recovery sweep blocks
+// the same sweep on every other instance. It must outlast any observed
+// sweep (a FindByStatus scan plus per-job re-enqueues) but stay well under
+// the 10-minute periodic interval, so a sweeper that crashed mid-sweep does
+// not block the next scheduled run.
+const sweepLeaseTTL = 5 * time.Minute
+
+// sweepLeaseNames are the independent lease keys for each sweep entry point.
+// They are distinct so that recoverStuckJobs (the periodic lease) calling
+// into recoverOrphanedPending (its own lease) does not self-deadlock against
+// a lease it is already holding under a different name.
+const (
+	startupSweepLease  = "startup"
+	periodicSweepLease = "periodic"
+	pendingSweepLease  = "pending"
+)
+
+// withSweepLease acquires the named sweep lease, attaches a correlation id to
+// ctx for every log entry the sweep emits, and runs fn only if the lease was
+// acquired, releasing it on exit. Not acquiring the lease is the normal
+// outcome for every instance but one running the same sweep concurrently —
+// it is logged at Info, never Error, and fn does not run.
+func (rs *RecoveryService) withSweepLease(ctx context.Context, name string, fn func(ctx context.Context)) {
+	holder := instanceID()
+	acquired, err := rs.lockManager.AcquireSweepLease(ctx, name, holder, sweepLeaseTTL)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: sweep lease acquisition failed",
+			zap.String("sweep", name), zap.Error(err))
+		return
+	}
+	if !acquired {
+		logging.FromContext(ctx).Info("recovery: another instance holds the sweep lease; skipping",
+			zap.String("sweep", name))
+		return
+	}
+	defer func() {
+		if err := rs.lockManager.ReleaseSweepLease(ctx, name, holder); err != nil {
+			logging.FromContext(ctx).Error("recovery: failed to release sweep lease",
+				zap.String("sweep", name), zap.Error(err))
+		}
+	}()
+
+	sweepID := uuid.NewString()
+	ctx = logging.ContextWithLogger(ctx, logging.FromContext(ctx).With(
+		zap.String("request_id", sweepID),
+		zap.String("sweep", name),
+		zap.String("instance_id", holder),
+	))
+	fn(ctx)
+}
+
 // pendingOrphanAfter is how old a `pending` row must be before the periodic
 // sweep will treat it as orphaned. It only has to outlast the gap between
 // Create and Enqueue in EnqueueCatchupSync, which is one Redis round trip; the
@@ -49,6 +100,10 @@ func NewRecoveryService(
 
 // RecoverOnStartup re-enqueues stuck jobs on server startup
 func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
+	rs.withSweepLease(ctx, startupSweepLease, rs.recoverOnStartup)
+}
+
+func (rs *RecoveryService) recoverOnStartup(ctx context.Context) {
 	// Check Redis queue depths
 	regularLen, _ := rs.client.LLen(ctx, RegularQueueKey).Result()
 	fullLen, _ := rs.client.LLen(ctx, FullSyncQueueKey).Result()
@@ -131,6 +186,18 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 		return
 	}
 
+	// Membership check: a pending row can still have its Redis queue item
+	// sitting there (e.g. just Created, not yet Enqueued — or legitimately
+	// backlogged behind other full_sync jobs). Redis is RDB-persisted, so
+	// that item survives a restart, and re-enqueueing it here would run the
+	// same job twice — exactly the reasoning recoverOrphanedPending already
+	// applies via queuedJobIDs.
+	queued, err := rs.queuedJobIDs(ctx)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: could not read queue contents; leaving pending jobs alone", zap.Error(err))
+		return
+	}
+
 	pendingRecovered := 0
 	for _, job := range pendingJobs {
 		if recoveredIDs[job.ID] {
@@ -144,6 +211,9 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 				zap.String("parent_job_id", job.ParentJobID.String()))
 			_ = rs.syncJobRepo.MarkFailed(ctx, job.ID, "parent recovered — will be recreated")
 			continue
+		}
+		if queued[job.ID] {
+			continue // still has a live queue item — re-enqueueing would duplicate it
 		}
 		// Just re-enqueue to Redis without touching locks or status (already pending)
 		payload := &SyncJobPayload{
@@ -211,6 +281,10 @@ func (rs *RecoveryService) Stop() {
 }
 
 func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
+	rs.withSweepLease(ctx, periodicSweepLease, rs.recoverStuckJobsImpl)
+}
+
+func (rs *RecoveryService) recoverStuckJobsImpl(ctx context.Context) {
 	rs.recoverOrphanedPending(ctx)
 
 	processingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusProcessing)
@@ -370,6 +444,10 @@ func (rs *RecoveryService) queuedJobIDs(ctx context.Context) (map[uuid.UUID]bool
 // leave a row pending for a long time. Re-enqueueing one of those would run the
 // same job twice.
 func (rs *RecoveryService) recoverOrphanedPending(ctx context.Context) {
+	rs.withSweepLease(ctx, pendingSweepLease, rs.recoverOrphanedPendingImpl)
+}
+
+func (rs *RecoveryService) recoverOrphanedPendingImpl(ctx context.Context) {
 	pendingJobs, err := rs.syncJobRepo.FindByStatus(ctx, entity.SyncJobStatusPending)
 	if err != nil {
 		logging.FromContext(ctx).Error("recovery: failed to list pending jobs", zap.Error(err))

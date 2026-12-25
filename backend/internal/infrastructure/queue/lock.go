@@ -42,6 +42,10 @@ func cancelKey(jobID uuid.UUID) string {
 	return fmt.Sprintf("lg:sync:cancel:%s", jobID.String())
 }
 
+func sweepLeaseKey(name string) string {
+	return fmt.Sprintf("lg:sweep:lease:%s", name)
+}
+
 // AcquireLock attempts to acquire a distributed lock via SETNX
 func (lm *LockManager) AcquireLock(ctx context.Context, appID uuid.UUID, syncType, workerID string) (bool, error) {
 	key := lockKey(appID, syncType)
@@ -146,6 +150,40 @@ func (lm *LockManager) ReleaseLockIfNoHeartbeat(ctx context.Context, appID uuid.
 		return false, fmt.Errorf("failed to conditionally release lock %s: %w", lKey, err)
 	}
 	return result == 1, nil
+}
+
+// AcquireSweepLease attempts to acquire the named crash-recovery sweep lease
+// via SETNX, so that of N instances running the same sweep on the same
+// schedule, exactly one actually performs it. Not acquiring it is the normal
+// outcome for every instance but one, not a fault — callers should not log
+// an error on a false return.
+func (lm *LockManager) AcquireSweepLease(ctx context.Context, name string, holder string, ttl time.Duration) (bool, error) {
+	key := sweepLeaseKey(name)
+	res, err := lm.client.SetArgs(ctx, key, holder, redis.SetArgs{Mode: "NX", TTL: ttl}).Result()
+	if err == redis.Nil {
+		return false, nil // lease already held — not acquired
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to acquire sweep lease %s: %w", key, err)
+	}
+	return res == "OK", nil
+}
+
+// ReleaseSweepLease releases the named sweep lease only if the current value
+// matches holder (Lua atomic compare-and-delete), the same pattern as
+// ReleaseLockIfOwner.
+func (lm *LockManager) ReleaseSweepLease(ctx context.Context, name, holder string) error {
+	key := sweepLeaseKey(name)
+	script := redis.NewScript(`
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			return redis.call("DEL", KEYS[1])
+		end
+		return 0
+	`)
+	if _, err := script.Run(ctx, lm.client, []string{key}, holder).Int(); err != nil {
+		return fmt.Errorf("failed to release sweep lease %s: %w", key, err)
+	}
+	return nil
 }
 
 // GetLockHolder returns the current holder of a lock (empty string if not held)

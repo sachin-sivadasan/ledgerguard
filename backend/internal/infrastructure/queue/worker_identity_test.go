@@ -1,9 +1,8 @@
 package queue
 
 import (
+	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 // workerIDsFor is defined in worker.go and used by Start — tests call the
@@ -21,13 +20,23 @@ func TestWorkerIDsAreUniquePerInstance(t *testing.T) {
 	b := workerIDsFor("regular", 3)
 
 	for _, id := range a {
-		require.NotContains(t, b, id, "worker id %q collides across instances", id)
+		for _, other := range b {
+			if id == other {
+				t.Fatalf("worker id %q collides across instances", id)
+			}
+		}
 	}
 }
 
 func TestWorkerIDCarriesPoolNameAndOrdinal(t *testing.T) {
 	ids := workerIDsFor("regular", 2)
-	require.Len(t, ids, 2)
-	require.Contains(t, ids[0], "regular-worker-0")
-	require.Contains(t, ids[1], "regular-worker-1")
+	if len(ids) != 2 {
+		t.Fatalf("got %d worker ids, want 2", len(ids))
+	}
+	if !strings.Contains(ids[0], "regular-worker-0") {
+		t.Errorf("worker id %q does not contain %q", ids[0], "regular-worker-0")
+	}
+	if !strings.Contains(ids[1], "regular-worker-1") {
+		t.Errorf("worker id %q does not contain %q", ids[1], "regular-worker-1")
+	}
 }

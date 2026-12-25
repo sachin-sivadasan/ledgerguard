@@ -1269,3 +1269,28 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `deploy/cohost/docker-compose.cohost.yml` and
       `backend/internal/infrastructure/config/deploy_guard_test.go` not touched.
 - [x] No testify — stdlib `testing` assertions only, matching the rest of this package.
+
+## Task 8: Metrics (2026-12-26)
+
+- [x] Three instruments exist and are named/labeled to survive their implementation changing
+      (`RateLimitWaitSeconds` survives phase 3 Task 10's limiter swap by design — see doc
+      comment in `internal/infrastructure/metrics/metrics.go`).
+- [x] `internal/infrastructure/observability` deleted (zero importers, confirmed by `grep -rl`
+      before and after); no second metrics package left behind.
+- [x] `/metrics` requires `InternalMW`; absent `InternalMW` ⇒ no route at all, not an unguarded
+      one.
+- [x] `/metrics` is unreachable on the `worker`/`scheduler` role surface
+      (`router.NewHealthOnly` defines no such route).
+- [x] Tests exercise the real `router.New` + real `middleware.InternalKeyMiddleware` stack via
+      `httptest`, not the handler called directly.
+- [x] Domain layer untouched — `go.mod`'s only diff besides the usual indirect-dependency
+      churn is `github.com/kylelemons/godebug` (test-only, transitive under
+      `prometheus/client_golang/prometheus/testutil`, itself already present).
+- [x] Mutations (a) stop incrementing the limiter counter, (b) drop `/metrics`'s auth
+      middleware, (c) mount `/metrics` on the non-api-role router — all three make their
+      target test fail with the expected message, all three reverted,
+      `git status --porcelain` clean before commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green: 1671 passing subtests
+      (up from 1658 at BASE `ba63673`), 0 failures.
+- [x] No testify; `prometheus/client_golang/prometheus/testutil` and `client_model/go` (dto)
+      used for assertions only, both already-present-dependency subpackages.

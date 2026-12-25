@@ -1888,3 +1888,32 @@ New scenarios, all green:
   `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure` — the recover must not
   turn a partial success into a release, and must not affect ordinary dedupe behaviour.
 
+
+### Task 8: Metrics (2026-12-26)
+
+- **Rate-limit wait counter.** `TestTokenBucketWait_RecordsBlockedTimeOnlyWhenBlocked` —
+  fast path (token available) records 0; a forced block (burst exhausted, slow refill) records
+  a plausible, non-zero value. `TestShopifyPartnerClient_RateLimitWaitLabeledByOrg` — blocking
+  org-a's limiter must not move org-b's `partner_org_id` series.
+- **Full-sync duration histogram.** `TestFullSyncProcessor_ObservesDurationPerApp` — exactly 0
+  samples before `Process` runs, exactly 1 after, under the real `app_id` from the payload
+  (discovered, not assumed); `status=failure` must stay at 0 for a clean run.
+  `TestFullSyncProcessor_ObservesDurationOnPartialFailure` — a partial-failure run lands on
+  `status=failure`, never `status=success`.
+- **Queue depth collector.** `TestQueueDepthCollector_ReportsLiveLengthPerQueue` — depth
+  tracks redis live across two `Collect()` calls, not a value captured at construction.
+  `TestQueueDepthCollector_ReportsZeroForEmptyQueue` — an empty, reachable queue reports 0,
+  it is not omitted (omission would look like "no data", a different and worse signal on a
+  dashboard). `TestRegistry_RegisterQueueDepthWithNilReaderIsNoop` — a nil reader (no redis)
+  must not panic and must leave `Registry.QueueDepth` nil.
+- **`/metrics` route protection.** `TestMetricsRouteRequiresInternalKey` (3 subtests:
+  unauthenticated → 401, wrong key → 401, correct key → 200 with body) — built on the real
+  `router.New` + real `middleware.InternalKeyMiddleware`, exercised through `httptest`, not the
+  handler called directly, since the question under test is whether the middleware sits in the
+  actual request path. `TestMetricsNotMountedWithoutInternalMW` — no `InternalMW` configured ⇒
+  no route at all (fail-safe direction). `TestMetricsNotServedByHealthOnlyRouter` — the
+  `worker`/`scheduler` mux (`router.NewHealthOnly`) has no `/metrics` route; this is the
+  regression test for "metrics mounted on a non-api role".
+- **Mutations run and reverted** (see `IMPLEMENTATION_LOG.md` for verbatim failure messages):
+  (a) stop incrementing the limiter counter; (b) drop the auth middleware from `/metrics`;
+  (c) register `/metrics` directly on the health-only (non-api-role) router.

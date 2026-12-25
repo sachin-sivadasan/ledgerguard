@@ -2506,3 +2506,29 @@ call counters.
 See `task-5-fix1-report.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, and `verification.md`
 for the full rationale, the exact mutation failure messages, and the final test count (1658
 passing subtests, up from 1653 at BASE).
+
+## Task 8: Metrics (2026-12-26)
+
+**Original prompt:** Implement Task 8 of the multi-instance phase 2/3 plan — three Prometheus
+instruments (rate-limit wait time, full-sync duration per app, queue depth) and a protected
+`/metrics` endpoint, per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-brief.md`.
+
+**Improved prompt:** Decide revive-vs-replace for `internal/infrastructure/observability`
+(zero importers) and delete whichever package is not kept, so exactly one metrics package
+exists. Instrument `tokenBucket.wait` in `shopify_partner_client.go` with a counter of time
+actually spent blocked (not call volume), labeled by `partner_org_id`, named so phase 3 Task
+10's Redis-backed limiter swap can keep incrementing the same series. Instrument
+`FullSyncProcessor.Process` with a duration histogram labeled by `app_id` and
+success/failure. Add a live-at-scrape-time queue-depth collector reading redis `LLen`,
+labeled by queue. Expose `/metrics` only behind the existing internal-key middleware, proven
+with a test against the real router + real middleware (not the handler called directly), and
+prove separately that the `worker`/`scheduler` role's health-only router never serves it.
+Mutate three things — stop incrementing the limiter counter, drop the auth middleware, mount
+`/metrics` on the non-api-role router — confirm each breaks its target test with the exact
+message, revert all three, and keep `go build/vet/test -count=1` green throughout. stdlib
+assertions only, `testutil`/`client_model` exempted as already-present-dependency
+subpackages. Update `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`.
+
+See `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-report.md` for the full
+report, exact mutation failure messages, and final test count (1671 passing subtests, up
+from 1658 at BASE `ba63673`).

@@ -5808,3 +5808,126 @@ all three mutations: `TestNotificationService_SendDailySummary_DedupesSameKey` a
 failures (up from 1653 after d846b73 — 5 new top-level tests/subtests added, none removed).
 Domain layer untouched. `deploy/cohost/docker-compose.cohost.yml` and
 `backend/internal/infrastructure/config/deploy_guard_test.go` not touched, per instruction.
+
+## Task 8: Metrics — three Prometheus instruments + protected /metrics (2026-12-26)
+
+**Why.** Phase 3's exit criterion is "scale when something measured says to", and
+`internal/infrastructure/observability` had zero importers — nothing was measurable. This adds
+the three instruments the phase-2/3 SDD brief named and exposes them behind auth.
+
+**Revive-or-replace decision: replaced, did not revive.** `observability/` (`health.go`,
+`metrics.go`) had zero importers (confirmed by `grep -rl` across every `*.go` file before
+starting) and neither file contained the three instruments this task needs — `metrics.go` was
+a generic, never-wired HTTP/DB/cache/business-metrics kit built against a `chi` middleware
+pattern and a package-level `var DefaultMetrics` global; `health.go` duplicated
+`internal/interfaces/http/handler.HealthHandler`, which is the one actually wired into
+`router.Config` and used in production. Reviving either would have meant either growing a
+second, still-unwired metrics surface alongside this one, or gutting `metrics.go` down to
+nothing and keeping an empty package for no reason. **Both files were deleted** (`git rm
+-rf internal/infrastructure/observability`) in the same change that adds
+`internal/infrastructure/metrics/`. There is exactly one metrics package now.
+
+**Three instruments** (`internal/infrastructure/metrics/metrics.go`, `queue_depth.go`):
+
+1. `ledgerguard_partner_api_rate_limit_wait_seconds_total{partner_org_id}` — Counter.
+   Cumulative seconds a caller spent **blocked** inside
+   `internal/infrastructure/external/shopify_partner_client.go`'s `tokenBucket.wait` — only
+   while actually blocked (a token available on arrival contributes 0, so the counter measures
+   contention, not call volume). `tokenBucket` gained a `waitSeconds prometheus.Counter` field
+   (guarded by its own mutex, since `setWaitRecorder` can run concurrently with `wait()` on a
+   shared per-org bucket) and a `setWaitRecorder` method; `ShopifyPartnerClient` gained
+   `rateLimitWait *prometheus.CounterVec` and `WithRateLimitWaitMetric(...)`, resolved lazily
+   via `waitCounterFor(orgID)` at every `getLimiterForPartner` call (cache hit or miss) and at
+   the global-fallback-limiter path in `executeWithRetry`, so the metric is correct regardless
+   of functional-option ordering. Named and labeled deliberately to survive phase 3 Task 10's
+   swap to a Redis-backed shared limiter — whatever measures the wait there must increment this
+   SAME series under this SAME name, not invent a new one; see the doc comment on
+   `Registry.RateLimitWaitSeconds`.
+2. `ledgerguard_full_sync_duration_seconds{app_id,status}` — Histogram ("nightly wall-clock per
+   app"). `FullSyncProcessor` gained a `duration *prometheus.HistogramVec` field and
+   `SetMetrics(...)`; `Process` now has a named return (`procErr error`) and a `defer` (guarded
+   by `p.duration != nil`) that observes `time.Since(start)` labeled by `payload.AppID` and
+   `status` ("success" if `procErr == nil`, else "failure") — covering every return path
+   (success, any `fmt.Errorf` early return, and the `ErrPartialFailure` sentinel) without
+   duplicating the call at each one.
+3. `ledgerguard_queue_depth{queue}` — a `prometheus.Collector` (`QueueDepthCollector`), not a
+   polled Gauge: `Collect()` calls `LLen` on redis itself at scrape time, so the value is never
+   stale between scrapes and there is no background goroutine to leak or race at shutdown. Reads
+   skip (do not zero-report) a key that fails to read. Wired in `main.go` only when
+   `redisClient != nil`, mapping `queue.RegularQueueKey → "regular"` and
+   `queue.FullSyncQueueKey → "full_sync"` — both queues are drained by the worker role's two
+   pools; "per role" in the brief is realized as "per queue", since there is no OS-process-role
+   axis to split on (both pools live in the same role).
+
+**`/metrics` protection.** `router.Config` gained `PrometheusHandler http.Handler`. In
+`router.New` it is mounted as `r.With(cfg.InternalMW).Get("/metrics", ...)` — but **only if
+both `PrometheusHandler` and `InternalMW` are non-nil**; a deployment with no `INTERNAL_KEY`
+configured gets no `/metrics` route at all rather than an unguarded one (fail-safe direction,
+same shape as the webhook/admin routes elsewhere in this router). This is distinct from
+`/health`, registered earlier in the same function with no middleware — `/health` answers "is
+this process up" (meant for an unauthenticated probe); `/metrics` answers "how much is flowing
+through this process, for which apps", which leaks tenant counts, sync volumes and timings and
+must not be reachable the way `/health` is now that nginx proxies `location /`.
+
+Separately, `cmd/server/main.go` only ever builds `router.New` (the mux with this route) for
+the `api`/`all` roles; `worker` and `scheduler` get `router.NewHealthOnly`, which does not
+define `/metrics` (or any other route besides `/health`) at all — so "api role only" holds at
+two independent levels: the route itself requires `InternalMW`, and the `worker`/`scheduler`
+role surface never gets this mux in the first place.
+
+**Mutation testing** (all reverted; `git status --porcelain` clean before commit):
+(a) commenting out `counter.Add(time.Since(start).Seconds())` in `tokenBucket.wait` (kept
+`_ = time.Since(start)` so the function still compiles) → `TestTokenBucketWait_RecordsBlockedTimeOnlyWhenBlocked`
+fails: "GUARD FAILED TO DISCOVER ITS SUBJECT: limiter counter did not increase after
+tokenBucket.wait genuinely blocked for 52.025334ms; got counter=0";
+(b) dropping `r.With(cfg.InternalMW)` from the `/metrics` registration in `router.go` →
+`TestMetricsRouteRequiresInternalKey/unauthenticated_request_is_refused` fails: "GUARD FAILED
+TO DISCOVER ITS SUBJECT: unauthenticated GET /metrics returned 200 — this route is public to
+the internet..." and `.../wrong_key_is_refused` fails: "GET /metrics with wrong X-Internal-Key
+= 200, want 401";
+(c) adding a `/metrics` route directly to `router.NewHealthOnly` (the "non-api role" mux) →
+`TestMetricsNotServedByHealthOnlyRouter` fails: "GET /metrics on the health-only router
+(worker/scheduler role) = 200, want 404 — this role must not serve /metrics at all".
+Negative controls (`TestMetricsRouteRequiresInternalKey/correct_key_reaches_the_real_handler`,
+`TestHealthOnlyRouterServesHealth`) stayed green throughout.
+
+**Tests added:**
+`internal/infrastructure/metrics/queue_depth_test.go` —
+`TestQueueDepthCollector_ReportsLiveLengthPerQueue`,
+`TestQueueDepthCollector_ReportsZeroForEmptyQueue` (an empty-but-reachable queue must report 0,
+not be omitted — omission reads as "no data" on a dashboard, a different and worse signal),
+`TestRegistry_RegisterQueueDepthWithNilReaderIsNoop`.
+`internal/infrastructure/external/rate_limit_wait_metric_test.go` —
+`TestTokenBucketWait_RecordsBlockedTimeOnlyWhenBlocked` (asserts the fast path records 0,
+distinguishing contention from ordinary traffic — a counter that moves on the fast path can't
+tell them apart),
+`TestShopifyPartnerClient_RateLimitWaitLabeledByOrg` (org-a blocking must not bleed into
+org-b's series).
+`internal/infrastructure/queue/processors/full_sync_metrics_test.go` —
+`TestFullSyncProcessor_ObservesDurationPerApp` (asserts exactly 0 samples before `Process`
+runs and exactly 1 after, discovered by `app_id` from the real payload, not a hardcoded
+placeholder),
+`TestFullSyncProcessor_ObservesDurationOnPartialFailure` (a failing run must land on
+`status=failure` for the same `app_id`, never silently on `status=success`).
+`internal/interfaces/http/router/metrics_route_test.go` —
+`TestMetricsRouteRequiresInternalKey` (3 subtests: unauthenticated, wrong key, correct key —
+built on the REAL `router.New` + REAL `middleware.NewInternalKeyMiddleware`, exercised via
+`httptest`, never calling the handler directly),
+`TestMetricsNotMountedWithoutInternalMW`, `TestMetricsNotServedByHealthOnlyRouter`.
+
+**Dependency note:** `go.sum`/`go.mod` gained `github.com/kylelemons/godebug v1.1.0 //
+indirect` — a transitive test-only dependency of
+`github.com/prometheus/client_golang/prometheus/testutil`, itself already a direct dependency
+(`client_golang v1.23.2`, present since before this task). No new top-level dependency was
+chosen; `go get` only resolved what `testutil` already required.
+
+`go build ./... && go vet ./... && go test ./... -count=1` green: 1671 passing subtests, 0
+failures (up from 1658 at BASE `ba63673` — 13 added: `TestTokenBucketWait_RecordsBlockedTimeOnlyWhenBlocked`
+and `TestShopifyPartnerClient_RateLimitWaitLabeledByOrg` (2); `TestFullSyncProcessor_ObservesDurationPerApp`
+and `TestFullSyncProcessor_ObservesDurationOnPartialFailure` (2); `TestMetricsRouteRequiresInternalKey`
+(3 subtests) plus `TestMetricsNotMountedWithoutInternalMW` and `TestMetricsNotServedByHealthOnlyRouter`
+(5 total); `TestQueueDepthCollector_ReportsLiveLengthPerQueue`,
+`TestQueueDepthCollector_ReportsZeroForEmptyQueue`, `TestRegistry_RegisterQueueDepthWithNilReaderIsNoop`
+(3); none removed). Domain layer
+untouched — `internal/infrastructure/metrics` is infrastructure, and the only domain-adjacent
+file touched (`full_sync_processor.go`) is itself infrastructure (`internal/infrastructure/queue/processors`).

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
@@ -53,6 +54,11 @@ type FullSyncProcessor struct {
 	childPoll time.Duration
 	// childWait overrides childWaitTimeout; tests only.
 	childWait time.Duration
+	// duration, when set, observes the wall-clock duration of each Process
+	// run — the "nightly wall-clock per app" instrument — labeled by app_id
+	// and status ("success"/"failure"). nil (metrics.Registry not wired) is
+	// the common case and must be tolerated.
+	duration *prometheus.HistogramVec
 }
 
 func NewFullSyncProcessor(
@@ -67,6 +73,12 @@ func NewFullSyncProcessor(
 		lockManager: lockManager,
 		progress:    progress,
 	}
+}
+
+// SetMetrics attaches the histogram Process() reports its duration to.
+// Optional — a processor built without this call behaves exactly as before.
+func (p *FullSyncProcessor) SetMetrics(duration *prometheus.HistogramVec) {
+	p.duration = duration
 }
 
 func (p *FullSyncProcessor) Type() string { return entity.SyncJobTypeFullSync }
@@ -92,8 +104,23 @@ func (p *FullSyncProcessor) pollInterval() time.Duration {
 	return childPollInterval
 }
 
-func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobPayload) error {
+func (p *FullSyncProcessor) Process(ctx context.Context, payload *queue.SyncJobPayload) (procErr error) {
 	ctx, lg := jobLogger(ctx, "FullSyncProcessor", payload)
+
+	// "Nightly wall-clock per app": the duration of one full_sync run, start
+	// to the final return (success, failure, or partial-failure — anything
+	// non-nil is "failure"). Observed via defer so every return path in this
+	// function is covered without duplicating the call at each one.
+	if p.duration != nil {
+		start := time.Now()
+		defer func() {
+			status := "success"
+			if procErr != nil {
+				status = "failure"
+			}
+			p.duration.WithLabelValues(payload.AppID.String(), status).Observe(time.Since(start).Seconds())
+		}()
+	}
 
 	parentJob, err := p.syncJobRepo.FindByID(ctx, payload.JobID)
 	if err != nil {

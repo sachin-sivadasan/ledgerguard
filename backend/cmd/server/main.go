@@ -29,6 +29,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/config"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/metrics"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue/processors"
@@ -229,6 +230,19 @@ func run() error {
 		}
 	}
 
+	// Metrics registry (Task 8). Built unconditionally — the two instruments
+	// that don't depend on redis (RateLimitWaitSeconds, FullSyncDuration)
+	// always exist, so partnerClient and the full-sync processor always have
+	// something to report to, whether or not /metrics ends up reachable
+	// (that depends on InternalMW, decided far below at router wiring).
+	metricsRegistry := metrics.NewRegistry()
+	if redisClient != nil {
+		metricsRegistry.RegisterQueueDepth(redisClient, map[string]string{
+			queue.RegularQueueKey:  "regular",
+			queue.FullSyncQueueKey: "full_sync",
+		})
+	}
+
 	// schedulerLocks is the lease store that makes MORE THAN ONE scheduler-role
 	// instance safe: Role.RunsSchedulers() decides whether this process is in
 	// the running at all, and the lease decides which of those instances is the
@@ -347,6 +361,7 @@ func run() error {
 	// Initialize Shopify Partner client for fetching apps with rate limiting
 	partnerClientOpts := []external.ShopifyPartnerClientOption{
 		external.WithRequestsPerSecond(cfg.Shopify.RateLimitRPS),
+		external.WithRateLimitWaitMetric(metricsRegistry.RateLimitWaitSeconds),
 	}
 	if cfg.Shopify.PartnerAPIURL != "" {
 		partnerClientOpts = append(partnerClientOpts, external.WithBaseURL(cfg.Shopify.PartnerAPIURL))
@@ -1134,9 +1149,11 @@ func run() error {
 			))
 		}
 
-		processorRegistry.Register(processors.NewFullSyncProcessor(
+		fullSyncProcessor := processors.NewFullSyncProcessor(
 			syncJobRepo, redisClient, lockManager, progressTracker,
-		))
+		)
+		fullSyncProcessor.SetMetrics(metricsRegistry.FullSyncDuration)
+		processorRegistry.Register(fullSyncProcessor)
 
 		// Recovery runs before THIS instance starts its workers, but with the
 		// multi-instance sweep lease (queue.sweepLeaseName) the invariant is
@@ -1494,6 +1511,7 @@ func run() error {
 		AdminMW:                       adminMW,
 		OrgAdminMW:                    orgAdminMW,
 		InternalMW:                    internalMW,
+		PrometheusHandler:             metricsRegistry.Handler(),
 	}
 
 	// Wire Revenue API middleware (API key auth, rate limiting, audit logging)

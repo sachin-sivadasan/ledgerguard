@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
@@ -60,6 +61,13 @@ type tokenBucket struct {
 	maxTokens  float64
 	refillRate float64 // tokens per second
 	lastRefill time.Time
+	// waitSeconds, when set, accumulates the time callers spend blocked in
+	// wait() below (not the fast-path cost of acquiring an available
+	// token). Protected by mu like every other field here, because
+	// setWaitRecorder can run concurrently with wait() from another
+	// goroutine sharing this bucket (getLimiterForPartner re-resolves and
+	// re-sets it on every call, cache hit or not).
+	waitSeconds prometheus.Counter
 }
 
 func newTokenBucket(tokensPerSecond float64, burst int) *tokenBucket {
@@ -71,8 +79,33 @@ func newTokenBucket(tokensPerSecond float64, burst int) *tokenBucket {
 	}
 }
 
-// wait blocks until a token is available or context is cancelled
+// setWaitRecorder attaches (or clears, with nil) the counter that wait()
+// reports blocked time to. Safe to call concurrently with wait().
+func (tb *tokenBucket) setWaitRecorder(c prometheus.Counter) {
+	tb.mu.Lock()
+	tb.waitSeconds = c
+	tb.mu.Unlock()
+}
+
+// wait blocks until a token is available or context is cancelled. Time spent
+// actually blocked (tokens exhausted on arrival) is reported to waitSeconds,
+// if one is attached; a token available on arrival reports nothing, so the
+// counter measures contention, not call volume.
 func (tb *tokenBucket) wait(ctx context.Context) error {
+	start := time.Now()
+	blocked := false
+	defer func() {
+		if !blocked {
+			return
+		}
+		tb.mu.Lock()
+		counter := tb.waitSeconds
+		tb.mu.Unlock()
+		if counter != nil {
+			counter.Add(time.Since(start).Seconds())
+		}
+	}()
+
 	for {
 		tb.mu.Lock()
 		tb.refill()
@@ -86,6 +119,7 @@ func (tb *tokenBucket) wait(ctx context.Context) error {
 		// Calculate wait time until next token
 		waitTime := time.Duration(float64(time.Second) / tb.refillRate)
 		tb.mu.Unlock()
+		blocked = true
 
 		select {
 		case <-ctx.Done():
@@ -118,6 +152,10 @@ type ShopifyPartnerClient struct {
 	limiters    map[string]*tokenBucket // Per-partner rate limiters keyed by org ID
 	limiterMu   sync.RWMutex            // Protects limiters map
 	config      RateLimiterConfig
+	// rateLimitWait, when set, is the counter token buckets report blocked
+	// time to, labeled by partner_org_id. nil is a valid, common state (no
+	// metrics.Registry wired) and every caller must tolerate it.
+	rateLimitWait *prometheus.CounterVec
 }
 
 // ShopifyPartnerClientOption is a functional option for configuring the client
@@ -156,6 +194,19 @@ func WithRequestsPerSecond(rps float64) ShopifyPartnerClientOption {
 	}
 }
 
+// WithRateLimitWaitMetric attaches a CounterVec (labeled "partner_org_id")
+// that every token bucket this client creates or resolves — the global
+// fallback and every per-partner bucket from getLimiterForPartner — reports
+// blocked time to. Deliberately typed as *prometheus.CounterVec rather than
+// metrics.Registry: this package must not import metrics (it would be the
+// only direction of that dependency and metrics has no other reason to know
+// about Shopify at all).
+func WithRateLimitWaitMetric(counter *prometheus.CounterVec) ShopifyPartnerClientOption {
+	return func(c *ShopifyPartnerClient) {
+		c.rateLimitWait = counter
+	}
+}
+
 // NewShopifyPartnerClient creates a new client with rate limiting
 func NewShopifyPartnerClient(opts ...ShopifyPartnerClientOption) *ShopifyPartnerClient {
 	config := DefaultRateLimiterConfig()
@@ -174,6 +225,21 @@ func NewShopifyPartnerClient(opts ...ShopifyPartnerClientOption) *ShopifyPartner
 	return c
 }
 
+// waitCounterFor resolves the blocked-time counter for orgID, or nil if no
+// metric was attached (WithRateLimitWaitMetric not passed). Resolved lazily
+// at call time, not at option-application time, so it is correct regardless
+// of the order NewShopifyPartnerClient's options run in.
+func (c *ShopifyPartnerClient) waitCounterFor(orgID string) prometheus.Counter {
+	if c.rateLimitWait == nil {
+		return nil
+	}
+	label := orgID
+	if label == "" {
+		label = "unknown"
+	}
+	return c.rateLimitWait.WithLabelValues(label)
+}
+
 // getLimiterForPartner returns the rate limiter for a specific partner (org ID).
 // Creates a new limiter if one doesn't exist for this partner.
 func (c *ShopifyPartnerClient) getLimiterForPartner(orgID string) *tokenBucket {
@@ -181,6 +247,7 @@ func (c *ShopifyPartnerClient) getLimiterForPartner(orgID string) *tokenBucket {
 	c.limiterMu.RLock()
 	if limiter, ok := c.limiters[orgID]; ok {
 		c.limiterMu.RUnlock()
+		limiter.setWaitRecorder(c.waitCounterFor(orgID))
 		return limiter
 	}
 	c.limiterMu.RUnlock()
@@ -191,11 +258,13 @@ func (c *ShopifyPartnerClient) getLimiterForPartner(orgID string) *tokenBucket {
 
 	// Double-check after acquiring write lock
 	if limiter, ok := c.limiters[orgID]; ok {
+		limiter.setWaitRecorder(c.waitCounterFor(orgID))
 		return limiter
 	}
 
 	// Create new limiter for this partner
 	limiter := newTokenBucket(c.config.RequestsPerSecond, c.config.BurstSize)
+	limiter.setWaitRecorder(c.waitCounterFor(orgID))
 	c.limiters[orgID] = limiter
 	zap.L().Info("created rate limiter for partner",
 		zap.String("org_id", orgID),
@@ -221,6 +290,9 @@ func (c *ShopifyPartnerClient) executeWithRetry(ctx context.Context, req *http.R
 	} else {
 		// Fallback to global limiter for backward compatibility
 		limiter = c.rateLimiter
+		if limiter != nil {
+			limiter.setWaitRecorder(c.waitCounterFor(""))
+		}
 	}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {

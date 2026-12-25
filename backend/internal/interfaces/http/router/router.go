@@ -91,6 +91,14 @@ type Config struct {
 	APIKeyAuthMW              func(next http.Handler) http.Handler // API key validation
 	APIKeyRateLimiterMW       func(next http.Handler) http.Handler // Per-key rate limiting
 	APIKeyAuditLoggerMW       func(next http.Handler) http.Handler // API audit logging
+	// PrometheusHandler serves GET /metrics in Prometheus exposition format
+	// (metrics.Registry.Handler()). Mounted ONLY when InternalMW is also
+	// non-nil (below) — /metrics would otherwise be public: /health is
+	// already unauthenticated and nginx proxies `location /`, and metrics
+	// leak tenant counts, sync volumes and timings. A deployment with no
+	// INTERNAL_KEY configured gets no /metrics at all rather than an
+	// unguarded one.
+	PrometheusHandler http.Handler
 }
 
 func New(cfg Config) *chi.Mux {
@@ -142,6 +150,22 @@ func New(cfg Config) *chi.Mux {
 
 	// Public routes
 	r.Get("/health", cfg.HealthHandler.Health)
+
+	// Prometheus metrics. Deliberately gated behind InternalMW, unlike
+	// /health above: /health answers "is this process up" (safe for an
+	// unauthenticated load balancer probe), while /metrics answers "how much
+	// is flowing through this process, for which apps" — tenant counts,
+	// sync durations, rate-limit contention. nginx proxies `location /`, so
+	// without this gate /metrics would be reachable from the public
+	// internet exactly like every other unauthenticated route here.
+	//
+	// Both PrometheusHandler and InternalMW must be present. This mux
+	// (router.New) is itself only ever reached by the api (or all) role —
+	// cmd/server/main.go gives every other role router.NewHealthOnly
+	// instead, which does not define this route at all.
+	if cfg.PrometheusHandler != nil && cfg.InternalMW != nil {
+		r.With(cfg.InternalMW).Get("/metrics", cfg.PrometheusHandler.ServeHTTP)
+	}
 
 	// Shopify webhook routes (F74, F147).
 	//

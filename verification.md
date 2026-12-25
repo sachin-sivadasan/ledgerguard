@@ -977,3 +977,29 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       the method name was wrong.)
 - [x] Citation diff re-run against the round-1 committed version of `mutual-exclusion.md` —
       zero references lost.
+
+## Multi-instance phase 2, task 3 — role gating + async admin triggers (2026-12-25)
+
+- [x] Every background subsystem's start call sits inside a role predicate —
+      `TestEverySubsystemIsGatedOnRole` discovers eight (`recoveryService`,
+      `regularWorkerPool`, `fullSyncWorkerPool`, `dailyCatchupScheduler`,
+      `notificationScheduler`, `fxRateScheduler`, `auditRetentionScheduler`,
+      `adminTriggerConsumer`) and `t.Fatalf`s when a subject is not found.
+- [x] Mutation: deleting the `role.RunsWorkers()` gate names recovery and both pools;
+      keying the FX scheduler on `RunsWorkers` names it; replacing the catch-up gate with
+      `true` names it. Each mutation compiled.
+- [x] Non-`api` roles keep an HTTP listener — `router.NewHealthOnly` serves `/health` and
+      404s everything else; `TestEveryRoleHasAListener` fails if any role serves neither.
+      `RoleWorker.ServesOnlyHealth()` was false (with `ServesHTTP()` also false) and is
+      now true: the worker role had no listener at all, which under compose's
+      `wget http://localhost:8080/health` + `restart: unless-stopped` is a permanent
+      restart loop.
+- [x] `ROLE=all` unchanged — `TestRoleAllStartsEverySubsystemAnyOtherRoleStarts` asserts
+      the relation (all ⊇ api ∪ worker ∪ scheduler) rather than restating the table.
+- [x] Admin triggers return 202 with a job id and never call a scheduler in-process;
+      mutation (handler stops publishing / returns 200) fails the 202 test.
+- [x] A trigger published with no consumer running does not block the request, and the
+      queue is capped; mutation (LTRIM removed) fails the bound test.
+- [x] The trigger still audits: removing `auditOrRefuse` from `publishTrigger` is caught
+      by `TestEveryAdminHandlerAudits` naming both trigger handlers.
+- [x] `go test ./...` green from `backend/` before each commit; `go build`/`go vet` clean.

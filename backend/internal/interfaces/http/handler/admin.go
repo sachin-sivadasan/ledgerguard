@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/sachin-sivadasan/ledgerguard/internal/application/scheduler"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
@@ -37,10 +36,77 @@ type AdminAuditor interface {
 // AdminHandler serves admin dashboard endpoints.
 type AdminHandler struct {
 	adminRepo        repository.AdminRepository
-	notifSched       *scheduler.NotificationScheduler
-	catchupSched     *scheduler.DailyCatchupScheduler
+	triggers         AdminTriggerPublisher
 	readModelBuilder ReadModelRebuilder
 	auditor          AdminAuditor
+}
+
+// Admin trigger kinds. These are the wire values carried through Redis, so the
+// publisher (this package) and the consumer (the scheduler role) name the same
+// constants rather than two copies of the same string literal.
+const (
+	AdminTriggerKindDailySummary = "daily_summary"
+	AdminTriggerKindDailyCatchup = "daily_catchup"
+)
+
+// AdminTriggerPublisher hands an operator-initiated scheduler run to whichever
+// process runs the scheduler role, and returns the id it can be followed by.
+//
+// The handler used to hold *scheduler.NotificationScheduler and
+// *scheduler.DailyCatchupScheduler directly and call them synchronously. Under
+// the role split those handles are nil on an api instance — the schedulers run
+// in a different process — so the admin trigger would have answered 503 on
+// every instance that serves the admin UI. Publishing is what makes the
+// trigger work across the split, and it also stops the HTTP request owning a
+// platform-wide job: RunForHour and RunOnce iterate every user and every app
+// against a 15s WriteTimeout.
+type AdminTriggerPublisher interface {
+	PublishAdminTrigger(ctx context.Context, kind string, params map[string]any) (jobID string, err error)
+}
+
+// WithTriggerPublisher supplies the sink for operator-initiated scheduler runs.
+func (h *AdminHandler) WithTriggerPublisher(p AdminTriggerPublisher) *AdminHandler {
+	h.triggers = p
+	return h
+}
+
+// publishTrigger records the action, publishes it, and writes the 202. It
+// returns having written a response in every case.
+//
+// 202 and not 200: the count the old synchronous handlers returned
+// ("users_notified", "jobs_enqueued") was the one thing a published trigger
+// cannot report, and inventing a zero for it would have been a fabricated
+// value rendered as a fact. The job id is what the caller actually gets.
+func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
+	kind string, action entity.AuditAction, params map[string]any) {
+
+	if h.triggers == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "admin trigger publisher not configured")
+		return
+	}
+
+	if !h.auditOrRefuse(w, r, action, entity.AuditResourcePlatform, nil, params) {
+		return
+	}
+
+	jobID, err := h.triggers.PublishAdminTrigger(r.Context(), kind, params)
+	if err != nil {
+		logging.FromContext(r.Context()).Error("admin trigger publish failed",
+			zap.String("kind", kind), zap.Error(err))
+		writeJSONError(w, http.StatusBadGateway, "failed to publish the trigger")
+		return
+	}
+
+	logging.FromContext(r.Context()).Info("admin trigger published",
+		zap.String("kind", kind), zap.String("job_id", jobID), zap.Any("params", params))
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	body := map[string]interface{}{"job_id": jobID, "kind": kind, "status": "accepted"}
+	for k, v := range params {
+		body[k] = v
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // WithAuditor supplies the audit sink for the admin surface.
@@ -118,12 +184,6 @@ func (h *AdminHandler) auditRead(r *http.Request, endpoint string, resultCount i
 
 func NewAdminHandler(adminRepo repository.AdminRepository) *AdminHandler {
 	return &AdminHandler{adminRepo: adminRepo}
-}
-
-// WithNotificationScheduler adds the notification scheduler for admin triggers.
-func (h *AdminHandler) WithNotificationScheduler(s *scheduler.NotificationScheduler) *AdminHandler {
-	h.notifSched = s
-	return h
 }
 
 // ListUsers returns all users with onboarding status, plan tier, and app count.
@@ -284,11 +344,6 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/admin/notifications/daily-summary?hour=8
 // Defaults to current UTC hour if not specified.
 func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Request) {
-	if h.notifSched == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "notification scheduler not configured")
-		return
-	}
-
 	hour := time.Now().UTC().Hour()
 	if v := r.URL.Query().Get("hour"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 23 {
@@ -299,24 +354,8 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerSummary,
-		entity.AuditResourcePlatform, nil, map[string]any{"hour": hour}) {
-		return
-	}
-
-	usersNotified := h.notifSched.RunForHour(r.Context(), hour)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"hour":           hour,
-		"users_notified": usersNotified,
-	})
-}
-
-// WithDailyCatchupScheduler adds the daily catchup scheduler for admin triggers.
-func (h *AdminHandler) WithDailyCatchupScheduler(s *scheduler.DailyCatchupScheduler) *AdminHandler {
-	h.catchupSched = s
-	return h
+	h.publishTrigger(w, r, AdminTriggerKindDailySummary,
+		entity.AuditActionAdminTriggerSummary, map[string]any{"hour": hour})
 }
 
 // SetReadModelBuilder adds the read model builder for admin rebuild triggers.
@@ -359,11 +398,6 @@ func (h *AdminHandler) RebuildReadModel(w http.ResponseWriter, r *http.Request) 
 // TriggerDailyCatchup triggers the daily catchup sync for all apps.
 // POST /api/v1/admin/sync/daily-catchup?lookback_days=2
 func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Request) {
-	if h.catchupSched == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "daily catchup scheduler not configured")
-		return
-	}
-
 	lookbackDays := 2
 	if v := r.URL.Query().Get("lookback_days"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 30 {
@@ -374,16 +408,6 @@ func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerCatchup,
-		entity.AuditResourcePlatform, nil, map[string]any{"lookback_days": lookbackDays}) {
-		return
-	}
-
-	jobCount := h.catchupSched.RunOnce(r.Context(), lookbackDays)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"lookback_days": lookbackDays,
-		"jobs_enqueued": jobCount,
-	})
+	h.publishTrigger(w, r, AdminTriggerKindDailyCatchup,
+		entity.AuditActionAdminTriggerCatchup, map[string]any{"lookback_days": lookbackDays})
 }

@@ -947,8 +947,13 @@ func run() error {
 		if platformAuditService != nil {
 			adminHandler.WithAuditor(platformAuditService)
 		}
-		if notificationScheduler != nil {
-			adminHandler.WithNotificationScheduler(notificationScheduler)
+		// The admin trigger endpoints publish to the scheduler role rather
+		// than calling the schedulers in-process; on ROLE=api those handles do
+		// not exist. See admin_triggers.go.
+		if redisClient != nil {
+			adminHandler.WithTriggerPublisher(redisAdminTriggerPublisher{rdb: redisClient})
+		} else {
+			zap.L().Warn("admin scheduler triggers disabled: no redis client (they answer 503)")
 		}
 		if readModelBuilder != nil {
 			adminHandler.SetReadModelBuilder(readModelBuilder)
@@ -965,6 +970,7 @@ func run() error {
 	var dailyCatchupScheduler *scheduler.DailyCatchupScheduler
 	var fxRateScheduler *scheduler.FXRateScheduler
 	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
+	var adminTriggerConsumer *adminTriggerConsumer
 
 	if cfg.Queue.RunsWorkers && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
@@ -1142,9 +1148,26 @@ func run() error {
 		}
 	}
 
-	// Wire daily catchup scheduler into admin handler (after queue init)
-	if adminHandler != nil && dailyCatchupScheduler != nil {
-		adminHandler.WithDailyCatchupScheduler(dailyCatchupScheduler)
+	// The scheduler role consumes operator-initiated trigger requests published
+	// by whichever process serves /admin. Wired here, after the queue block,
+	// because dailyCatchupScheduler is constructed in it.
+	//
+	// Each handle is nil-checked as a CONCRETE pointer before being boxed into
+	// the consumer's interface field — a nil *DailyCatchupScheduler inside a
+	// non-nil interface would pass the consumer's own nil check and panic. Same
+	// trap as appendDrain below.
+	if role.RunsSchedulers() && redisClient != nil {
+		adminTriggerConsumer = newAdminTriggerConsumer(redisClient)
+		if notificationScheduler != nil {
+			adminTriggerConsumer.WithDailySummary(notificationScheduler)
+		}
+		if dailyCatchupScheduler != nil {
+			adminTriggerConsumer.WithDailyCatchup(dailyCatchupScheduler)
+		}
+		adminTriggerConsumer.Start(ctx)
+		zap.L().Info("admin trigger consumer started",
+			zap.Bool("daily_summary", notificationScheduler != nil),
+			zap.Bool("daily_catchup", dailyCatchupScheduler != nil))
 	}
 
 	// Initialize chat GraphQL handler and chat handler
@@ -1439,6 +1462,9 @@ func run() error {
 	}
 	if auditRetentionScheduler != nil {
 		appendDrain(auditRetentionScheduler.Stop, "Audit retention scheduler")
+	}
+	if adminTriggerConsumer != nil {
+		appendDrain(adminTriggerConsumer.Stop, "Admin trigger consumer")
 	}
 
 	// flushTimeout (20s) deliberately exceeds auditWriteTimeout (15s,

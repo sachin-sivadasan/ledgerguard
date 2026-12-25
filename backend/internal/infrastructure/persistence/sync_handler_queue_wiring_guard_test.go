@@ -492,6 +492,7 @@ func TestEverySubsystemIsGatedOnRole(t *testing.T) {
 		{"notificationScheduler", "Start", "RunsSchedulers"},
 		{"fxRateScheduler", "Start", "RunsSchedulers"},
 		{"auditRetentionScheduler", "Start", "RunsSchedulers"},
+		{"adminTriggerConsumer", "Start", "RunsSchedulers"},
 	}
 
 	for _, s := range subsystems {

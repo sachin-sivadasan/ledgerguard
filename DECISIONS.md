@@ -2738,3 +2738,45 @@ it acts only on jobs with no heartbeat.
 **Not an unbounded wait, by construction.** `TestStartupSweepRetryIsBounded` holds
 the lease forever and requires the give-up log line; `TestStartupSweepRetriesWhenTheLeaseIsUnavailable`
 releases a stale lease and requires the sweep to run.
+
+---
+
+## ADR-075: Admin scheduler triggers publish to the scheduler role
+
+**Date:** 2026-12-25
+**Status:** Accepted
+**Context:** `POST /api/v1/admin/notifications/daily-summary` and
+`POST /api/v1/admin/sync/daily-catchup` held `*scheduler.NotificationScheduler` and
+`*scheduler.DailyCatchupScheduler` directly and called `RunForHour` / `RunOnce`
+synchronously, returning their counts. That works only while one process runs both the
+admin API and the schedulers. Under the role split (ADR-074 / ROLE=api|worker|scheduler)
+those handles are nil in the process serving `/admin`, so both endpoints would have
+answered 503 on every instance an operator can reach.
+
+| Option | Why not |
+|---|---|
+| Keep calling in-process | Only ever works on `ROLE=all`; a split deployment loses the trigger entirely. |
+| HTTP call from api to scheduler | Needs service discovery and an internal auth hop for two buttons, and has no answer for "the scheduler is down". |
+| **Publish over Redis (chosen)** | The trigger is already a job; the `lg:` queue conventions already exist. |
+
+**Decision.** The handler publishes `{job_id, kind, params, enqueued_at}` to
+`queue.AdminTriggerQueueKey` (`lg:admin:trigger:queue`) and answers **202** with the job
+id. The scheduler role runs `adminTriggerConsumer`, which BRPOPs and calls the named
+scheduler. `AdminTriggerPublisher` is a one-method interface on the handler, so the
+handler keeps no dependency on `application/scheduler`.
+
+**202 and a job id, not 200 and a count.** The count is the one thing a published trigger
+cannot report, and a zero rendered as `users_notified` would be an invented value
+presented as a result.
+
+**Publishing never waits for a consumer.** `LPUSH` returns whether or not a scheduler
+role is running, which is what lets the request answer promptly on a deployment whose
+scheduler is down — and is also why the list is capped at
+`queue.AdminTriggerQueueMaxDepth` (100, oldest dropped), since otherwise every click on
+a consumer-less deployment would grow it forever. The Redis write is additionally bounded
+at 3s so a wedged Redis cannot hold the request to the server's 15s `WriteTimeout`.
+
+**Unchanged:** the trigger is still a cross-tenant mutating action and still goes through
+`auditOrRefuse` — an unrecordable trigger does not publish. `TestEveryAdminHandlerAudits`
+now closes over one level of helper indirection by *discovering* which `*AdminHandler`
+methods reach an audit call, rather than naming `publishTrigger`.

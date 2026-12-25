@@ -42,6 +42,37 @@ func TestEveryAdminHandlerAudits(t *testing.T) {
 		"auditRead":     true,
 	}
 
+	// A handler may audit through a shared helper on the same receiver rather
+	// than calling an entry point itself — publishTrigger, which records the
+	// action and then publishes it, is the first. Close over that indirection
+	// by DISCOVERING which *AdminHandler methods reach an audit call and
+	// treating those as audit calls too, to a fixpoint.
+	//
+	// Discovered rather than listed: naming publishTrigger here would be the
+	// same mistake as a guard naming today's eight handlers — the next helper
+	// would be unguarded and look guarded.
+	for changed := true; changed; {
+		changed = false
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Name == nil || fn.Body == nil {
+				continue
+			}
+			if !isAdminHandlerReceiver(fn) || auditCalls[fn.Name.Name] {
+				continue
+			}
+			// Only non-route helpers propagate: a route is the thing being
+			// checked, not a way for another route to satisfy the check.
+			if isHTTPHandlerSignature(fn) {
+				continue
+			}
+			if bodyCallsAny(fn.Body, auditCalls) {
+				auditCalls[fn.Name.Name] = true
+				changed = true
+			}
+		}
+	}
+
 	var handlers, unaudited []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)

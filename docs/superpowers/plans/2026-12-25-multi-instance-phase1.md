@@ -725,6 +725,9 @@ Message: `fix(billing): dedupe Razorpay deliveries and stop clobbering user rows
 - Modify: `docs/developer/03-shopify-partner-integration.md:153`, `docs/developer/05-transaction-sync-engine.md:83`, `:103`
 - Modify: `internal/infrastructure/queue/processors/full_sync_processor.go:36-37`
 - Modify: `docs/MUST_FIX_FINDINGS.md:49`, `docs/derivations/sync-pipeline.md:194`, `CLAUDE.md` §8
+- Modify: `docs/derivations/sync-pipeline.md` steps ⑰-⑳ (`:249`, `:263`, `:278`, `:290`) — **falsified by Tasks 3 and 4**
+- Modify: `docs/derivations/shopify-webhook-ingress.md` step ④ (`:60-90`) — narrowed by Task 9
+- Modify: `docs/derivations/durability-and-recovery.md:514`, `:683` — its cross-references to the sweep
 - Create: `docs/derivations/mutual-exclusion.md`
 - Modify: `docs/derivations/README.md`, `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`
 
@@ -736,7 +739,39 @@ Three say the Partner API limit is 4 req/s; live is **3** (`main.go:233` applies
 
 Do not simply overwrite — add a dated correction line in each, matching how CLAUDE.md §9 and §13 already record their own corrections.
 
-- [ ] **Step 2: Write `docs/derivations/mutual-exclusion.md`**
+- [ ] **Step 2: Update the derivations this plan FALSIFIED**
+
+Do this before writing the new one — a new derivation that contradicts an existing one is
+worse than neither.
+
+`sync-pipeline.md` steps ⑰-⑳ **are** the recovery derivation, and three of their ADDs are
+no longer the real ones:
+
+| Step | Says today | After this plan |
+|---|---|---|
+| ⑰ `:249` | orphaned jobs restart via the startup sweep | the sweep is lease-gated (Task 4) |
+| ⑲ `:278` | "the pending-jobs pass re-enqueues without `ForceReleaseLock` and without…" | it now checks queue membership (Task 4 step 6) |
+| ⑳ `:290` | the dead-worker path | releases only when the heartbeat is absent (Task 3) |
+
+`shopify-webhook-ingress.md` step ④ (`:60-90`) carries the ⚠ *"The handlers still do
+nothing."* Task 9 builds a provider-generic `ClaimDelivery` and wires Razorpay only, so
+that note must be **narrowed, not deleted** — for Shopify it is still true, and saying so
+is the useful part.
+
+`durability-and-recovery.md:514` and `:683` both defer to `sync-pipeline.md` for the sweep;
+check those cross-references still point at steps that say what they claim.
+
+Per the derivations skill, **add a dated line in the step** rather than rewriting it
+silently — *"Corrected 2026-12-25: an earlier version said X"* — because the history of why
+a part changed is usually the most useful thing in the file. Run the citation diff the skill
+specifies after editing:
+
+```
+git show HEAD:<path> | grep -oE '[a-zA-Z_/.-]+\.(go|sql):[0-9][0-9,-]*' | sort -u > /tmp/o
+grep -oE '[a-zA-Z_/.-]+\.(go|sql):[0-9][0-9,-]*' <path> | sort -u | comm -23 /tmp/o -
+```
+
+- [ ] **Step 3: Write `docs/derivations/mutual-exclusion.md`**
 
 Follow the `derivations` skill: one fenced slab holding the whole `WANT → need → ADD` chain, every ADD citing `file:line`, hazards as `⚠` one-liners in the slab with depth in `## Detail` toggles, then `## The reusable core = N pieces` and `## What this does not include`.
 
@@ -744,17 +779,19 @@ The chain runs: one app must not be rebuilt twice → the per-`(appID, syncType)
 
 The centrepiece section is the one that earns the document: **what each mechanism defends against, and what breaks if you remove it.** The last two steps are the ones that did not exist before this plan, and the derivation must say so in the step.
 
-- [ ] **Step 3: Review the derivation before committing**
+- [ ] **Step 4: Review the derivation before committing**
 
 Per the skill, dispatch a fresh reader as *a staff engineer joining next week who has to answer "can two workers rebuild one app at once?"*, with the repo and the draft, and ask them to verify each ADD against the code rather than assess the writing. Every derivation written for this repo so far has had a real defect found this way. Fold corrections in as dated lines in the step.
 
-- [ ] **Step 4: Update the project's own records**
+- [ ] **Step 5: Update the project's own records**
 
 `docs/derivations/README.md` gets a table row matching the existing format (including the commit verified against). `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md` and `TEST_PLAN.md` per CLAUDE.md's pre-commit checklist.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
-Message: `docs: correct six stale claims and derive mutual exclusion`.
+Message: `docs: correct six stale claims and derive mutual exclusion`. The body must list
+the derivation steps whose ADD changed, so a reader of the log can find them without
+re-reading the files.
 
 ---
 

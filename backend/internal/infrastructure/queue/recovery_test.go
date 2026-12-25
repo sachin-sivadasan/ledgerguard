@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"sort"
 	"testing"
 	"time"
 
@@ -14,6 +15,14 @@ type extendedMockRepo struct {
 	mockSyncJobRepo
 	jobs       map[uuid.UUID]*entity.SyncJob
 	statusHist []entity.SyncJobStatus
+
+	// onMarkPendingIfProcessing, when set, runs after MarkPendingIfProcessing
+	// updates its target job. It exists so a test can model real wall-clock time
+	// elapsing during recovery's per-job work (DB writes, logging) between when
+	// pass 1 snapshots heartbeat state for ALL stale jobs and when pass 2 gets
+	// around to releasing a LATER job's lock — e.g. a different job's worker
+	// posting its heartbeat while recovery is busy re-enqueuing an earlier one.
+	onMarkPendingIfProcessing func(id uuid.UUID)
 }
 
 func newExtendedMockRepo() *extendedMockRepo {
@@ -23,6 +32,10 @@ func newExtendedMockRepo() *extendedMockRepo {
 	}
 }
 
+// FindByStatus returns matching jobs ordered by CreatedAt ascending. The
+// production repository query would have a stable order (e.g. an ORDER BY); this
+// mock ranged over a map before, which randomizes Go's iteration order and made
+// any test relying on pass-2 processing order flaky.
 func (m *extendedMockRepo) FindByStatus(_ context.Context, status entity.SyncJobStatus) ([]*entity.SyncJob, error) {
 	var result []*entity.SyncJob
 	for _, j := range m.jobs {
@@ -30,6 +43,9 @@ func (m *extendedMockRepo) FindByStatus(_ context.Context, status entity.SyncJob
 			result = append(result, j)
 		}
 	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].CreatedAt.Before(result[j].CreatedAt)
+	})
 	return result, nil
 }
 
@@ -49,6 +65,9 @@ func (m *extendedMockRepo) MarkPendingIfProcessing(_ context.Context, id uuid.UU
 			j.StartedAt = nil
 			m.statusHist = append(m.statusHist, entity.SyncJobStatusPending)
 		}
+	}
+	if m.onMarkPendingIfProcessing != nil {
+		m.onMarkPendingIfProcessing(id)
 	}
 	return nil
 }

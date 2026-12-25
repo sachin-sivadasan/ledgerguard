@@ -897,11 +897,15 @@ Ledger: `.superpowers/sdd/2026-12-25-currency-display/progress.md`
 - [x] `sync-pipeline.md` ⑰ — `RecoverOnStartup` is lease-gated: `withSweepLease` wraps it
       (`recovery.go:111-114`, `:44-78`).
 - [x] `sync-pipeline.md` ⑲ — the pending-jobs pass checks `queuedJobIDs` membership before
-      re-enqueueing (`recovery.go:205-209`, `:225-227`), on top of the pre-existing
+      re-enqueueing (`recovery.go:318-322`, `:338-340`), on top of the pre-existing
       no-ForceReleaseLock behavior.
 - [x] `sync-pipeline.md` ⑳ — the dead-worker release goes through `releaseIfDead` →
-      `ReleaseLockIfNoHeartbeat` (`recovery.go:359-391`, `lock.go:122-153`), not a bare
+      `ReleaseLockIfJobDead` (`recovery.go:492-521`, `lock.go:125-177`), not a bare
       `HasHeartbeat`-then-unconditional-release.
+      (Corrected 2026-12-25: `ReleaseLockIfNoHeartbeat` was renamed `ReleaseLockIfJobDead`
+      with named results `(jobDead bool, err error)` and gained an ownership check against
+      `job.WorkerID` — the citations above point at the current function and its current
+      call site, not the pre-rename ones.)
 - [x] `shopify-webhook-ingress.md` ④ — `ClaimDelivery` exists
       (`processed_webhook_repository.go:22-33`) and Razorpay is wired (`billing.go:133`);
       all five Shopify handlers (`webhook.go:61,92,117,142,167`) still never call it.
@@ -916,33 +920,60 @@ Ledger: `.superpowers/sdd/2026-12-25-currency-display/progress.md`
 before being folded into `mutual-exclusion.md` as dated corrections:**
 
 - [x] D3: `grep -c 'lockManager\|LockManager\|AcquireLock' sync_service.go` returns `0`;
-      `main.go:328` wires `SyncHandler` unconditionally, outside the `if !cfg.Queue.Enabled`
-      block at `:331-337`; `router.go:577` mounts `POST /sync/{appID}` to it;
+      `main.go:355-356` wires `SyncHandler` unconditionally, outside the `if !cfg.Queue.Enabled`
+      block at `:360-370`; `backend/internal/interfaces/http/router/router.go:577` mounts
+      `POST /sync/{appID}` to it; (Corrected 2026-12-25: the line numbers pointed at an
+      unrelated constructor argument and block; and the bare filename citation used before was
+      ambiguous — a second `router.go` exists under `internal/revenue_api/`.)
       `sync_scheduler.go:48` is the project's own "SyncService has no mutual exclusion"
-      refusal; `demo_service.go:144` is a second unlocked `RebuildFromTransactions` caller.
-- [x] D1: `worker.go:265` is `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — error discarded;
-      `releaseIfDead` (`recovery.go:372-391`) checks the identical error and declines
-      (`err != nil → return false`, `:374-381`) — opposite policies confirmed by reading both
+      refusal; `demo_service.go:160` is a fourth unlocked `RebuildFromTransactions` caller.
+      (Corrected 2026-12-25: `:144` is a blank `//` line in the explanatory comment above the
+      call, not the call itself, and the code's own comment and `future.md` count it as the
+      *fourth* such caller — `SyncService`'s two HTTP-reachable methods plus the scheduler
+      are the other three — not the second.)
+- [x] D1: `worker.go:265` **was** `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — error
+      discarded; `releaseIfDead` (`recovery.go:492-521`) checks the identical error and
+      declines (`err != nil → return false`) — opposite policies confirmed by reading both
       call sites side by side. (Corrected in review round 2: an earlier version of this line
       cited `recovery.go:319-322`, which is `recoverStuckJobsImpl`'s own pre-check, not
-      `releaseIfDead` — right behavior, wrong function.)
-- [x] D2: `worker.go:261-268` reads the holder, then `FindActiveByAppIDAndType`, then that
+      `releaseIfDead` — right behavior, wrong function.) **Corrected again 2026-12-25: this
+      described the pre-fix state.** The phase-1 whole-branch fix wave closed the discard —
+      `worker.go:265` is now a comment, the call moved to `worker.go:272`, and it now checks
+      its error and logs + assumes-alive on failure, the same policy `releaseIfDead` already
+      used. Pinned by `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`. The two liveness checks
+      no longer have opposite policies on THIS question — D2 below is the mismatch that is
+      still open.
+- [x] D2: `worker.go:261-264` reads the holder, then `FindActiveByAppIDAndType`, then that
       row's heartbeat, with no check that the row belongs to the holder — same grain mismatch
-      as the `ReleaseLockIfNoHeartbeat` residual, confirmed by reading both call sites.
-- [x] D4: `recoverStuckJobsImpl` (`recovery.go:319`) only examines a job once
-      `time.Since(*job.StartedAt) > lockTTL` — confirmed the periodic sweep has no earlier
-      trigger; `future.md`'s "Faster periodic recovery" entry (line 61) already parks the fix.
-- [x] D5: `recoverOrphanedPending` (the leased wrapper, `recovery.go:460`) has no caller outside
+      as the `ReleaseLockIfJobDead` residual (fixed there; this path was not), confirmed by
+      reading both call sites. (Corrected 2026-12-25: `ReleaseLockIfNoHeartbeat` was renamed
+      `ReleaseLockIfJobDead` and the sweep-side mismatch this line refers to was fixed by that
+      rename's ownership check — the steal-path mismatch named here is still open, see
+      `future.md`'s "steal path has the same grain mismatch" entry.)
+- [x] D4: `recoverStuckJobsImpl` (`recovery.go:410`) only examines a job once
+      `time.Since(*job.StartedAt) > lockTTL` (`:432`) — confirmed the periodic sweep has no
+      earlier trigger; `future.md`'s "Faster periodic recovery" entry (line 61) already parks
+      the fix. (Corrected 2026-12-25: line numbers moved — `recoverStuckJobsImpl` is at `:410`
+      and its lockTTL check at `:432`, not `:319`, after the ADR-074 startup-retry code was
+      added earlier in the file.)
+- [x] D5: `recoverOrphanedPending` (the leased wrapper, `recovery.go:590`) has no caller outside
       its own tests — `recoverStuckJobsImpl` calls `recoverOrphanedPendingImpl` directly
-      (`recovery.go:298-302`); confirmed via commit `178b3ee`'s message and a grep for callers.
+      (`recovery.go:415`); confirmed via commit `178b3ee`'s message and a grep for callers.
+      (Corrected 2026-12-25: line numbers moved from `:460`/`:298-302`.)
 - [x] D6: `recoveryGracePeriod` (`recovery.go:17`) is read only inside `recoverStuckJobsImpl`
-      (`:314`) — confirmed `RecoverOnStartup` and `ReleaseLockIfNoHeartbeat` have no grace logic.
+      (`:427`) — confirmed `RecoverOnStartup` and `ReleaseLockIfJobDead` have no grace logic.
+      (Corrected 2026-12-25: the check moved to `:427`, and the function this item is
+      distinguishing from is `ReleaseLockIfJobDead`, not `ReleaseLockIfNoHeartbeat`.)
 - [x] D7: confirmed `ReleaseSweepLease` is a compare-and-delete with no fencing — a sweep that
       outlives `sweepLeaseTTL` (5m) has nothing telling it the lease is gone.
 - [x] D8: confirmed via commit `2ef38bd` and `worker.go:22-43,:98-108` — `workerIDsFor` prefixes
       `instanceID()` onto every worker id; this did not exist before this plan.
 - [x] D9: confirmed all seven processors (`event_, full_sync_, review_, transaction_,
-      snapshot_, status_, store_processor.go`) call `LockManager.IsCancelled` directly — the
+      snapshot_, status_, store_processor.go`) call `LockManager.CheckCancelled` directly — the
       original CONSUMER line's "no processor talks to LockManager directly" was false.
+      (Corrected 2026-12-25: the processors call `CheckCancelled`, the logging wrapper around
+      `IsCancelled`, not `IsCancelled` itself — the point this item makes, that they talk to
+      `LockManager` directly rather than through some other layer, still holds either way, but
+      the method name was wrong.)
 - [x] Citation diff re-run against the round-1 committed version of `mutual-exclusion.md` —
       zero references lost.

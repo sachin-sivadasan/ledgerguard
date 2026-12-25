@@ -470,7 +470,9 @@ place for things with no state record (panics, 5xx spikes) — a later, smaller 
 
 ### Implementation order
 1. **External black-box check — no code, ~10 min, free.** Healthchecks.io / UptimeRobot /
-   Better Stack hitting `GET /health` (`interfaces/http/router/router.go:102`). Covers the
+   Better Stack hitting `GET /health` (`backend/internal/interfaces/http/router/router.go:144`,
+   corrected 2026-12-25 — line numbers shifted and the bare filename used before was ambiguous
+   against the second `router.go` under `internal/revenue_api/`). Covers the
    one case nothing internal can: the whole box is gone — which is what happened in 2026-09.
    An internal watcher is the thing that dies in that scenario. **Can be set up before the
    host returns**, so it's watching from the moment DNS repoints. Add a **dead-man's-switch**
@@ -884,11 +886,13 @@ worse effect, and fencing is still absent.
 
 ### `DeleteHeartbeat`'s error is discarded after a confirmed release
 
-`backend/internal/infrastructure/queue/recovery.go:301` — `_ = rs.lockManager.DeleteHeartbeat(...)`.
+`backend/internal/infrastructure/queue/recovery.go:519` — `_ = rs.lockManager.DeleteHeartbeat(...)`.
 Pre-existing, and left alone by the Task 3 fix that conditioned everything around it on the
 release outcome. A failed delete leaves a heartbeat key for a job recovery has already decided
-is dead, so for up to `heartbeatTTL` (20 minutes, `lock.go:14`) that job reads as alive to every
+is dead, so for up to `heartbeatTTL` (20 minutes, `lock.go:17`) that job reads as alive to every
 `HasHeartbeat` caller — including the worker steal path — and cannot be reclaimed.
+(Corrected 2026-12-25: line numbers moved from `:301`/`:14` — the release call is now inside
+`releaseIfDead`, which also renamed the release function to `ReleaseLockIfJobDead`.)
 
 Noted by the Task 3 re-review as out of scope for that round's findings. The fix is one error
 branch; the reason it is not in phase 1 is only that nothing pinned it and the round was already
@@ -918,7 +922,9 @@ leaving it is the option that looks like neither decision was made.
 `backend/internal/interfaces/http/handler/health.go:92` (the `default:` branch of the
 schema switch) still sets `resp.Schema = "migrated (v%d)"` on the 200 path, and `/health`
 is unauthenticated and publicly reachable (mounted outside every auth group at
-`router.go:144`, proxied by the shared nginx at `location /`). Task 6 (multi-instance
+`backend/internal/interfaces/http/router/router.go:144`, corrected 2026-12-25 — the bare
+filename used before was ambiguous against the second `router.go` under
+`internal/revenue_api/`, proxied by the shared nginx at `location /`). Task 6 (multi-instance
 phase 1, 2026-12-25) added a 503 "schema behind binary" case for the unhealthy path and
 deliberately kept that new case's public body free of version numbers and the word
 "behind" — but left this pre-existing healthy-path disclosure untouched, as directed by
@@ -938,7 +944,9 @@ dedupe query carry no Razorpay-specific shape). Only `BillingHandler.HandleWebho
 
 Shopify's five webhook endpoints already capture `X-Shopify-Webhook-Id` and read it nowhere:
 `backend/internal/interfaces/http/handler/webhook.go:61, 92, 117, 142, 167`. They are behind
-`cfg.WebhookVerifyEnabled`, which defaults to `off` (`router.go:162`, `config.go:496-518`), so
+`cfg.WebhookVerifyEnabled`, which defaults to `off`
+(`backend/internal/interfaces/http/router/router.go:162`, corrected 2026-12-25 for the same
+bare-filename ambiguity as above, `config.go:496-518`), so
 they are dark in production and a duplicate Shopify delivery is not currently a live risk —
 which is why wiring them was out of scope for Task 9.
 
@@ -1017,8 +1025,10 @@ Pinned by `TestLegacySyncRoutesRefuseWhenQueueEnabled`,
 `TestLegacySyncRoutesStillWorkWhenQueueDisabled`
 (`backend/internal/interfaces/http/router/unlocked_rebuild_test.go`), mutation-checked.
 
-`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions` caller, traced (not
-guessed) as part of Task 12 and found NOT to need this guard: `DemoService.Enable` assigns a
+`demo_service.go:160` (corrected 2026-12-25 from `:144`, which is a blank `//` line in the
+comment above the call, not the call itself) is a fourth unlocked `RebuildFromTransactions`
+caller, traced (not guessed) as part of Task 12 and found NOT to need this guard:
+`DemoService.Enable` assigns a
 fresh `uuid.New()` `app.ID` on every call (`entity/app.go:50`), so two concurrent
 `POST /api/v1/demo` requests for the same partner account each rebuild a *different* appID —
 there is no shared appID for them to race on, which the sync route's hazard requires. See the
@@ -1054,6 +1064,14 @@ satisfied; it now authenticates and asserts the route actually completes a sync 
 `SyncService` run against a fake empty `AppRepository`), not merely that it avoids 409. See
 ADR-073's addendum for the full writeup.
 
+**Superseded 2026-12-25 (PR #183, I7).** `WithQueueEnabled` and the AST guard it needed are
+both gone: `QueueOwnsSync` is now a required argument of `handler.NewSyncHandler` (renamed
+from `queueEnabled`), so the compiler rejects the exact deletion
+`TestSyncHandlerIsWiredWithQueueEnabled` used to catch, and that test (along with the setter)
+was removed as redundant — see the comment at the top of
+`sync_handler_queue_wiring_guard_test.go`. `TestLegacySyncRoutesRefuseWhileTheQueueOwnsSyncing`
+is the current name of the refusal test this paragraph describes.
+
 ### The steal path fails OPEN on a failed liveness check — FIXED 2026-12-25
 
 `worker.go:265` was `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error was discarded,
@@ -1067,7 +1085,8 @@ Pinned by `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`
 (`internal/infrastructure/queue/worker_steal_heartbeat_error_test.go`), mutation-checked.
 
 Combined with the absence of fencing, one failed heartbeat write was still enough:
-`heartbeatTTL` is 20m against a 10m beat interval (`lock.go:14-15`) — two beats of slack, not
+`heartbeatTTL` is 20m against a 10m beat interval (`lock.go:17-18`, corrected 2026-12-25 from
+`:14-15`) — two beats of slack, not
 twenty minutes of certainty — and `Heartbeat`'s error is logged and never retried. **No
 duplicate `sync_jobs` row is required for two workers to rebuild one app.** This residual
 risk (no fencing, a slow/stalled-but-not-erroring heartbeat) is NOT fixed by the above and

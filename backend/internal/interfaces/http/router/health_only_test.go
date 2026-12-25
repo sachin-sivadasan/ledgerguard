@@ -12,7 +12,7 @@ import (
 // TestHealthOnlyRouterServesHealth: the compose health check probes
 // /health on every service, including the non-api roles.
 func TestHealthOnlyRouterServesHealth(t *testing.T) {
-	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker")
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", nil, nil)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
@@ -28,7 +28,7 @@ func TestHealthOnlyRouterServesHealth(t *testing.T) {
 // not expose the API surface. Asserted over a sample of real route prefixes
 // rather than one path, because the risk is a whole group being mounted.
 func TestHealthOnlyRouterServesNothingElse(t *testing.T) {
-	r := NewHealthOnly(handler.NewHealthHandler(nil), "scheduler")
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "scheduler", nil, nil)
 
 	for _, path := range []string{
 		"/api/v1/apps",
@@ -50,7 +50,7 @@ func TestHealthOnlyRouterServesNothingElse(t *testing.T) {
 // process runs, so "the API returns 404" is diagnosable as "you reached a
 // worker" rather than looking like a missing resource.
 func TestHealthOnlyRouterNotFoundNamesTheRole(t *testing.T) {
-	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker")
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", nil, nil)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/apps", nil))

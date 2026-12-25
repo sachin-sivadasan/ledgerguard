@@ -1537,7 +1537,12 @@ func run() error {
 	// unhealthy and restarts forever — see router.NewHealthOnly.
 	var r http.Handler
 	if role.ServesOnlyHealth() {
-		r = router.NewHealthOnly(healthHandler, string(role))
+		// Same PrometheusHandler and InternalMW the api role gets (routerCfg
+		// above) — two of the three instruments (FullSyncDuration,
+		// RateLimitWaitSeconds) are produced inside THIS process for
+		// worker/scheduler, and the only way to scrape them is here. See
+		// router.NewHealthOnly's comment.
+		r = router.NewHealthOnly(healthHandler, string(role), metricsRegistry.Handler(), internalMW)
 		zap.L().Info("serving /health only", zap.String("role", string(role)))
 	} else {
 		r = router.New(routerCfg)

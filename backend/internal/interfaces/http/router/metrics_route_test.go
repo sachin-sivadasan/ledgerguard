@@ -91,23 +91,96 @@ func TestMetricsNotMountedWithoutInternalMW(t *testing.T) {
 	}
 }
 
-// TestMetricsNotServedByHealthOnlyRouter: worker and scheduler roles get
-// router.NewHealthOnly, never router.New (see cmd/server/main.go,
-// role.ServesOnlyHealth()). This guard proves that surface independently of
-// that wiring decision — a /metrics mounted directly on NewHealthOnly (the
-// "non-api role" mutation this task's checklist calls for) must make this
-// test fail, since NewHealthOnly does not accept a PrometheusHandler at all.
+// TestMetricsNotServedByHealthOnlyRouter: this USED to assert that
+// NewHealthOnly never serves /metrics at all — true back when it took no
+// PrometheusHandler/InternalMW parameters. That premise is now wrong: two of
+// the three Prometheus instruments (FullSyncDuration, RateLimitWaitSeconds)
+// are produced INSIDE a worker/scheduler process, so the fix for that defect
+// is to serve /metrics from this router too, gated exactly like router.New
+// gates it. Updated — not deleted — to assert what is still actually true:
+// with no PrometheusHandler/InternalMW supplied (the nil, nil a caller passes
+// when, e.g., INTERNAL_KEY is unset), the route is absent, matching
+// router.New's own "both non-nil or the route does not exist" contract. This
+// is not a weakened guard: it asserts the SAME fail-safe property router.New
+// enforces (TestMetricsNotMountedWithoutInternalMW above), just on the other
+// mux. The "/metrics IS served, behind the key" case is covered by
+// TestHealthOnlyMetricsRequiresInternalKey and
+// TestHealthOnlyMetricsReachableWithCorrectKey below.
 func TestMetricsNotServedByHealthOnlyRouter(t *testing.T) {
-	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker")
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", nil, nil)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 
 	if rec.Code == http.StatusOK {
-		t.Fatalf("GET /metrics on the health-only router (worker/scheduler role) = 200, want 404 — "+
-			"this role must not serve /metrics at all")
+		t.Fatalf("GET /metrics on the health-only router with no PrometheusHandler/InternalMW = 200, want 404 — "+
+			"the route must not exist when the handler/middleware are absent")
 	}
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /metrics on the health-only router = %d, want 404", rec.Code)
+		t.Fatalf("GET /metrics on the health-only router with no PrometheusHandler/InternalMW = %d, want 404", rec.Code)
+	}
+}
+
+// TestHealthOnlyMetricsRequiresInternalKey (test 1 of this task): an
+// unauthenticated GET /metrics against the REAL NewHealthOnly router, driven
+// through the REAL internal-key middleware via httptest — not the handler
+// called directly, because the whole question is whether the middleware
+// is actually in the request path this mux serves.
+func TestHealthOnlyMetricsRequiresInternalKey(t *testing.T) {
+	internalKeyMW := lgmw.NewInternalKeyMiddleware("the-real-secret")
+
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", fakePrometheusHandler, internalKeyMW.Authenticate)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Code == http.StatusOK {
+		t.Fatalf("GUARD FAILED TO DISCOVER ITS SUBJECT: unauthenticated GET /metrics on the health-only "+
+			"router returned 200 — got body: %q", rec.Body.String())
+	}
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /metrics on the health-only router = %d, want 401 from InternalKeyMiddleware", rec.Code)
+	}
+}
+
+// TestHealthOnlyMetricsReachableWithCorrectKey (test 2 of this task): proves
+// test 1 is not trivially green because the route is entirely absent — a
+// request with the correct key must actually reach PrometheusHandler and get
+// a non-empty body back.
+func TestHealthOnlyMetricsReachableWithCorrectKey(t *testing.T) {
+	internalKeyMW := lgmw.NewInternalKeyMiddleware("the-real-secret")
+
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", fakePrometheusHandler, internalKeyMW.Authenticate)
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req.Header.Set("X-Internal-Key", "the-real-secret")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics on the health-only router with correct X-Internal-Key = %d, want 200", rec.Code)
+	}
+	if rec.Body.String() == "" {
+		t.Fatalf("GET /metrics on the health-only router with correct key returned an empty body — PrometheusHandler was not reached")
+	}
+}
+
+// TestHealthOnlyHealthStaysUnauthenticated (test 3 of this task): /health is
+// the compose healthcheck's probe (`wget http://localhost:8080/health`,
+// every service `restart: unless-stopped`) and must stay reachable with no
+// credentials even once /metrics is wired in behind the internal key on the
+// SAME mux — a regression here makes every worker/scheduler container
+// permanently unhealthy and restart forever.
+func TestHealthOnlyHealthStaysUnauthenticated(t *testing.T) {
+	internalKeyMW := lgmw.NewInternalKeyMiddleware("the-real-secret")
+
+	r := NewHealthOnly(handler.NewHealthHandler(nil), "worker", fakePrometheusHandler, internalKeyMW.Authenticate)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /health on the health-only router (with /metrics wired behind the internal key) = %d, "+
+			"want 200 unauthenticated — this is the compose healthcheck probe", rec.Code)
 	}
 }

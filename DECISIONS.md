@@ -3015,3 +3015,26 @@ places the one endpoint that exists. Moving `FullSyncDuration` onto a Redis-back
 collector (the same shape `metrics.RegisterQueueDepth` already uses) or exposing `/metrics`
 on `worker` as well would both fix it; neither is done here, and this gap is not yet
 recorded elsewhere — see `future.md`.
+
+**Superseded 2026-12-26 (multi-instance phase 2, task 8 fix1).** The option table above
+rejected "mount `/metrics` on every role" on the grounds that `worker`/`scheduler` have no
+`router.New()` call to mount it on. That reasoning was correct about `router.New`, but the
+consequence this ADR itself documents — `FullSyncDuration` and `RateLimitWaitSeconds` are
+genuinely produced inside the `worker` process and permanently unreadable from the only
+role that could be scraped — made the rejected option the only one that actually closes
+the gap; a Redis-backed collector (the other option this ADR floated) is explicitly out of
+scope for a one-process-per-replica Prometheus model.
+
+`router.NewHealthOnly` (`internal/interfaces/http/router/health_only.go`) now takes
+`prometheusHandler http.Handler` and `internalMW func(http.Handler) http.Handler` and
+mounts `/metrics` under the IDENTICAL gate `router.New` uses — both must be non-nil, or
+the route does not exist at all — so ADR-074's "the surface cannot grow by accident"
+property is preserved (there is still exactly one conditional route, not an open-ended
+one), it just now includes `/metrics`. `cmd/server/main.go`'s `NewHealthOnly` call site
+passes `metricsRegistry.Handler()` and `internalMW`, the same values `router.New`'s
+`Config` receives. Each role now scrapes its OWN process's registry directly; this is
+still one registry per process, scraped per-replica — it does not aggregate across
+processes, which remains out of scope (Prometheus's own model is to scrape each replica).
+See `future.md` ("~~FullSyncDuration is write-only on worker and permanently empty on
+api~~ — FIXED 2026-12-26") and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md`.

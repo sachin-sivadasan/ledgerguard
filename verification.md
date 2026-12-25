@@ -1344,3 +1344,80 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] No attribution/session trailers added to any file or commit message.
 - [x] `prompts.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`, `TAD.md`,
       `future.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 8 (fix1): `/metrics` reachable from `worker`/`scheduler` (2026-12-26)
+
+- [x] **`router.NewHealthOnly` gained `prometheusHandler`/`internalMW` params, gated
+      identically to `router.New`'s `/metrics`** — both non-nil or the route does not
+      exist. Read `router.go:94-101` and `:156-167` first and matched that contract,
+      including its comments, rather than inventing a different gate.
+- [x] **`cmd/server/main.go`'s `NewHealthOnly` call site wired with the SAME
+      `metricsRegistry.Handler()` and `internalMW` the `api` path's `routerCfg` uses** —
+      not a second registry, not a second key. Confirmed `metricsRegistry` and `internalMW`
+      are both constructed once per process, unconditionally on role
+      (`main.go:233-244`, `:1410-1416`), so this is correct for every role.
+- [x] **Test 1** (`TestHealthOnlyMetricsRequiresInternalKey`) — unauthenticated `GET
+      /metrics` against the real `NewHealthOnly` + real `InternalKeyMiddleware` via
+      `httptest`, refused (401). Not the handler called directly.
+- [x] **Test 2** (`TestHealthOnlyMetricsReachableWithCorrectKey`) — correct key reaches
+      the real handler, 200, non-empty body. Proves test 1 isn't vacuous.
+- [x] **Test 3** (`TestHealthOnlyHealthStaysUnauthenticated`) — `/health` on the same mux
+      stays open with `/metrics` wired behind the key on the same mux. This is the compose
+      healthcheck probe; verified it would have broken every worker/scheduler container
+      (mutation 3 below).
+- [x] **Test 4** (`TestMetricsReachableFromTheRoleThatProducesEachInstrument`,
+      `cmd/server/metrics_reachability_test.go`) — discovers roles via `allRoles()`,
+      discovers the real router each role gets via `buildRouterForRole` (mirrors
+      `main.go`'s own `role.ServesOnlyHealth()` branch), and for each of the 3 instruments
+      asserts the role that produces it (cited against the real producing call site) can
+      scrape it. 8 `(instrument, role)` pairs checked; `t.Fatalf`s on an empty set. A
+      purely static/AST form of "which role produces this instrument" was not achievable
+      — it is a dataflow fact through queue-processor construction, not a method shape —
+      so that one mapping is asserted as a cited fact rather than derived; said so
+      explicitly rather than faking a structural discovery.
+- [x] **`TestMetricsNotServedByHealthOnlyRouter` updated, not deleted, not weakened.**
+      Its old assertion (the route never exists on this mux) is now false by design.
+      Changed to assert the SAME fail-safe property `router.New` already has
+      (`TestMetricsNotMountedWithoutInternalMW`) on the new parameters: with
+      `prometheusHandler, internalMW` both nil, the route is absent. This is the opposite
+      claim from before, not a narrower version of the same claim.
+- [x] **Mutation 1** (drop `.With(internalMW)` from the health-only `/metrics` mount):
+      build green; `TestHealthOnlyMetricsRequiresInternalKey` failed with
+      `"GUARD FAILED TO DISCOVER ITS SUBJECT: unauthenticated GET /metrics on the
+      health-only router returned 200 — got body: \"# fake prometheus exposition\\n\""`.
+      Reverted; `diff` confirmed byte-identical.
+- [x] **Mutation 2** (remove the `/metrics` route from `NewHealthOnly` entirely — the
+      pre-fix shape): build green; test 2 failed
+      (`"GET /metrics on the health-only router with correct X-Internal-Key = 404, want
+      200"`); test 4 failed on every `worker`/`scheduler` subtest it checks
+      (`RateLimitWaitSeconds/worker`, `FullSyncDuration/worker`, `QueueDepth/worker`,
+      `QueueDepth/scheduler`), each with "is produced inside this role's process but its
+      /metrics is not reachable there". **Confirmed this is the BASE (`c78c9ac`) shape**:
+      BASE's `NewHealthOnly` took no metrics parameters at all, so test 4 would have
+      failed identically against BASE. Reverted; `diff` confirmed byte-identical.
+- [x] **Mutation 3** (apply `internalMW` to `/health` on the health-only mux too): build
+      green; test 3 failed (`"GET /health on the health-only router (with /metrics wired
+      behind the internal key) = 401, want 200 unauthenticated — this is the compose
+      healthcheck probe"`); three unrelated pre-existing tests that call `NewHealthOnly`
+      with `nil, nil` additionally PANICKED (nil middleware invoked inside chi's chain) —
+      recorded as such rather than claimed as a clean "stayed green". Reverted; `diff`
+      confirmed byte-identical.
+- [x] **Negative controls stayed green throughout all three mutations**:
+      `TestMetricsRouteRequiresInternalKey`, `TestMetricsNotMountedWithoutInternalMW`
+      (both exercise `router.New`, untouched by this fix).
+- [x] `git status --porcelain` confirmed clean (no mutation leakage) before each revert
+      was trusted and before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green. 1683 passing
+      subtests (BASE `c78c9ac`: 1671; +12: 3 in `metrics_route_test.go` + 1 top-level +
+      8 discovered subtests in `metrics_reachability_test.go`).
+- [x] stdlib-only assertions; no testify.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `future.md`'s "FullSyncDuration is write-only..." entry struck through and marked
+      FIXED with a pointer to this work, rather than deleted — per CLAUDE.md's
+      "postponed features/ideas" convention for closed findings.
+- [x] `DECISIONS.md` ADR-078 appended with a "Superseded 2026-12-26" note (not rewritten):
+      its own documented consequence is what made the rejected option in its table the
+      one that actually closes the gap.
+- [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`, `future.md`,
+      `DECISIONS.md` updated per CLAUDE.md's pre-commit checklist. No domain-layer files
+      touched (DDD layering unaffected — this is router + cmd/server wiring only).

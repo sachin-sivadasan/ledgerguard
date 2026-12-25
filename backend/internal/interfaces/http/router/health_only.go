@@ -24,9 +24,22 @@ import (
 // deliberately so: New() mounts whatever handlers it is given, and a future
 // handler added there without a nil check would appear on every worker and
 // scheduler instance. Here the surface cannot grow by accident — there is
-// exactly one route, and the NotFound answer says what this process is rather
-// than implying the resource is missing.
-func NewHealthOnly(healthHandler *handler.HealthHandler, role string) *chi.Mux {
+// exactly one unconditional route (/health) and one conditional one
+// (/metrics, see below), and the NotFound answer says what this process is
+// rather than implying the resource is missing.
+//
+// prometheusHandler and internalMW mirror router.New's /metrics gating
+// exactly (router.go: both must be non-nil, or the route is not registered
+// at all — a deployment with no INTERNAL_KEY configured gets no /metrics
+// here either, rather than an unauthenticated one). This exists because two
+// of the three Prometheus instruments (internal/infrastructure/metrics)
+// are produced IN a worker process — FullSyncDuration inside the full-sync
+// queue processor, RateLimitWaitSeconds inside the Shopify Partner client
+// calls queue jobs make — and worker/scheduler are exactly the roles that
+// get this mux instead of router.New. Without this, those two series are
+// produced on a process whose only listener cannot expose them, so they
+// read as permanently zero on the one surface anyone can scrape.
+func NewHealthOnly(healthHandler *handler.HealthHandler, role string, prometheusHandler http.Handler, internalMW func(http.Handler) http.Handler) *chi.Mux {
 	r := chi.NewRouter()
 
 	r.Use(chimw.Recoverer)
@@ -48,6 +61,15 @@ func NewHealthOnly(healthHandler *handler.HealthHandler, role string) *chi.Mux {
 	// route exists; making it conditional would reintroduce the restart loop
 	// for exactly the case the caller cannot check.
 	r.Get("/health", healthHandler.Health)
+
+	// Prometheus metrics — gated identically to router.New's /metrics (see
+	// its comment above that mount). Both prometheusHandler and internalMW
+	// must be present, or the route is simply absent: a process with no
+	// INTERNAL_KEY configured must not expose metrics unauthenticated just
+	// because it happens to be the process that produced them.
+	if prometheusHandler != nil && internalMW != nil {
+		r.With(internalMW).Get("/metrics", prometheusHandler.ServeHTTP)
+	}
 
 	return r
 }

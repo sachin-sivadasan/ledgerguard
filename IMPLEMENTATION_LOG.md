@@ -6011,3 +6011,122 @@ observation; the real observations land in the `worker` role's own process-local
 registry, which has no `/metrics` route. Recorded in `future.md` ("FullSyncDuration is
 write-only on worker and permanently empty on api") rather than fixed — out of this
 task's file scope, and Task 8 owns that instrument.
+
+## Task 8 (fix1): `/metrics` reachable from `worker`/`scheduler`, not only `api` (2026-12-26)
+
+Fixes the gap Task 9 found and recorded in `future.md` and ADR-078: `FullSyncDuration`
+and `RateLimitWaitSeconds` are produced INSIDE a `worker` process (full-sync queue
+processing and the Partner API calls it makes), but `/metrics` previously existed only
+on the `api` role — `router.NewHealthOnly` took no `PrometheusHandler`/`InternalMW` at
+all, so `worker`/`scheduler` had no `/metrics` route under any configuration. Those two
+series therefore read as permanently zero on the only process anyone could scrape.
+
+**Change.** `router.NewHealthOnly` (`backend/internal/interfaces/http/router/health_only.go`)
+gained two parameters, `prometheusHandler http.Handler` and
+`internalMW func(http.Handler) http.Handler`, and mounts `GET /metrics` behind
+`internalMW` when and only when BOTH are non-nil — the identical gate `router.New` uses
+at `router.go:166-167` (a deployment with no `INTERNAL_KEY` gets no `/metrics` on this
+mux either, rather than an unguarded one). `/health` stays registered unconditionally and
+outside that gate, unaffected. `cmd/server/main.go`'s call site
+(`role.ServesOnlyHealth()` branch) now passes `metricsRegistry.Handler()` and `internalMW`
+— the SAME values `routerCfg.PrometheusHandler`/`routerCfg.InternalMW` already carry for
+the `api` path, not a second registry or a second key. `metricsRegistry` and `internalMW`
+are both built once per process, unconditionally on role (confirmed by reading
+`main.go:233-244` and `:1410-1416`), so every role — including `worker`/`scheduler` — can
+expose whatever its own process actually produced. No cross-process aggregation was
+added or attempted; each replica still only exposes its own in-process registry, which is
+the correct unit for Prometheus's per-replica scrape model.
+
+**Tests added.**
+- `internal/interfaces/http/router/metrics_route_test.go`:
+  `TestHealthOnlyMetricsRequiresInternalKey` (test 1 — unauthenticated `GET /metrics` on
+  the real `NewHealthOnly` + real `InternalKeyMiddleware`, via `httptest`, refused),
+  `TestHealthOnlyMetricsReachableWithCorrectKey` (test 2 — correct key reaches the real
+  handler, non-empty body), `TestHealthOnlyHealthStaysUnauthenticated` (test 3 — `/health`
+  on the SAME mux stays open even once `/metrics` is wired behind the key — this is the
+  compose healthcheck probe (`wget http://localhost:8080/health`, `restart:
+  unless-stopped` on every service), so a regression here restarts every worker/scheduler
+  container forever).
+- `TestMetricsNotServedByHealthOnlyRouter` (pre-existing, in the same file) was UPDATED,
+  not deleted or weakened: its premise ("NewHealthOnly never serves `/metrics`") is now
+  false by design, so it now asserts the fail-safe direction instead — with no
+  `PrometheusHandler`/`InternalMW` supplied (`nil, nil`), the route is absent. That is the
+  same property `TestMetricsNotMountedWithoutInternalMW` already asserts for `router.New`,
+  applied to the other mux — not a narrower check on the same thing, a check of the
+  opposite thing the old test asserted, which the comment above it spells out.
+- `cmd/server/metrics_reachability_test.go`:
+  `TestMetricsReachableFromTheRoleThatProducesEachInstrument` — test 4, "the one that
+  would have caught this defect." For each of the three instruments
+  (`RateLimitWaitSeconds`, `FullSyncDuration`, `QueueDepth`), and for every role
+  `allRoles()` returns whose process actually produces that instrument (a static fact
+  recorded as a `produces func(Role) bool` predicate per instrument, with the real call
+  site cited in a comment — this is NOT discoverable by AST/shape inspection the way
+  `roles_test.go`'s predicate discovery is, since "which role's goroutines call
+  `Observe()`/`Add()`" is a dataflow fact through queue-processor wiring, not a method
+  signature), builds the mux that role would REALLY get
+  (`buildRouterForRole`, mirroring `main.go`'s own `role.ServesOnlyHealth()` branch), and
+  asserts `GET /metrics` with the correct key returns 200 with the instrument's metric
+  name present in the exposition body. `t.Fatalf`s if the discovery finds zero
+  `(instrument, role)` pairs to check (it finds 8: `RateLimitWaitSeconds`/`worker`,
+  `RateLimitWaitSeconds`/`all`, `FullSyncDuration`/`worker`, `FullSyncDuration`/`all`,
+  `QueueDepth`/`api`, `QueueDepth`/`worker`, `QueueDepth`/`scheduler`, `QueueDepth`/`all`).
+  Each Vec instrument is given one real observation before the request (`.Add`/`.Observe`)
+  — a `CounterVec`/`HistogramVec` with no recorded label combination emits nothing from
+  `Collect()`, so without this the test would pass even if the series could never reach
+  `/metrics` at all. `QueueDepth` is backed by a real `miniredis` instance (already a
+  direct test dependency via `internal/infrastructure/metrics/queue_depth_test.go`), not a
+  fake, since its `Collect()` reads redis live.
+
+**Mutations run and reverted** (backup/restore via `cp`, confirmed `diff` identical and
+`git status --porcelain` clean before committing):
+1. Drop `.With(internalMW)` from the health-only `/metrics` mount (leave the route
+   unauthenticated). Build still green. `TestHealthOnlyMetricsRequiresInternalKey` failed:
+   `"GUARD FAILED TO DISCOVER ITS SUBJECT: unauthenticated GET /metrics on the health-only
+   router returned 200 — got body: \"# fake prometheus exposition\\n\""`. The two other
+   new tests (`TestHealthOnlyMetricsReachableWithCorrectKey`,
+   `TestHealthOnlyHealthStaysUnauthenticated`) and the negative control
+   `TestMetricsNotServedByHealthOnlyRouter` stayed green, as expected (this mutation adds a
+   route, it does not touch `/health` or the no-handler case).
+2. Remove the `/metrics` mount from `NewHealthOnly` entirely (revert to the pre-fix
+   shape — no route under any configuration). Build still green (unused params are legal
+   in Go). `TestHealthOnlyMetricsReachableWithCorrectKey` failed: `"GET /metrics on the
+   health-only router with correct X-Internal-Key = 404, want 200"`. Test 4
+   (`TestMetricsReachableFromTheRoleThatProducesEachInstrument`) failed on exactly the
+   `worker`/`scheduler` subtests — `RateLimitWaitSeconds/worker`, `FullSyncDuration/worker`,
+   `QueueDepth/worker`, `QueueDepth/scheduler` all failed with "GET /metrics = 404, want
+   200 — <instrument> is produced inside this role's process but its /metrics is not
+   reachable there"; `.../all` and `QueueDepth/api` stayed green (role `all` and `api`
+   never lost their route under this mutation). **This is the pre-fix shape exactly**, so
+   it is also the confirmation requested that test 4 would have failed at BASE (`c78c9ac`)
+   had it existed then — BASE's `NewHealthOnly` took no `PrometheusHandler`/`InternalMW`
+   parameters at all, i.e. unconditionally the same as this mutation for every role this
+   test checks.
+3. Apply `internalMW` to `/health` on the health-only mux as well. Build still green.
+   `TestHealthOnlyHealthStaysUnauthenticated` failed: `"GET /health on the health-only
+   router (with /metrics wired behind the internal key) = 401, want 200 unauthenticated —
+   this is the compose healthcheck probe"`. The pre-existing, unrelated
+   `TestHealthOnlyRouterServesHealth`/`TestHealthOnlyRouterServesNothingElse`/
+   `TestHealthOnlyRouterNotFoundNamesTheRole` (which call `NewHealthOnly` with
+   `nil, nil`) additionally panicked (`nil pointer dereference` inside chi's middleware
+   chain — `r.With(nil)` stores a nil middleware that panics when actually invoked), an
+   even stronger failure signal than a clean test failure.
+   `TestMetricsNotServedByHealthOnlyRouter` (negative control, also called with
+   `nil, nil`) panicked for the identical reason rather than passing — recorded here
+   rather than claimed as "stayed green" for this one mutation, since a panic is not a
+   silent pass either.
+
+All three mutations reverted via `cp` from a pre-mutation backup; `diff` confirmed
+byte-identical to the pre-mutation file before re-running the full suite.
+
+**Full suite.** `go build ./... && go vet ./... && go test ./... -count=1` green.
+1683 passing subtests (BASE `c78c9ac`: 1671); the +12 are the three new
+`metrics_route_test.go` tests plus `TestMetricsReachableFromTheRoleThatProducesEachInstrument`
+and its 8 discovered subtests (1 + 2 + 1 + 8 = 12).
+
+`DECISIONS.md` ADR-078 appended with a "Superseded" note (not rewritten) — the ADR's own
+option table had rejected "mount `/metrics` on every role" for a reason (`worker`/
+`scheduler` have no `router.New()` call) that remains true of `router.New` specifically,
+but the ADR's own documented consequence (the two instruments permanently unreadable)
+made that the only option that actually closes the gap. `future.md`'s "FullSyncDuration
+is write-only..." entry marked `~~struck~~` / FIXED with a pointer to this entry, per
+CLAUDE.md's convention for closed findings, rather than deleted.

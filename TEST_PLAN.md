@@ -1928,3 +1928,60 @@ confirm they still parse after the edits; `scripts/verify-citations.sh` resolvin
 run); and `go build ./... && go vet ./... && go test ./... -count=1` staying green at the
 same count as BASE `67e9d08`, confirming the task touched no source the existing suite
 exercises.
+
+### Task 8 (fix1): `/metrics` reachable from `worker`/`scheduler` (2026-12-26)
+
+Fixes the defect Task 9 recorded (`future.md`, ADR-078 "Consequence" section):
+`FullSyncDuration` and `RateLimitWaitSeconds` are produced inside the `worker` process,
+but only the `api` role previously had a `/metrics` route at all.
+
+- **`router.NewHealthOnly` now serves `/metrics`, gated like `router.New`'s.**
+  `TestHealthOnlyMetricsRequiresInternalKey` — unauthenticated `GET /metrics` against the
+  REAL `NewHealthOnly` + REAL `InternalKeyMiddleware` via `httptest` (not the handler
+  called directly) → 401. `TestHealthOnlyMetricsReachableWithCorrectKey` — correct
+  `X-Internal-Key` → 200, non-empty body (proves test 1 isn't trivially green because the
+  route is simply absent). `TestHealthOnlyHealthStaysUnauthenticated` — `/health` on the
+  SAME mux, with `/metrics` wired behind the key, stays unauthenticated — this is the
+  compose healthcheck probe (`wget http://localhost:8080/health`, every service
+  `restart: unless-stopped`); breaking it restarts every worker/scheduler forever.
+- **`TestMetricsNotServedByHealthOnlyRouter` updated, not deleted.** Its old assertion
+  ("NewHealthOnly never serves `/metrics`, full stop") is now the wrong claim — the whole
+  point of this fix is that it does, when wired. Updated to assert the fail-safe direction
+  instead: with `prometheusHandler, internalMW` both `nil` (what a caller passes when,
+  e.g., `INTERNAL_KEY` is unset), the route is absent — mirroring
+  `TestMetricsNotMountedWithoutInternalMW`'s assertion about `router.New`, on the other
+  mux. Not a weakened guard: it is the SAME "both non-nil or absent" property, restated
+  for the new parameters instead of the removed ones.
+- **`TestMetricsReachableFromTheRoleThatProducesEachInstrument`
+  (`cmd/server/metrics_reachability_test.go`) — the regression guard for the actual
+  defect.** For each of the three instruments and each role `allRoles()` returns whose
+  process produces it (a `produces func(Role) bool` predicate per instrument, cited
+  against the real producing call site — e.g. `FullSyncProcessor.Process` only runs under
+  a started `WorkerPool`, gated on `Role.RunsWorkers()`), builds the mux that role
+  actually gets via `buildRouterForRole` (mirrors `main.go`'s own
+  `role.ServesOnlyHealth()` branch) and asserts `GET /metrics` with the correct key
+  returns 200 with the instrument's metric name present in the body. 8 `(instrument,
+  role)` pairs are discovered and checked; `t.Fatalf`s on an empty set rather than passing
+  vacuously. This predicate mapping is NOT purely structural/AST-discoverable the way
+  `roles_test.go`'s bool-predicate discovery is — "which role's goroutines call
+  `Observe()`" is a dataflow fact through queue-processor construction and
+  `WorkerPool.Start()`, not a method shape a parser can recover — so the roles are
+  discovered (`allRoles()`) and the router-selection logic is discovered (mirrors
+  `main.go`'s real branch), but the instrument→role mapping itself is asserted as a cited
+  static fact, not derived.
+- **Mutations run and reverted** (verbatim failure messages, `diff`-confirmed reverts, in
+  `IMPLEMENTATION_LOG.md`): (1) drop the internal-key middleware from the health-only
+  `/metrics` mount → `TestHealthOnlyMetricsRequiresInternalKey` fails; (2) remove the
+  `/metrics` route from `NewHealthOnly` entirely (the pre-fix shape) →
+  `TestHealthOnlyMetricsReachableWithCorrectKey` fails AND
+  `TestMetricsReachableFromTheRoleThatProducesEachInstrument` fails on every
+  `worker`/`scheduler` subtest — confirming this static mapping is exactly what BASE
+  (`c78c9ac`) would have failed, since BASE's `NewHealthOnly` had no metrics parameters at
+  all; (3) apply the internal-key middleware to `/health` too →
+  `TestHealthOnlyHealthStaysUnauthenticated` fails (and three unrelated pre-existing
+  `nil, nil` tests panic on a nil-middleware call, an even louder failure).
+- Negative controls `TestMetricsRouteRequiresInternalKey` and
+  `TestMetricsNotMountedWithoutInternalMW` (both about `router.New`, untouched by this
+  fix) stayed green throughout every mutation above.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
+  passing subtests (BASE `c78c9ac`: 1671; +12 new).

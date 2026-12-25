@@ -1245,27 +1245,20 @@ name, or pin `COMPOSE_PROJECT_NAME` and hardcode the resulting name, or re-add
 `container_name` on a non-scaled service only (postgres/redis/migrate never scale; only
 api/worker/scheduler need it gone).
 
-## FullSyncDuration is write-only on worker and permanently empty on api (multi-instance phase 2, task 9 — found while writing ADR-078)
+## ~~FullSyncDuration is write-only on worker and permanently empty on api~~ — FIXED 2026-12-26
 
-`FullSyncProcessor` is constructed, and `SetMetrics(metricsRegistry.FullSyncDuration)`
-wired, inside the block gated on `cfg.Queue.OwnsSync || cfg.Queue.RunsWorkers`
-(`backend/cmd/server/main.go:1096`, `:1155`) — true on both `api` (`OwnsSync=true`) and
-`worker` (`RunsWorkers=true`). But `Process()` is only ever invoked by a `WorkerPool`
-started `if role.RunsWorkers()` (`main.go:1181`) — true on `worker`, false on `api`. Since
-`/metrics` is reachable only on the `api` role (ADR-078), the histogram an operator can
-actually scrape never receives an observation: it reads as "zero full syncs have run,"
-permanently, on the one process that can be asked. The real observations land in the
-`worker` role's own process-local Prometheus registry (`metricsRegistry` is a plain local
-variable in `run()`, one instance per process, never shared across roles), which has no
-`/metrics` route at all.
-
-`RateLimitWaitSeconds` and the Redis-backed queue-depth collector do not have this problem:
-the rate limiter runs on `api` too (it is what enqueues), and queue depth is read live from
-Redis at scrape time rather than accumulated in-process.
-
-Not fixed here (found while documenting Task 8's work for Task 9, out of this task's file
-scope). Fix options for later: move `FullSyncDuration` onto a Redis-backed collector (the
-same shape `metrics.RegisterQueueDepth` already uses, so it reads correctly regardless of
-which process incremented it), or expose `/metrics` on the `worker` role as well (reopens
-the "surface cannot grow by accident" property `router.NewHealthOnly` was built for,
-ADR-074 — would need its own decision, not a quick add).
+**Fixed** (multi-instance phase 2, task 8 fix1). This entry described `/metrics` being
+reachable only on the `api` role while `FullSyncDuration` and `RateLimitWaitSeconds` are
+produced inside the `worker` process, so the operator-visible registry never received an
+observation. `router.NewHealthOnly` (`backend/internal/interfaces/http/router/health_only.go`)
+now takes a `prometheusHandler http.Handler` and `internalMW func(http.Handler) http.Handler`
+and mounts `/metrics` behind the same internal-key gate `router.New` uses — both must be
+non-nil or the route does not exist, matching `router.New`'s own fail-safe contract.
+`cmd/server/main.go`'s `NewHealthOnly` call site now passes `metricsRegistry.Handler()` and
+`internalMW`, the same values `router.New`'s `Config` gets. Each non-`api` role now scrapes
+its own process's instruments directly, rather than needing a cross-process aggregator.
+See `cmd/server/metrics_reachability_test.go` (`TestMetricsReachableFromTheRoleThatProducesEachInstrument`)
+for the regression guard, and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md` for the full
+writeup. The `RateLimitWaitSeconds`/queue-depth aside above was also correct as written and
+is unaffected.

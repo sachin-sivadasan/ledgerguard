@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -21,14 +22,18 @@ type composeService struct {
 	Command         interface{} `yaml:"command"`
 	StopGracePeriod string      `yaml:"stop_grace_period"`
 	Volumes         []string    `yaml:"volumes"`
-	// Build is non-nil exactly for services built from this app's own
-	// source (a `build:` block), as opposed to postgres/redis, which pull a
-	// published `image:` instead. TestEveryAppServiceWaitsForMigrate uses
-	// this to DISCOVER which services are "app services" that must wait on
-	// the migrate job, rather than listing them by name — the whole point
-	// being that a new role service (api/worker/scheduler) added later,
-	// which is also built from this same context, is covered automatically.
-	Build interface{} `yaml:"build"`
+	// Build is non-nil for a service with a `build:` block (map form:
+	// `build: {context: ..., dockerfile: ...}`, which is the only form this
+	// compose file uses). On its own this is NOT "is an app service" — see
+	// discoverAppServices, which cross-references Build.Context and Image
+	// across every service rather than trusting one service's own Build key.
+	Build *composeBuild `yaml:"build"`
+	// Image is the service's `image:` tag. A service can have Build and
+	// Image together (the tag the build produces) or Image alone (a
+	// service that runs an image some OTHER service in the file builds,
+	// e.g. a worker reusing api's built image instead of repeating an
+	// identical build: block).
+	Image string `yaml:"image"`
 	// DependsOn covers only the long form (`depends_on: { svc: { condition:
 	// ... } }`), which is what this compose file uses throughout. The short
 	// list form (`depends_on: [svc]`) would fail to unmarshal into this map
@@ -36,6 +41,11 @@ type composeService struct {
 	// dependency" — the guard this struct serves needs the condition, which
 	// only the long form carries.
 	DependsOn map[string]composeDependsOnEntry `yaml:"depends_on"`
+}
+
+// composeBuild is the map form of a service's `build:` key.
+type composeBuild struct {
+	Context string `yaml:"context"`
 }
 
 // composeDependsOnEntry is the long-form depends_on value: a condition such
@@ -141,46 +151,165 @@ func TestRedisPersistsWithAOF(t *testing.T) {
 	}
 }
 
-// TestEveryAppServiceWaitsForMigrate guards the multi-instance migration
-// job: migrations run exactly once, in a dedicated "migrate" service, and
-// every OTHER service built from this app's own source waits for it to
-// exit 0 (condition: service_completed_successfully) before starting.
-// Without this, N role instances (api/worker/scheduler) each race
-// migrator.Up() at boot — safe (golang-migrate serialises them behind a
-// Postgres advisory lock) but silent and slow, and nothing stops one of
-// them from serving traffic before the schema it needs exists.
+// testErrorer is the subset of *testing.T that discoverAppServices /
+// assertAppServicesWaitForMigrate need. *testing.T satisfies it directly,
+// so production tests pass t unchanged. A fake implementation lets
+// TestAppServiceDiscoveredByImageMustWaitForMigrate feed the SAME logic a
+// synthetic compose fragment and capture its Errorf/Fatalf calls instead of
+// failing the real test run — the whole point being a permanent regression
+// test against the parsing+discovery helper, not a one-off mutation of the
+// real compose file.
+type testErrorer interface {
+	Helper()
+	Errorf(format string, args ...interface{})
+	Fatalf(format string, args ...interface{})
+}
+
+// errorRecorder is a testErrorer that records instead of failing. Fatalf
+// panics with itself as the payload so the caller can recover and still
+// observe "this would have been fatal" rather than the panic unwinding the
+// whole test.
+type errorRecorder struct {
+	errors []string
+	fatal  string
+}
+
+func (r *errorRecorder) Helper() {}
+func (r *errorRecorder) Errorf(format string, args ...interface{}) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+func (r *errorRecorder) Fatalf(format string, args ...interface{}) {
+	r.fatal = fmt.Sprintf(format, args...)
+	panic(r)
+}
+
+// runAssertCapturingErrors runs assertAppServicesWaitForMigrate against a
+// synthetic service set and returns what it would have reported, instead of
+// failing the enclosing test.
+func runAssertCapturingErrors(services map[string]composeService) (errs []string, fatal string) {
+	rec := &errorRecorder{}
+	defer func() {
+		recover() //nolint:errcheck // deliberately swallowed: rec already has the Fatalf message.
+		errs = rec.errors
+		fatal = rec.fatal
+	}()
+	assertAppServicesWaitForMigrate(rec, services)
+	return
+}
+
+// discoverAppServices decides "is this an app service?" by resolved image,
+// cross-referenced across every service in the file — NOT by whether a
+// service's own entry happens to have a `build:` block. That property
+// belongs to whichever single service owns the Dockerfile invocation, not
+// to "runs this app's binary": a worker/scheduler added later in the
+// standard compose shape reuses api's built image via `image:` and has no
+// `build:` of its own, so a guard keyed on Build != nil goes quiet on
+// exactly the services it exists to cover.
 //
-// "Every other service built from this app's own source" is discovered via
-// composeService.Build (a `build:` block), NOT a hardcoded service list —
-// postgres and redis are excluded because they pull a published `image:`,
-// not because they are named "postgres"/"redis". A role service added
-// later (Task 7's api/worker/scheduler split) is built from the same
-// context and is picked up by this guard automatically, the same way a
-// hardcoded ["api"] list would NOT be.
+// The property implemented here: a service qualifies if EITHER (a) it has
+// a `build:` block whose context is one that some service in this file
+// builds from, or (b) its `image:` matches the image some such build
+// produces. postgres/redis are excluded because nothing in the file builds
+// from their image — not because of their names.
+func discoverAppServices(services map[string]composeService) map[string]bool {
+	appBuildContexts := map[string]bool{}
+	for _, svc := range services {
+		if svc.Build != nil && svc.Build.Context != "" {
+			appBuildContexts[svc.Build.Context] = true
+		}
+	}
+
+	appImages := map[string]bool{}
+	for _, svc := range services {
+		if svc.Build != nil && appBuildContexts[svc.Build.Context] && svc.Image != "" {
+			appImages[svc.Image] = true
+		}
+	}
+
+	appServices := map[string]bool{}
+	for name, svc := range services {
+		builtFromAppContext := svc.Build != nil && appBuildContexts[svc.Build.Context]
+		runsAppImage := svc.Image != "" && appImages[svc.Image]
+		if builtFromAppContext || runsAppImage {
+			appServices[name] = true
+		}
+	}
+	return appServices
+}
+
+// isMigratorCommand reports whether svc's command carries --migrate-only —
+// the property that makes a service THE migrator, used to exempt it from
+// having to wait on itself. This replaces a hardcoded `name == "migrate"`
+// check: the consequence, intended, is that a seed/backfill one-shot job
+// added later INHERITS the requirement to wait for migrate instead of
+// silently getting the same free pass a name-based exemption would hand
+// every future one-shot job.
+func isMigratorCommand(cmd interface{}) bool {
+	const flag = "--migrate-only"
+	switch c := cmd.(type) {
+	case string:
+		return strings.Contains(c, flag)
+	case []interface{}:
+		for _, item := range c {
+			if s, ok := item.(string); ok && strings.Contains(s, flag) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestEveryAppServiceWaitsForMigrate guards the multi-instance migration
+// job: migrations run exactly once, in a dedicated one-shot job, and every
+// OTHER service that runs this app's binary waits for it to exit 0
+// (condition: service_completed_successfully) before starting. Without
+// this, N role instances (api/worker/scheduler) each race migrator.Up() at
+// boot — safe (golang-migrate serialises them behind a Postgres advisory
+// lock) but silent and slow, and nothing stops one of them from serving
+// traffic before the schema it needs exists.
+//
+// "Runs this app's binary" is discovered by discoverAppServices (resolved
+// image, cross-referenced across all services), NOT a hardcoded service
+// list and NOT solely "has its own build: block" — see that function's
+// doc. A role service added later (Task 7's api/worker/scheduler split) is
+// picked up automatically whether it has its own build: or reuses api's
+// image, the same way a hardcoded ["api"] list would NOT be.
 func TestEveryAppServiceWaitsForMigrate(t *testing.T) {
 	services := loadComposeServices(t)
+	assertAppServicesWaitForMigrate(t, services)
+}
 
-	if _, ok := services["migrate"]; !ok {
-		t.Fatal(`compose file has no "migrate" service — migrations have no dedicated one-shot job`)
+// assertAppServicesWaitForMigrate is the guard's logic, factored out of
+// TestEveryAppServiceWaitsForMigrate so TestAppServiceDiscoveredByImageMustWaitForMigrate
+// can run the SAME logic against a synthetic compose fragment via a fake
+// testErrorer, instead of duplicating the discovery/assertion code against
+// a hand-rolled check.
+func assertAppServicesWaitForMigrate(t testErrorer, services map[string]composeService) {
+	t.Helper()
+
+	appServices := discoverAppServices(services)
+	if len(appServices) == 0 {
+		t.Fatalf("no service in the compose file builds from (or runs the image of a build from) " +
+			"this app's source — discoverAppServices found zero app services to check; a guard that " +
+			"passes on an empty subject set is a vacuous pass, not a clean bill of health")
 	}
 
 	const wantCondition = "service_completed_successfully"
 
-	for name, svc := range services {
-		if name == "migrate" {
-			// The subject of this guard, not one of the services it checks.
-			continue
-		}
-		if svc.Build == nil {
-			// Not built from this app's source (postgres, redis, or any
-			// future service pulling a published image) — migrations are
-			// not this service's concern.
+	for name := range appServices {
+		svc := services[name]
+
+		if isMigratorCommand(svc.Command) {
+			// The migrator itself: exempted because it IS the migrate job
+			// (its command carries --migrate-only), not because of its
+			// name. It is the subject of this guard, not one of the
+			// services checked against it.
 			continue
 		}
 
 		dep, ok := svc.DependsOn["migrate"]
 		if !ok {
-			t.Errorf("service %q is built from this app's source but has no depends_on \"migrate\" "+
+			t.Errorf("service %q runs this app's binary but has no depends_on \"migrate\" "+
 				"entry; it can start before migrations have run", name)
 			continue
 		}
@@ -188,6 +317,56 @@ func TestEveryAppServiceWaitsForMigrate(t *testing.T) {
 			t.Errorf("service %q depends_on \"migrate\" with condition %q, want %q",
 				name, dep.Condition, wantCondition)
 		}
+	}
+}
+
+// TestAppServiceDiscoveredByImageMustWaitForMigrate is the permanent
+// regression test for the Important finding: a service with NO build:
+// block of its own, whose image: is the one some other service in the file
+// builds, must still be required to wait for migrate. It is exactly the
+// shape a worker/scheduler role service takes in the standard compose
+// pattern (reuse the built image via image:, no second identical build:),
+// and exactly the shape the old `svc.Build == nil → skip` logic filed
+// alongside postgres/redis and never checked.
+func TestAppServiceDiscoveredByImageMustWaitForMigrate(t *testing.T) {
+	const fragment = `
+services:
+  migrate:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    command: ["--migrate-only"]
+  api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    image: ledgerguard-api:latest
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    image: ledgerguard-api:latest
+    command: ["--role=worker"]
+`
+	var cf composeFile
+	if err := yaml.Unmarshal([]byte(fragment), &cf); err != nil {
+		t.Fatalf("failed to parse synthetic compose fragment: %v", err)
+	}
+
+	errs, fatal := runAssertCapturingErrors(cf.Services)
+	if fatal != "" {
+		t.Fatalf("guard fataled instead of flagging the offending service by name: %s", fatal)
+	}
+
+	flagged := false
+	for _, e := range errs {
+		if strings.Contains(e, `"worker"`) {
+			flagged = true
+		}
+	}
+	if !flagged {
+		t.Fatalf("guard did not flag %q (declares the image api's build produces, has no build: "+
+			"block of its own, and has no depends_on migrate); errors seen: %v", "worker", errs)
 	}
 }
 

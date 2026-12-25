@@ -910,6 +910,103 @@ Body records that `processed_webhooks` was the table that exposed the heuristic.
 
 ---
 
+### Task 12: Close the unlocked rebuild route
+
+**Added 2026-12-25**, after the whole-branch review. Not in the original plan — found by the
+fresh-reader review of `docs/derivations/mutual-exclusion.md`, confirmed live, and the
+operator chose to fix rather than park it.
+
+**Files:**
+- Modify: `internal/interfaces/http/handler/sync.go` (or wherever `SyncApp`/`SyncAllApps` live)
+- Modify: `internal/interfaces/http/router/router.go` around `:577`
+- Modify: `cmd/server/main.go` (the `syncHandler` construction near `:328`)
+- Test: `internal/interfaces/http/router/unlocked_rebuild_test.go`
+
+**Interfaces:**
+- Consumes: nothing from earlier tasks.
+- Produces: a guard that refuses the legacy sync routes while `cfg.Queue.Enabled`.
+
+**The defect.** `POST /api/v1/sync/{appID}` (`router.go:577`) and
+`POST /sync/transactions/{appID}` reach `SyncHandler.SyncApp` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously, and `SyncService` holds **no lock manager** —
+`grep -c 'lockManager\|LockManager\|AcquireLock' internal/application/service/sync_service.go`
+returns 0. The handler is wired **unconditionally** at `main.go:328`, outside the
+`if !cfg.Queue.Enabled` block beneath it. Two concurrent POSTs rebuild one app's ledger, at a
+single instance, with no precondition and no race window.
+
+Task 8 of this plan made `SyncScheduler` refuse to start because "SyncService has no mutual
+exclusion for multi-instance use". **The scheduler that calls this service was guarded; the
+HTTP route to the same service was not.**
+
+**Why refusal is safe, verified before this task was written:**
+- The live Flutter app calls only `/api/v1/sync/enqueue/{appID}`, `/jobs`, `/jobs/{id}` and
+  `/jobs/{id}/cancel` (`frontend-flutter/lib/services/sync_status_service.dart:97,116,128`).
+  It never calls the legacy route.
+- `appHandler.SetSyncTrigger` prefers `queueSyncService` (`main.go:1190`) and falls back to
+  `syncService` only when the queue is off (`:1193`).
+
+So with `QUEUE_ENABLED=true` — the default in both the config and `deploy/cohost` — the legacy
+HTTP route is the **only** live consumer of the unlocked path.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestLegacySyncRoutesRefuseWhenQueueEnabled(t *testing.T) {
+	// The unlocked rebuild path must not be reachable while the queue owns syncing.
+	// 409 Conflict: the request is well-formed, the server state forbids it.
+	rec := postTo(t, routerWithQueueEnabled(t), "/api/v1/sync/"+appID)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("legacy sync route returned %d, want 409 while QUEUE_ENABLED is true", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "enqueue") {
+		t.Error("the refusal must name the endpoint to use instead")
+	}
+}
+
+func TestLegacySyncRoutesStillWorkWhenQueueDisabled(t *testing.T) {
+	// With the queue off there is no alternative, and SyncScheduler already
+	// refuses to boot — so the route is the only sync there is.
+	if rec.Code == http.StatusConflict { t.Fatal("refused with no queue to fall back on") }
+}
+```
+
+- [ ] **Step 2: Run and verify it fails**
+
+- [ ] **Step 3: Add the guard**
+
+Refuse with **409 Conflict** and a body naming `/api/v1/sync/enqueue/{appID}`. Decide and
+state in a comment whether the guard lives in the router (route not mounted) or the handler
+(mounted, refuses) — **the handler is preferred**, so an operator hitting the old path gets an
+explanation rather than a 404 that reads like a deploy fault.
+
+- [ ] **Step 4: Verify both tests pass**
+
+- [ ] **Step 5: Mutation check**
+
+Remove the guard in a form that still compiles. `TestLegacySyncRoutesRefuseWhenQueueEnabled`
+must fail. Restore.
+
+- [ ] **Step 6: `demo_service.go:144`**
+
+A fourth unlocked `RebuildFromTransactions` caller. Determine whether it is reachable outside
+demo mode. If it is, guard it the same way; if not, add a comment saying why it is safe and
+record it in `future.md`. **Do not guess** — read the call path.
+
+- [ ] **Step 7: Update the records**
+
+`future.md` — mark the unlocked-route finding FIXED. `DECISIONS.md` — an ADR for refusing the
+legacy route rather than adding a lock to `SyncService`, with the reason: `SyncService` is the
+pre-queue path and giving it a lock manager would mean maintaining two locked sync
+implementations. Correct `docs/derivations/mutual-exclusion.md`'s centrepiece, whose title
+answer is currently "Yes" **because of this route** — with the route guarded, re-derive that
+answer and say what it is now.
+
+- [ ] **Step 8: Commit**
+
+Message: `fix(sync): refuse the unlocked legacy rebuild route while the queue owns syncing`.
+
+---
+
 ## Out of scope — do not build these
 
 Listed because each is adjacent enough that an implementer might reach for it:

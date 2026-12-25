@@ -2198,7 +2198,34 @@ proposal; the surviving shape is narrow.
 6. **Two conversion policies, never mixed in one chart:** realised flows at the last trading day
    on or before their transaction date; run-rates (MRR, revenue-at-risk) at one period-end rate.
 7. **Forecasting is excluded.** It fits a regression over 12 months of snapshots; fed converted
-   figures it extrapolates FX drift as revenue growth.
+   figures it extrapolates FX drift as revenue growth. The MRR **trend** is excluded for the
+   same reason — one rate applied to a series misstates every point but the last. Both
+   endpoints therefore report their own **native** `currency`, and the dashboard labels those
+   two cards "— native" while a conversion is active, rather than letting them inherit the
+   converted label from the KPI cards above them (C3, 2026-12-25).
+8. **Staleness bound: `currency.maxRateStaleness = 10 days`.** A lookup that finds only a rate
+   older than that returns `ErrRateTooStale` and the handler answers **503** — never a figure
+   converted at a stale rate, and never native figures relabelled with the requested currency.
+   Ten days covers a long weekend plus a holiday run plus a few days of scheduler outage.
+9. **The synced pairs are derived from the offered display currencies**, not listed separately:
+   `currency.SyncPairs()` = (`SettlementCurrencies` × `DisplayCurrencies`) minus identity. Two
+   hand-written lists had already drifted — `USD/EUR` fetched forever and read by nothing,
+   `EUR→USD` never fetched at all, so a EUR-settled partner choosing USD got a permanent 503,
+   because `Converter` does a direct pair lookup with **no inversion** (C2, 2026-12-25).
+
+### Scope: 3 of ~18 money endpoints convert
+
+Only `/metrics` (`GetMetricsByPeriod`), `/metrics/latest` (`GetLatestMetrics`), `/reports/mrr`
+and `/reports/earnings` honour `?display_currency=`. Every other money-bearing endpoint — the
+remaining reports, the payout surfaces, the public Revenue API — serves **native** figures and
+always has.
+
+That is a deliberate stopping point (the Task 4e ruling: one realised-flow surface, one
+run-rate surface, and the dashboard, which is the minimum that exercises both conversion
+policies). It is also a real user-facing inconsistency: the preference is **global**, so a user
+who selects INR sees ₹ on three screens and $ on twenty, with nothing on those twenty
+explaining why. Recorded in `future.md` rather than papered over, because the fix is either a
+per-screen native marker or a documented statement of scope, and both are product decisions.
 
 ### Consequences
 

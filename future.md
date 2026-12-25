@@ -749,3 +749,82 @@ the other reason it waits for mobile to exist.
 
 `lock_after_seconds` belongs in the same `/me` `session_policy` block as the idle timeout, so
 it is tunable without a release.
+
+---
+
+## Currency display: three things the 2026-12-25 branch deliberately did not fix
+
+Recorded at the end of the whole-branch fix wave. None of these is a regression; all three are
+honest statements of where the feature stops.
+
+### 1. The preference is global; three surfaces honour it
+
+`user_preferences.currency` is one value for the whole account, but only `/metrics`,
+`/metrics/latest`, `/reports/mrr` and `/reports/earnings` convert. Every other money-bearing
+surface — the remaining ~15 reports, the payout screens, the public Revenue API — renders
+native figures.
+
+So a user who picks INR sees **₹ on three screens and $ on twenty**, with nothing on those
+twenty saying why. A reasonable person concludes the preference is broken, or worse, reads a
+native dollar figure as rupees because the setting says INR.
+
+Two possible answers, both product decisions:
+- **a per-screen native marker** — the shape the dashboard's forecast and MRR trend cards
+  already use ("— native" plus a one-line note), applied to every unconverted money surface
+  while a conversion is active; or
+- **a documented statement of scope** — say in Settings which surfaces the preference affects,
+  and stop implying it is global.
+
+The marker scales badly (twenty screens to touch, each needing to know the global preference);
+the statement is cheap but leaves the user doing the translation. Converting all twenty is the
+third option and the most expensive: each one needs its own policy choice (flow vs period-end)
+and its own mixed-currency guard.
+
+### 2. F27's new asymmetry: the same dataset 503s converted and 200s native
+
+A mixed-currency app now behaves two different ways over **one** dataset:
+
+| Request | Result |
+|---|---|
+| `?display_currency=INR` | **503** `cannot convert: this report mixes more than one source currency` |
+| native (no parameter) | **200**, with the cents **summed across currencies** and labelled with whichever currency came first |
+
+The converted path is correct and the native path is the original F27 bug, untouched. The
+guard was added only where conversion made the error *worse* (re-pricing a EUR row at a USD
+rate). So the branch made the refusal visible in exactly one place while leaving the silently
+wrong answer as the default.
+
+Fixing the native path means bucketing by currency, which means `daily_metrics_snapshot` can no
+longer carry one total per (app_id, date). Migration 000057 explicitly declined to re-key the
+table — three finders and 26 call sites change meaning with no compiler error — and named the
+preferred shape: a child table whose parent stops carrying totals, **not** a second place the
+same total lives.
+
+Until then the honest interim is to make the native path *say* it is mixed, rather than
+labelling a cross-currency sum with one currency.
+
+### 3. Conversion cannot reach before 2024-01-01
+
+`fxRateFloorDate` is 2024-01-01 and `fx_rates` holds nothing earlier. `ConvertFlow` prices each
+earnings row at its own transaction date, so **one pre-2024 charge 503s the whole earnings
+report** — a partner with four years of history cannot see any converted earnings at all, and
+the error does not say which row caused it.
+
+Three options, in increasing cost:
+- extend the floor (Frankfurter serves ECB data back to 1999; it is one longer backfill
+  request per pair, bounded by the table's size, which is trivial);
+- convert what can be converted and mark the rest unconverted per row — this is the only
+  option that stays honest for a date genuinely outside any rate source;
+- report *which* rows are unreachable in the 503 body, so the user can at least narrow the
+  range themselves.
+
+The first is nearly free and should probably just be done; it only moves the cliff rather than
+removing it, which is why the second exists.
+
+### 4. (smaller) A settlement currency outside the list 503s
+
+`currency.SettlementCurrencies` is `EUR, INR, USD` — a hand-maintained list, because nothing in
+the schema enumerates the currencies actually in use. A partner settled in GBP who asks for USD
+gets a 503: correct (we hold no rate) but a refusal, and nothing tells the operator to extend
+the list. A startup check that compares `SELECT DISTINCT currency FROM transactions` against
+the list, and logs the gap, would turn a silent refusal into a visible one.

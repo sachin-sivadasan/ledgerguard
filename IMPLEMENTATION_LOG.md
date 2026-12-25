@@ -5750,8 +5750,11 @@ Review of the `sent_notifications` dedupe fix (d846b73) found two gaps it left b
   that process until a different tick or instance somehow revisited the hour. Each early-return
   path now leaves the marker in the state the fix intends: the query-error path returns WITHOUT
   marking (the check never ran at all, so the next tick must retry the whole thing); the
-  zero-users path DOES mark (genuinely nothing to retry — marking just skips a redundant query
-  for the rest of the hour); the lease-lost-mid-loop path returns WITHOUT marking (the batch was
+  zero-users path DOES mark — but that one is a **carry-over, not a decision made here**: the
+  old code marked the hour before the query even ran, so zero users already ended the hour, and
+  this change only moved the marker for the paths that have users. The pre-existing gap it keeps
+  is that a preference row created later in the same hour is not picked up until the next hour.
+  Reviewed and kept rather than examined; the lease-lost-mid-loop path returns WITHOUT marking (the batch was
   real and incomplete, so the next tick — this instance regaining the lease, or another
   instance — must retry the remaining users); and the normal completion path marks only once
   every user in `userIDs` was attempted. A comment at the final assignment states why this move

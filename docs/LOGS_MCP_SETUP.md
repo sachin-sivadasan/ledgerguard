@@ -95,15 +95,27 @@ the Docker socket read-only + a config:
 # vector.toml
 [sources.docker]
 type = "docker_logs"
-include_containers = ["ledgerguard-api"]     # Vector matches by substring on the
-                                              # container's actual name, so this still
-                                              # matches once ledgerguard-api has no
-                                              # fixed container_name (real name is
-                                              # compose-project-derived, e.g.
-                                              # "cohost-ledgerguard-api-1") — verify
-                                              # this against the installed Vector
-                                              # version before relying on it, since this
-                                              # phase is not yet implemented.
+include_containers = ["ledgerguard-api"]     # ⚠ AS WRITTEN THIS LIKELY MATCHES NOTHING.
+                                              # ledgerguard-api has no container_name
+                                              # (it must stay scalable), so its real
+                                              # name is compose-project-derived:
+                                              # "cohost-ledgerguard-api-1". Review
+                                              # reports Vector's docker_logs
+                                              # include_containers is a PREFIX match,
+                                              # and "ledgerguard-api" is not a prefix of
+                                              # "cohost-ledgerguard-api-1" — it starts
+                                              # with "cohost-". An earlier comment here
+                                              # claimed substring matching and concluded
+                                              # it "still matches"; that premise is the
+                                              # thing in doubt, so treat the reassurance
+                                              # as withdrawn.
+                                              # UNVERIFIED: nobody has yet confirmed
+                                              # prefix-vs-substring against an installed
+                                              # Vector. Before building this phase,
+                                              # check the docs for the pinned version,
+                                              # then anchor to "cohost-" or switch to
+                                              # include_labels (a compose label survives
+                                              # any container-name scheme).
 
 [transforms.parse]
 type = "remap"

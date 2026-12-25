@@ -5546,3 +5546,24 @@ is reconciling against, worth keeping independent of this specific incident:**
    removed three, and nothing in CI caught it: deleting tests never fails a build or a test run
    — the absence is silent by construction, so a deletion has to be verified by counting what's
    left, not by watching `go test` stay green.
+
+## One active scheduler per deployment (multi-instance phase 2, task 4) — 2026-12-25
+
+`internal/application/scheduler/lease.go` adds `LeasedScheduler`: a renewal goroutine on
+the lease's own cadence plus a work goroutine on the scheduler's interval, gated on
+holding the lease. Wraps the notification, daily-catchup, fx-rate and audit-retention
+schedulers in `cmd/server/main.go`, inside the existing `Role.RunsSchedulers()` gate.
+`SyncScheduler` is deliberately not wrapped (its `Start` always errors; ADR-073).
+
+- `queue.LockManager.RenewSweepLease` — compare-and-`PEXPIRE`, because phase 1's
+  acquire/release pair cannot renew without deleting the key the lease is made of.
+- `CheckOnce` / `PruneOnce` / `Interval()` single-pass entry points on the wrapped
+  schedulers, so the wrapper owns the ticker and can run a pass the moment it acquires.
+- Mid-pass lease gates in `DailyCatchupScheduler.enqueueAll` (between partners and
+  between apps) and `NotificationScheduler.checkAndSend` (between users).
+- `started` guards on three schedulers' `Stop()`: the leased path never calls their
+  `Start`, and the shutdown drain would otherwise block forever on a `doneCh` nothing
+  closes.
+
+See ADR-076 for the per-scheduler safety analysis (fx_rate is **not** append-only-safe)
+and `verification.md` for the mutation results.

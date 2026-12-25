@@ -1182,3 +1182,24 @@ concurrent entries rather than total runs.
 Not fixed during the phase-2 plan: it is a test-only defect in already-merged phase-1 code,
 and changing it from a phase-2 branch mixes concerns. The diagnosis above is the whole job;
 the edit is a few lines.
+
+## `daily_catchup`'s watermark is a read-then-write, and the lease is what closes it
+
+*(Recorded 2026-12-25, multi-instance phase 2 task 4.)* The brief for that task described
+this race as already parked here. It was not — searching `future.md` for it returns
+nothing — so it is recorded now rather than assumed.
+
+`DailyCatchupScheduler.check` reads `LastRunDate` to decide whether tonight is done and
+calls `ClaimRun` only **after** the per-app sweep, deliberately, so a partial run is
+retried later the same day. There is no lock between the read and the write, so two
+instances whose ticks land together both pass the read gate and both run the entire
+per-app sweep; the second `ClaimRun` then returns `claimed=false` and logs the Warn that
+already names this ("watermark was already claimed by another run for today").
+
+ADR-076's lease closes it **in practice** — of N scheduler instances only one runs the
+pass at all — but not **in principle**: the lease can change hands between the read and
+the claim, which is exactly why `enqueueAll` now aborts mid-pass. A principled fix is to
+claim conditionally *before* the sweep and release the claim on a partial run, or to make
+the claim itself the gate (`ClaimRun` first, `ON CONFLICT DO NOTHING`, sweep only if
+claimed, un-claim on failure). Not done here: it changes the retry semantics the current
+ordering exists to provide, and it needs its own test matrix.

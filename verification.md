@@ -1034,3 +1034,50 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `roles.go` no longer claims `ServesOnlyHealth` is the exact complement of
       `ServesHTTP` (false for an unparsed `Role`); it states the invariant it actually
       has and names `parseRole` as what keeps an unparsed Role out of `run()`.
+
+## Multi-instance phase 2, task 4 — one active scheduler (2026-12-25)
+
+- [x] **Renewal is independent of the work interval.** A 24h scheduler with a 400ms lease
+      TTL keeps its lease while miniredis is fast-forwarded 1.2s (3× the TTL) with no work
+      tick at all. Asserted against Redis — a standby's `AcquireSweepLease` must still
+      decline — not only against the local `HoldsLease()` flag, which a one-shot set would
+      leave true forever. Mutation: `renewInterval = workInterval` (the original spec's
+      rule) → "the lease was not renewed: a standby acquired it".
+- [x] **A pass aborts when the lease is lost mid-way.** `daily_catchup`'s sweep stops at
+      3 of 7 apps; the notification pass stops at 2 of 5 users. Mutations: dropping the
+      per-app check → 7 of 7; dropping both checks → 7 of 7; dropping the notification
+      check → 5 of 5.
+- [x] **Negative control for the gate.** An unleased pass (nil gate) and a pass whose gate
+      holds throughout both cover all 7 apps / all 5 users. A gate tightened until it
+      rejects everything would fail this.
+- [x] **A standby runs promptly after failover, pinned against the lease TTL** (not the
+      24h work interval). Mutations: no immediate run on acquiring → "the standby never
+      ran after failover"; `Stop()` skipping the release → same.
+- [x] **Ungraceful failover.** A holder that dies without releasing: the standby takes
+      over once the key expires, and not before. (Separate test — miniredis expires keys
+      only on `FastForward`, so the graceful test is driven entirely by `Stop`'s release.)
+- [x] **A standby never runs work on its own ticker.** 20ms work interval, 2s TTL: the
+      standby runs 0 passes while the holder runs ≥2 over the same window. Mutation:
+      removing the work-loop gate → "the standby ran the job 20 times". This mutation
+      SURVIVED the first round — the failover test's 24h interval means its ticker never
+      fires — and the test was added for it.
+- [x] **A refused renewal makes the holder stand down**; its work stops, not just its
+      flag. Mutation: not clearing `held` → "timed out waiting for the old holder to
+      notice". Also survived the first round; test added.
+- [x] **An errored renewal does NOT.** Five renewal intervals of `connection refused`
+      leave the lease held. Mutation: treating the error as a loss → "a Redis blip now
+      stops the nightly jobs". Negative control in the same test: a *refusal* through the
+      same fake must still stand the holder down.
+- [x] **`RenewSweepLease` is compare-and-PEXPIRE.** Mutations: dropping the holder
+      comparison → a non-owner renews; returning 1 without `PEXPIRE` → the TTL is not
+      extended and another holder acquires.
+- [x] **No scheduler starts outside its lease.** Mutation: adding a bare
+      `notificationScheduler.Start(ctx)` beside the leased start → named by
+      `TestNoSchedulerStartsOutsideItsLease`. **And the lease did not replace the role
+      gate:** mutation `if role.RunsSchedulers()` → `if true` on the fx-rate start →
+      `TestEverySubsystemIsGatedOnRole/fxRateScheduler` fails.
+- [x] **Lease names.** The guard asks what would be *invalid*, not whether two rows
+      repeat: two schedulers sharing a name exclude **each other** (one silently never
+      runs), and a `LeaseName*` constant missing from `AllLeaseNeeds()` is a scheduler
+      wrapped with no recorded reason. Constants are discovered from the source.
+- [x] `go test ./...` green; `go vet ./...` clean; `gofmt -l .` empty.

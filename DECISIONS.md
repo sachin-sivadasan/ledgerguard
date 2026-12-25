@@ -2799,3 +2799,80 @@ does not change the caller's answer.
 `auditOrRefuse` — an unrecordable trigger does not publish. `TestEveryAdminHandlerAudits`
 now closes over one level of helper indirection by *discovering* which `*AdminHandler`
 methods reach an audit call, rather than naming `publishTrigger`.
+
+---
+
+## ADR-076: One active scheduler per deployment, with a renewal timer of its own
+
+**Status:** Accepted (2026-12-25) — multi-instance phase 2, task 4
+
+**Context.** Phase 2 split the process into `api` / `worker` / `scheduler` roles, and
+task 3 gated every scheduler's startup on `Role.RunsSchedulers()`. That makes one
+scheduler instance safe. It does nothing for **two**: both answer true to the predicate
+and both start the same nightly tickers.
+
+The design note for this work said "renew each tick, TTL = 3× renewal". That rule is
+borrowed from cron-like scheduling and is wrong here, because these are boot-phase
+`time.NewTicker`s with work intervals of 24h (audit retention), 12h (sync), 6h (fx
+rates) and 15m (catch-up, notifications). Under it, audit retention would hold a
+**72-hour lease** — failover measured in days, which is strictly worse than the
+`restart: unless-stopped` the compose file already provides.
+
+**Decision.** `scheduler.LeasedScheduler` wraps one pass of work behind a named Redis
+lease, **inside** the role gate rather than instead of it: the role decides whether this
+process is in the running at all; the lease decides which of the N scheduler instances is
+the active one. It runs **two independent timers**:
+
+- a **renewal** ticker on the lease's own cadence (`defaultLeaseTTL` 90s ÷ 3), which both
+  renews a held lease and attempts to acquire one it does not hold. Failover is therefore
+  bounded by the TTL, never by the work interval;
+- a **work** ticker on the wrapped scheduler's interval, gated on holding the lease.
+  Standbys tick too — the gate is what keeps them silent — so the gate inside the work
+  loop is load-bearing, not decorative.
+
+Three further properties:
+
+1. **On acquiring, run once immediately.** The work tickers are boot-relative, so a
+   standby that takes over at 03:05 would otherwise wait out its own next tick — up to 24
+   hours after the failover it just absorbed.
+2. **A pass aborts mid-way when the lease is lost.** The catch-up sweep walks every
+   partner and every app, and the notification pass walks every user; losing the lease at
+   item 4 of 7 means the new holder has already started its own pass. Both consult a lease
+   gate **between units of work**, not only at entry.
+3. **A refused renewal is a loss; an errored renewal is not.** `ok=false` is evidence
+   another instance holds the lease, so the holder stands down. An error says nothing about
+   who holds the key — and if Redis is genuinely down, nobody else can acquire it either —
+   so the lease is kept and the next renewal (several, before the TTL) retries.
+
+**Which schedulers actually need this** (recorded in `AllLeaseNeeds()` in
+`internal/application/scheduler/lease.go`, not only here):
+
+| Scheduler | Unsafe at N? | Why |
+|---|---|---|
+| notification | **yes** | `lastCheckedHour` is per-process, so N instances send N copies of every daily summary — N real emails to a real user |
+| daily_catchup | **yes** | `LastRunDate`/`ClaimRun` is a read-then-write with no lock between; parked in `future.md` |
+| fx_rate | **yes** | **not** "safe — append-only", as the earlier spec text claimed: `fx_rates` PK is `(base, quote, rate_date, observed_at)` with `observed_at DEFAULT NOW()`, so two instances inserting the same ECB rate write two rows and `ON CONFLICT DO NOTHING` never fires |
+| audit_retention | no | idempotent `DELETE WHERE`; wrapped for uniformity, though N passes are N concurrent large DELETEs |
+| sync | — | **not wrapped.** `SyncScheduler.Start` unconditionally returns an error and `run()` has no callers (ADR-073), so there is no loop to gate; wrapping it would read as coverage it does not have |
+
+**`RenewSweepLease` was added to `LockManager`.** Phase 1's `AcquireSweepLease` /
+`ReleaseSweepLease` cannot renew between them: Acquire is `SET NX`, so a live holder
+calling it on its own lease always declines and a false return is indistinguishable from
+"someone else took it". The only composition of the two that extends a TTL is
+release-then-reacquire, which **deletes the key the lease is made of** — and in that
+window a standby's `NX` succeeds and two instances both believe they are active. The new
+method is compare-and-`PEXPIRE`, mirroring the existing `ExtendLockIfOwner`.
+
+**Consequences.**
+- With Redis absent (queue disabled) there is no lease; each scheduler falls back to its
+  own unleased loop and logs a Warn naming the limitation. That is correct for the
+  single-instance deployment that configuration describes. **Running N instances with
+  Redis off is the one unsafe combination.**
+- The wrapped schedulers' own `Start()` is no longer called on the leased path, so
+  `NotificationScheduler`, `DailyCatchupScheduler` and `FXRateScheduler` gained the
+  `started` guard `SyncScheduler.Stop` already had: `Stop()` on a never-started loop would
+  otherwise `close(stopCh)` and block forever on a `doneCh` nothing will close — a hang to
+  SIGKILL from the shutdown drain, which calls `Stop` on every scheduler it constructed.
+- `TestNoSchedulerStartsOutsideItsLease` pins the mistake that actually matters:
+  re-adding a bare `notificationScheduler.Start(ctx)` next to the leased start compiles,
+  boots, passes every scheduler test, and is invisible until a second replica exists.

@@ -55,7 +55,7 @@ entity "transactions" as transactions {
   tax_on_fees_cents : BIGINT
   net_amount_cents : BIGINT
   *amount_cents : BIGINT
-  currency : VARCHAR(3) <<DEFAULT: USD>>
+  currency : VARCHAR(3) <<no default since 000056; '' = unknown>>
   *transaction_date : TIMESTAMPTZ
   created_date : TIMESTAMPTZ
   available_date : TIMESTAMPTZ
@@ -85,7 +85,7 @@ entity "subscriptions" as subscriptions {
   shop_name : VARCHAR(255)
   plan_name : VARCHAR(255)
   *base_price_cents : BIGINT
-  currency : VARCHAR(3) <<DEFAULT: USD>>
+  currency : VARCHAR(3) <<DEFAULT: 'USD' -- latent sentinel, see future.md>>
   billing_interval : VARCHAR(20) <<CHECK: MONTHLY, ANNUAL>>
   *status : VARCHAR(20) <<CHECK: ACTIVE, CANCELLED, FROZEN, PENDING, UNINSTALLED>>
   last_recurring_charge_date : TIMESTAMPTZ
@@ -111,6 +111,19 @@ entity "subscription_events" as subscription_events {
   created_at : TIMESTAMPTZ
 }
 
+' Reference data, not tenant data: fx_rates has no app_id and no foreign key,
+' because an exchange rate belongs to nobody. APPEND-ONLY -- observed_at is in
+' the primary key so a corrected rate is a NEW ROW, never an UPDATE. ADR-067.
+entity "fx_rates" as fx_rates <<reference>> {
+  *base : VARCHAR(3) <<PK>>
+  *quote : VARCHAR(3) <<PK>>
+  *rate_date : DATE <<PK>> -- the date the rate is FOR
+  *observed_at : TIMESTAMPTZ <<PK>> -- when WE fetched it
+  --
+  *rate : NUMERIC(20,10) <<CHECK: > 0>>
+  *source : TEXT
+}
+
 entity "daily_metrics_snapshot" as daily_metrics_snapshot {
   *id : UUID <<PK>>
   --
@@ -126,6 +139,7 @@ entity "daily_metrics_snapshot" as daily_metrics_snapshot {
   two_cycles_missed_count : INT
   churned_count : INT
   total_subscriptions : INT
+  currency : VARCHAR(3) <<DEFAULT: ''>>
   created_at : TIMESTAMPTZ
   updated_at : TIMESTAMPTZ
   <<UNIQUE: app_id, date>>
@@ -178,7 +192,7 @@ entity "user_preferences" as user_preferences {
   auto_sync : BOOLEAN <<DEFAULT: TRUE>>
   sync_frequency : VARCHAR(20) <<DEFAULT: Every 6 hours>>
   workspace_name : VARCHAR(100) <<DEFAULT: My Shopify Apps>>
-  currency : VARCHAR(3) <<DEFAULT: USD>>
+  currency : VARCHAR(3) <<DEFAULT: '' since 000059 (was 'USD')>>
   timezone : VARCHAR(50) <<DEFAULT: America/New_York>>
   primary_kpis : TEXT[]
   secondary_widgets : TEXT[]

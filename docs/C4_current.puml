@@ -9,6 +9,10 @@ System_Ext(firebase, "Firebase Auth", "Authentication")
 System_Ext(shopify, "Shopify Partners", "OAuth & Partner API")
 System_Ext(openai, "OpenAI API", "AI insights")
 System_Ext(mixpanel, "Mixpanel", "Analytics event tracking")
+' ECB daily reference rates, no API key. Reached ONLY by the daily sync job --
+' never on a request path, so an outage costs stale rates, not a failed page.
+' ADR-067.
+System_Ext(frankfurter, "Frankfurter (ECB)", "Daily FX reference rates")
 ContainerDb_Ext(postgres, "PostgreSQL", "Data storage")
 ContainerDb_Ext(redis_ext, "Redis", "Job queue, progress, locks")
 
@@ -153,6 +157,15 @@ Container_Boundary(api, "API Server (Go 1.22+)") {
     Component(sync_scheduler, "SyncScheduler", "Scheduler", "12-hour background sync (disabled when queue enabled)")
     Component(daily_catchup_scheduler, "DailyCatchupScheduler", "Scheduler", "3 AM UTC, 2-day lookback catch-up sync")
     Component(notification_scheduler, "NotificationScheduler", "Scheduler", "15-min tick, hour-dedup daily summary")
+    ' Watermark-driven, NOT target-hour like the two above: it reads MAX(rate_date)
+    ' and fetches that+1..today in one request, so a multi-day outage self-heals and
+    ' the backfill and the daily job are the same code path. An append-only rate
+    ' table cannot tolerate a skipped day the way lookbackDays-based sync can.
+    Component(fx_rate_scheduler, "FXRateScheduler", "Scheduler", "6-hourly watermark sync of ECB rates")
+    ' Conversion lives in its own package so the replay cannot reach it casually.
+    ' Called ONLY from HTTP response assembly -- never from the ledger rebuild or
+    ' the snapshot replay, which would make a snapshot rate-dependent. ADR-067.
+    Component(currency_converter, "currency.Converter", "Domain", "ConvertFlow / ConvertAtPeriodEnd, refuses stale rates")
 
     ' Queue-Based Sync System
     Component(queue_sync_handler, "QueueSyncHandler", "HTTP Handler", "POST /sync/enqueue, GET /sync/jobs")
@@ -311,6 +324,10 @@ Rel(apikey_handler, apikey_repo_if, "CRUD API keys")
 Rel(user_prefs_handler, user_prefs_repo_if, "CRUD preferences")
 Rel(sync_scheduler, sync_service, "Trigger periodic sync")
 Rel(daily_catchup_scheduler, queue_sync_service, "Enqueue catch-up jobs")
+Rel(fx_rate_scheduler, frankfurter, "Fetch rate range (daily job only, never a request path)")
+Rel(fx_rate_scheduler, postgres, "Append to fx_rates")
+Rel(currency_converter, postgres, "Read fx_rates (LatestOnOrBefore)")
+Rel(metrics_handler, currency_converter, "?display_currency= at response assembly")
 Rel(daily_catchup_scheduler, app_repo_if, "List active apps")
 Rel(notification_scheduler, partner_repo_if, "Get partner accounts")
 Rel(notification_scheduler, app_repo_if, "Get apps per account")

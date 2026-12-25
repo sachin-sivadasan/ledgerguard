@@ -837,3 +837,19 @@ the schema enumerates the currencies actually in use. A partner settled in GBP w
 gets a 503: correct (we hold no rate) but a refusal, and nothing tells the operator to extend
 the list. A startup check that compares `SELECT DISTINCT currency FROM transactions` against
 the list, and logs the gap, would turn a silent refusal into a visible one.
+
+### The same unknown-currency sentinel survives in a fourth table
+
+`subscriptions.currency` is still `VARCHAR(3) DEFAULT 'USD'` (`migrations/000005:9`) — the
+branch that removed this shape from `transactions` (000056) and `user_preferences` (000059)
+never touched it.
+
+**Latent, not live.** The ledger rebuild always sets the column explicitly from the last
+recurring charge, whose currency is now `""` when unknown, so the default never fires on any
+current write path. It would fire on an INSERT that omitted the column, and there is nothing
+stopping someone adding one.
+
+Noted while updating `docs/ER_current.puml` for the currency work — the ER diagram now carries
+the marker. Closing it is one migration plus a check that no code depends on the default. The
+backfill question is the same as 000056's and gets the same answer: a historical `'USD'` cannot
+be distinguished from the sentinel, so existing rows are not rewritten.

@@ -295,25 +295,42 @@ token := crypto.DecryptAES256GCM(encrypted, masterKey)
 
 ## 6. Deployment Environments
 
-### Production — Hetzner Cloud
-- Single VPS (CX31: 4 vCPU, 8GB RAM)
-- Self-hosted PostgreSQL 16 (local)
-- Caddy reverse proxy (auto-SSL)
-- systemd services, ~$15/month
-- Deploy: `main` branch → GitHub Actions → SSH
+### Production — Hetzner, co-hosted (ADR-043)
+- Shared VPS, running alongside checkoutmate — **not** a dedicated box
+- Docker Compose (`deploy/cohost/docker-compose.cohost.yml`), not systemd units
+- PostgreSQL 16 and Redis 7 as compose services (`ledgerguard-db`, `ledgerguard-redis`;
+  the names are deliberately unique — a service named `postgres` would collide with
+  checkoutmate's on the shared network)
+- **checkoutmate's existing nginx + certbot are reused.** No Caddy. nginx proxies
+  `location /` wholesale to the `ledgerguard-api` service, which is why `/metrics`
+  is gated on the internal key rather than on a path rule
+- Three process roles plus a one-shot migration job — see **Process Roles — Hetzner** below
+- Deploy: SSH to the box, `git pull`, `docker compose … up -d --build`, then
+  `docker builder prune -f && docker image prune -f`. Never `docker system prune -af`
+  on the shared box
 
-### Staging — GCP Cloud Run (Backend)
-- Serverless containers (scale 0-2)
-- Cloud SQL PostgreSQL 14 (db-f1-micro, private IP)
-- Artifact Registry for Docker images
-- Secret Manager for credentials
-- VPC Connector for private networking
-- Deploy: `staging` branch → GitHub Actions → Docker build → Cloud Run
-- Cost: $0 (free credits)
+> **Corrected 2026-12-26.** This section described a dedicated CX31 running Caddy and
+> systemd services, deployed by GitHub Actions over SSH. That was the pre-ADR-043
+> arrangement; the co-host migration (2026-07-26) replaced every line of it and this
+> section was never updated. It sat directly above the new Process Roles subsection,
+> so §6 asserted two contradictory deployment models at once. Found by the Task 9
+> documentation review.
+
+### Staging — decommissioned (was GCP Cloud Run)
+
+GCP (`ledgerspear`: Cloud Run + Cloud SQL + VPC connector, ~₹2000/mo) was shut down
+on 2026-07-26 with the move to Hetzner; `scripts/gcp-deploy.sh` is retired. There is
+no separate staging backend — `app.ledgerspear.com` points at the same
+`api.ledgerspear.com` as production. Treat any remaining Cloud Run reference in the
+docs as historical.
 
 ### Frontend — Firebase Hosting
 - Static Flutter web builds served via Firebase CDN
-- Entry points: `main_dev.dart` (localhost), `main_staging.dart` (Cloud Run), `main_prod.dart` (Hetzner)
+- Entry point: a single `frontend-flutter/lib/main.dart`; the API URL comes from
+  `--dart-define=API_BASE_URL=…` at build time (`lib/core/config/app_config.dart`), not
+  from per-environment mains. The `main_dev.dart` / `main_staging.dart` /
+  `main_prod.dart` trio belongs to `frontend/app/` — the stale Bloc app, which is not
+  deployed (corrected 2026-12-26; the staging one pointed at the decommissioned Cloud Run)
 - SPA routing with rewrites to `index.html`
 - Deploy: GitHub Actions → `flutter build web` → Firebase Hosting deploy
 - Project: `ledgerguard-c7557`

@@ -1,7 +1,6 @@
 package router
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
-	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/handler"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 )
@@ -38,31 +36,6 @@ func authPass(next http.Handler) http.Handler {
 		ctx := middleware.SetUserContext(r.Context(), &entity.User{ID: uuid.New()})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
-}
-
-// fakePartnerRepoByUser satisfies repository.PartnerAccountRepository by
-// embedding it (panicking on any method this test does not exercise) and
-// answers FindByUserID — the lookup resolvePartnerAccount's fallback path
-// uses when there is no OrgContextMW — with a fixed account.
-type fakePartnerRepoByUser struct {
-	repository.PartnerAccountRepository
-	account *entity.PartnerAccount
-}
-
-func (f fakePartnerRepoByUser) FindByUserID(ctx context.Context, userID uuid.UUID) (*entity.PartnerAccount, error) {
-	return f.account, nil
-}
-
-// fakeEmptyAppRepo satisfies repository.AppRepository by embedding it and
-// answers FindByPartnerAccountID — the only method SyncService.SyncAllApps
-// calls — with no apps, so the real (not mocked-out) rebuild loop has
-// nothing to iterate and returns cleanly.
-type fakeEmptyAppRepo struct {
-	repository.AppRepository
-}
-
-func (fakeEmptyAppRepo) FindByPartnerAccountID(ctx context.Context, partnerAccountID uuid.UUID) ([]*entity.App, error) {
-	return nil, nil
 }
 
 // routerWithQueueEnabled builds a router whose SyncHandler was constructed

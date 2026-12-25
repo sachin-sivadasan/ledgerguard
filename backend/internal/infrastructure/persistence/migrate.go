@@ -39,6 +39,15 @@ func (m *Migrator) Down() error {
 	return nil
 }
 
+// Version returns the currently applied migration version and whether the
+// schema is marked dirty (a previous migration failed partway through).
+// Exported so callers outside this package — e.g. the --migrate-only job in
+// cmd/server — can log the resulting version after Up() without reaching
+// into the wrapped *migrate.Migrate themselves.
+func (m *Migrator) Version() (uint, bool, error) {
+	return m.m.Version()
+}
+
 func (m *Migrator) Close() error {
 	sourceErr, dbErr := m.m.Close()
 	if sourceErr != nil {

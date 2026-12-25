@@ -1104,3 +1104,26 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       runs), and a `LeaseName*` constant missing from `AllLeaseNeeds()` is a scheduler
       wrapped with no recorded reason. Constants are discovered from the source.
 - [x] `go test ./...` green; `go vet ./...` clean; `gofmt -l .` empty.
+
+## Task 6: Migrations as a one-shot job (multi-instance phase 2) — 2026-12-26
+
+- [x] **Compose guard discovers app services by property, not by name.** `composeService.Build`
+      (non-nil for a `build:` service) separates api/worker/scheduler-to-be from
+      postgres/redis (`image:`), so a role service Task 7 adds is covered automatically.
+      Mutation: dropped `api`'s `depends_on: migrate` → `TestEveryAppServiceWaitsForMigrate`
+      names "api" and fails; `TestRedisPersistsWithAOF` (negative control, unrelated service)
+      stayed green. Second mutation: changed the condition to `service_started` → same test
+      fails, naming the wrong condition; reverted. `git status --porcelain` clean after both.
+- [x] **`--migrate-only` runs `Up()`, logs the resulting schema version, and exits**, in a
+      function separate from `run()` (`cmd/server/migrate_only.go`) so the existing AST guard
+      `TestMigrationFailureAbortsBootRatherThanWarning` (which assumes exactly one call to
+      `migrator.Up()` inside `run()`) is untouched — both guards still pass.
+- [x] **Lock-wait log line sits before `Up()` runs**, naming `pg_advisory_lock` and the
+      indefinite wait, in `runMigrateOnly`.
+- [x] **The in-process `VerifyVersion` check in `run()` is unchanged** — not removed, not
+      weakened. `run()` still also calls `migrator.Up()` itself on normal boot (unchanged from
+      before this task); see task-6-report.md for why that is a deliberate, documented
+      deviation from a literal "one-shot" reading of the brief, not an oversight.
+- [x] `TestRequireSchedulerOwnsSync` now iterates `allRoles()` instead of a 3-entry literal
+      that omitted `RoleWorker`; same pass/fail semantics, now role-count-proof.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1298 passing subtests).

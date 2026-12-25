@@ -13,59 +13,44 @@ import (
 // own comment in roles.go for why the predicate is role == RoleScheduler and
 // not role.RunsSchedulers().
 func TestRequireSchedulerOwnsSync(t *testing.T) {
-	tests := []struct {
-		name      string
-		role      Role
-		ownsSync  bool
-		wantError bool
-	}{
-		{
-			name:      "scheduler without OwnsSync is refused",
-			role:      RoleScheduler,
-			ownsSync:  false,
-			wantError: true,
-		},
-		{
-			name:      "scheduler with OwnsSync is accepted (negative control)",
-			role:      RoleScheduler,
-			ownsSync:  true,
-			wantError: false,
-		},
-		{
-			// Regression test for today's production config: the live
-			// Hetzner box sets no ROLE (parses to RoleAll) and leaves
-			// QUEUE_OWNS_SYNC unset (config.go defaults it to false). This
-			// case must stay accepted, or the single-process deployment
-			// refuses to boot.
-			name:      "all role with OwnsSync false is accepted (today's production config)",
-			role:      RoleAll,
-			ownsSync:  false,
-			wantError: false,
-		},
-		{
-			name:      "api role with OwnsSync false is accepted",
-			role:      RoleAPI,
-			ownsSync:  false,
-			wantError: false,
-		},
-	}
+	// Iterates allRoles() rather than a hand-picked literal: a role added to
+	// that enumeration (roles.go) is covered by this guard automatically,
+	// instead of silently passing untested the way a fixed
+	// []Role{scheduler, all, api} list previously did for RoleWorker.
+	for _, role := range allRoles() {
+		for _, ownsSync := range []bool{false, true} {
+			// Exactly one combination is refused: RoleScheduler without
+			// OwnsSync. See requireSchedulerOwnsSync's own comment in
+			// roles.go for why the predicate is role == RoleScheduler and
+			// not role.RunsSchedulers() (RoleAll also runs schedulers but
+			// must stay accepted — today's production config sets neither
+			// ROLE nor QUEUE_OWNS_SYNC).
+			wantError := role == RoleScheduler && !ownsSync
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := requireSchedulerOwnsSync(tt.role, tt.ownsSync)
-			if tt.wantError {
-				if err == nil {
-					t.Fatalf("requireSchedulerOwnsSync(%s, %v) = nil, want an error", tt.role, tt.ownsSync)
+			name := string(role) + "/ownsSync=" + boolString(ownsSync)
+			t.Run(name, func(t *testing.T) {
+				err := requireSchedulerOwnsSync(role, ownsSync)
+				if wantError {
+					if err == nil {
+						t.Fatalf("requireSchedulerOwnsSync(%s, %v) = nil, want an error", role, ownsSync)
+					}
+					if !strings.Contains(err.Error(), "QUEUE_OWNS_SYNC") {
+						t.Errorf("requireSchedulerOwnsSync(%s, %v) error %q does not mention "+
+							"QUEUE_OWNS_SYNC, the env var an operator needs to set", role, ownsSync, err)
+					}
+				} else if err != nil {
+					t.Errorf("requireSchedulerOwnsSync(%s, %v) = %v, want nil", role, ownsSync, err)
 				}
-				if !strings.Contains(err.Error(), "QUEUE_OWNS_SYNC") {
-					t.Errorf("requireSchedulerOwnsSync(%s, %v) error %q does not mention "+
-						"QUEUE_OWNS_SYNC, the env var an operator needs to set", tt.role, tt.ownsSync, err)
-				}
-			} else if err != nil {
-				t.Errorf("requireSchedulerOwnsSync(%s, %v) = %v, want nil", tt.role, tt.ownsSync, err)
-			}
-		})
+			})
+		}
 	}
+}
+
+func boolString(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
 
 // TestRequireSchedulerOwnsSyncIsCalledInRunBeforeConstruction is an AST guard

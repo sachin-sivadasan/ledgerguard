@@ -52,6 +52,44 @@ services:
     # cuts off a shutdown step before it has a chance to finish on its own.
     stop_grace_period: 120s
 
+  # One-shot migration job: applies migrations to completion and exits.
+  # Every service built from this app's source (api today; Task 7 adds
+  # worker/scheduler) depends_on this with condition:
+  # service_completed_successfully, so migrations run exactly once per
+  # deploy instead of N instances each racing migrator.Up() at boot.
+  # restart: "no" is deliberate — a one-shot job that restarted forever on
+  # a migration failure would never surface as failed; `up -d` would just
+  # loop it while every service waiting on service_completed_successfully
+  # never starts.
+  migrate:
+    container_name: ledgerguard-migrate
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    command: ["--migrate-only"]
+    restart: "no"
+    mem_limit: 256m
+    environment:
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+    networks:
+      - lg-internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # 120s: same rationale as every other service here — longer than any
+    # wave's own timeout except childWaitTimeout, so Docker's SIGTERM/
+    # SIGKILL grace window never cuts off a shutdown step before it has a
+    # chance to finish on its own. A migration mid-Up() is the one case
+    # where a short grace period is actively dangerous (a killed Up() can
+    # leave the schema_migrations table dirty).
+    stop_grace_period: 120s
+
   api:
     container_name: ledgerguard-api
     build:
@@ -143,6 +181,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 15s

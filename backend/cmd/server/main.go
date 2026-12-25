@@ -58,6 +58,7 @@ func run() error {
 
 	// Parse command line flags
 	configPath := flag.String("config", "", "Path to config file (yaml)")
+	migrateOnly := flag.Bool("migrate-only", false, "Run database migrations to completion, log the resulting schema version, and exit. Used by the dedicated one-shot \"migrate\" compose service; app services wait on it via depends_on: condition: service_completed_successfully instead of each racing Up() at boot.")
 	flag.Parse()
 
 	// Allow CONFIG_PATH env var as fallback
@@ -68,6 +69,18 @@ func run() error {
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
+	}
+
+	// --migrate-only short-circuits everything below: no role parsing, no
+	// HTTP server, no queue wiring — just the migration job this flag exists
+	// to run, then exit. Kept as a call into a separate function (not inlined
+	// here) so the AST boot guard in
+	// internal/infrastructure/persistence/schema_boot_guard_test.go, which
+	// expects exactly one call to migrator.Up() inside run(), is unaffected.
+	if *migrateOnly {
+		_, logCleanup := logging.Init(cfg.Log.Level, version)
+		defer logCleanup()
+		return runMigrateOnly(cfg)
 	}
 
 	// Parse and validate the role early. An unrecognised role is an error,

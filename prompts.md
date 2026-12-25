@@ -2416,3 +2416,18 @@ Substantive findings beyond line drift:
 `main.go:328`, `ReleaseLockIfNoHeartbeat`, `recovery.go:319-322`/`:372-391`) that this wave fixed
 in `mutual-exclusion.md` and `DECISIONS.md`. Flagged for a follow-up pass rather than fixed here,
 to keep this wave's diff reviewable.
+
+## Task 6: Migrations as a one-shot job (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 6 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-6-brief.md`
+— a compose guard discovering app services by property, a `migrate` one-shot service, a
+`--migrate-only` flag, a pre-`Up()` lock-wait log line, mutation testing, plus a rider fixing
+`TestRequireSchedulerOwnsSync`'s role table to iterate `allRoles()`.
+
+**Improved/executed as:** same scope, with one explicit judgment call surfaced rather than
+guessed silently — `run()`'s own `migrator.Up()` call stays, because
+`TestMigrationFailureAbortsBootRatherThanWarning` (an existing AST guard) assumes exactly one
+call to it inside `run()`; the `--migrate-only` path was built as a separate function
+(`migrate_only.go`) called from `run()` instead of inlining a second `Up()` call there. See
+`task-6-report.md` and `IMPLEMENTATION_LOG.md` for the full rationale.

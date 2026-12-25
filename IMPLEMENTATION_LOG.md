@@ -5567,3 +5567,38 @@ schedulers in `cmd/server/main.go`, inside the existing `Role.RunsSchedulers()` 
 
 See ADR-076 for the per-scheduler safety analysis (fx_rate is **not** append-only-safe)
 and `verification.md` for the mutation results.
+
+## Migrations as a one-shot job (multi-instance phase 2, task 6) — 2026-12-26
+
+Adds a dedicated `migrate` service to `deploy/cohost/docker-compose.cohost.yml` that runs
+`--migrate-only` (new flag on `cmd/server`) and exits; every service built from this app's
+source (`api` today, `worker`/`scheduler` once Task 7 adds them) `depends_on: migrate:
+condition: service_completed_successfully` in addition to its existing postgres/redis
+conditions. Previously every instance ran `migrator.Up()` at its own boot — safe (golang-migrate
+serialises concurrent callers behind a Postgres advisory lock) but silent and, with N
+instances, slower than necessary.
+
+- `backend/internal/infrastructure/config/deploy_guard_test.go` —
+  `TestEveryAppServiceWaitsForMigrate` discovers "app services" via `composeService.Build`
+  (non-nil = built from a `build:` block) rather than listing service names, so it covers a
+  role service added later automatically. `composeService` gained `Build` and `DependsOn`
+  fields (long-form `condition:` map).
+- `backend/cmd/server/migrate_only.go` — `runMigrateOnly`, called from `run()` when
+  `-migrate-only` is set (before role parsing). Logs the `pg_advisory_lock` wait, calls
+  `Up()`, logs the resulting version via the new `(*Migrator).Version()` method
+  (`backend/internal/infrastructure/persistence/migrate.go`), returns.
+- **Deliberately left unchanged:** `run()`'s own `migrator.Up()` + `VerifyVersion()` call on
+  normal (non-`-migrate-only`) boot. The AST guard
+  `TestMigrationFailureAbortsBootRatherThanWarning`
+  (`internal/infrastructure/persistence/schema_boot_guard_test.go`) assumes exactly one call
+  to `migrator.Up()` inside `run()`; adding the migrate-only path as a second call in the same
+  function would have broken that guard, so the new logic lives in a separate function instead.
+  The practical effect: `api` still calls `Up()` itself on every boot, now strictly after
+  `migrate` has already applied everything — a fast no-op, not a redundant race. `VerifyVersion`
+  (the schema-behind-binary guard) is untouched either way, as the brief required.
+- Rider: `cmd/server/scheduler_sync_guard_test.go`'s `TestRequireSchedulerOwnsSync` now
+  iterates `allRoles()` instead of a 3-entry literal that omitted `RoleWorker`.
+
+Mutation testing: dropping `api`'s `depends_on: migrate` and changing its condition to
+`service_started` both fail `TestEveryAppServiceWaitsForMigrate` by name; `TestRedisPersistsWithAOF`
+served as negative control and stayed green throughout. See `verification.md`.

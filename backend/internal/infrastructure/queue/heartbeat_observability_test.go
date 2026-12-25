@@ -197,3 +197,73 @@ func TestHeartbeatErrorIsLogged(t *testing.T) {
 		t.Errorf("worker_id = %v, want %v", fields["worker_id"], "self-worker")
 	}
 }
+
+// TestLockReleaseAtCleanupIsObserved covers the other end of the same
+// signal. cleanup() discarded ReleaseLockIfOwner's result as `_, _ =`, so
+// the two conditions heartbeatLoop's extend() reports at Error went
+// unreported at exactly the point where they outlive the job:
+//
+//   - a non-nil error means the lock was NOT released, so NO sync can run
+//     for that app until the 2h lockTTL lapses and the operator sees only
+//     "sync does nothing";
+//   - false means we no longer own the lock, the identical condition
+//     extend() already reports.
+//
+// Both cases are exercised through cleanup() itself, not through the
+// helper, so deleting the call from cleanup fails this too.
+func TestLockReleaseAtCleanupIsObserved(t *testing.T) {
+	t.Run("not the owner is reported", func(t *testing.T) {
+		_, client := setupMiniredis(t)
+		repo := newWorkerMockRepo()
+		lm := NewLockManager(client)
+		pt := NewProgressTracker(client, repo, 0, 0)
+		wp := NewWorkerPool("test", RegularQueueKey, 1, client, repo, lm, pt, NewProcessorRegistry())
+
+		jobID := uuid.New()
+		payload := &SyncJobPayload{JobID: jobID, AppID: uuid.New(), JobType: "transaction_sync"}
+
+		// Someone else holds the lock, so ReleaseLockIfOwner returns
+		// (false, nil) for us: a clean ownership mismatch.
+		if locked, err := lm.AcquireLock(context.Background(), payload.AppID, payload.JobType, "other-worker"); err != nil || !locked {
+			t.Fatalf("seed lock: locked=%v err=%v", locked, err)
+		}
+
+		core, logs := observer.New(zap.ErrorLevel)
+		ctx := logging.ContextWithLogger(context.Background(), zap.New(core))
+		wp.cleanup(ctx, jobID, payload, "self-worker")
+
+		entries := logs.FilterLevelExact(zap.ErrorLevel).FilterMessageSnippet("no longer the owner")
+		if entries.Len() != 1 {
+			t.Fatalf("got %d error entries about losing the lock at release time, want 1: %+v",
+				entries.Len(), logs.All())
+		}
+		if got := entries.All()[0].ContextMap()["job_id"]; got != jobID.String() {
+			t.Errorf("job_id = %v, want %v", got, jobID.String())
+		}
+	})
+
+	t.Run("a Redis error is reported", func(t *testing.T) {
+		mr, client := setupMiniredis(t)
+		repo := newWorkerMockRepo()
+		lm := NewLockManager(client)
+		pt := NewProgressTracker(client, repo, 0, 0)
+		wp := NewWorkerPool("test", RegularQueueKey, 1, client, repo, lm, pt, NewProcessorRegistry())
+
+		jobID := uuid.New()
+		payload := &SyncJobPayload{JobID: jobID, AppID: uuid.New(), JobType: "transaction_sync"}
+
+		// Redis is gone: ReleaseLockIfOwner errors, the lock is NOT
+		// released, and nothing can sync this app for the full lockTTL.
+		mr.Close()
+
+		core, logs := observer.New(zap.ErrorLevel)
+		ctx := logging.ContextWithLogger(context.Background(), zap.New(core))
+		wp.cleanup(ctx, jobID, payload, "self-worker")
+
+		entries := logs.FilterLevelExact(zap.ErrorLevel).FilterMessageSnippet("lock release failed")
+		if entries.Len() != 1 {
+			t.Fatalf("got %d error entries about a failed lock release, want 1: %+v",
+				entries.Len(), logs.All())
+		}
+	})
+}

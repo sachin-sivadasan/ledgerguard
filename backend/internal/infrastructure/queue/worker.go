@@ -309,7 +309,7 @@ func (wp *WorkerPool) processJob(ctx context.Context, workerID string, payload *
 			zap.String("job_id", jobID.String()),
 			zap.Error(err))
 		// Release the lock we just acquired
-		_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
+		wp.releaseOwnedLock(ctx, payload.AppID, payload.JobType, workerID, jobID)
 		_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 		return
 	}
@@ -488,9 +488,41 @@ func (wp *WorkerPool) heartbeatLoop(ctx context.Context, jobID, appID uuid.UUID,
 	}
 }
 
+// releaseOwnedLock releases the (appID, syncType) lock and reports BOTH of
+// ReleaseLockIfOwner's failure modes, in the same shape heartbeatLoop's
+// extend() reports them — these used to be discarded as `_, _ =`, which
+// made the loudest signal in this file silent at the one point where it
+// has a consequence that outlives the job:
+//
+//   - err != nil: the lock was NOT released. Nothing can sync this app
+//     until the key's own TTL (lockTTL, 2h) lapses, and the operator sees
+//     only "sync does nothing".
+//   - released == false: the script ran fine and told us plainly that
+//     someone else now owns this lock — the identical condition extend()
+//     already reports at Error. Our work just finished against a claim that
+//     had moved, so another worker may have been running the same job.
+func (wp *WorkerPool) releaseOwnedLock(ctx context.Context, appID uuid.UUID, syncType, workerID string, jobID uuid.UUID) {
+	released, err := wp.lockManager.ReleaseLockIfOwner(ctx, appID, syncType, workerID)
+	switch {
+	case err != nil:
+		logging.FromContext(ctx).Error("lock release failed; no sync can run for this app until the lock's TTL expires",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", appID.String()),
+			zap.String("job_type", syncType),
+			zap.Error(err))
+	case !released:
+		logging.FromContext(ctx).Error("lock lost: no longer the owner at release time",
+			zap.String("worker_id", workerID),
+			zap.String("job_id", jobID.String()),
+			zap.String("app_id", appID.String()),
+			zap.String("job_type", syncType))
+	}
+}
+
 func (wp *WorkerPool) cleanup(ctx context.Context, jobID uuid.UUID, payload *SyncJobPayload, workerID string) {
 	// Bug 1 fix: Ownership-aware lock release
-	_, _ = wp.lockManager.ReleaseLockIfOwner(ctx, payload.AppID, payload.JobType, workerID)
+	wp.releaseOwnedLock(ctx, payload.AppID, payload.JobType, workerID, jobID)
 	_ = wp.lockManager.DeleteHeartbeat(ctx, jobID)
 	_ = wp.lockManager.CleanupCancellation(ctx, jobID)
 

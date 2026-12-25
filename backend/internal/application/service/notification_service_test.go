@@ -152,6 +152,7 @@ type mockPushNotificationProvider struct {
 	sentNotifications []sentNotification
 	sendErr           error
 	errForToken       map[string]error // per-token error override (e.g. dead token)
+	panicToken        string           // SendPush panics instead of erroring for this exact token
 }
 
 type sentNotification struct {
@@ -169,6 +170,9 @@ func newMockPushNotificationProvider() *mockPushNotificationProvider {
 }
 
 func (m *mockPushNotificationProvider) SendPush(ctx context.Context, deviceToken string, platform entity.Platform, title string, body string, data map[string]string) error {
+	if m.panicToken != "" && deviceToken == m.panicToken {
+		panic("simulated SendPush panic for " + deviceToken)
+	}
 	if err, ok := m.errForToken[deviceToken]; ok {
 		return err
 	}
@@ -735,6 +739,49 @@ func TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure(t *test
 	if got := len(push.sentNotifications); got != 1 {
 		t.Fatalf("after a retry, %d total deliveries; want still 1 — a partial failure "+
 			"must not release the claim and risk duplicating the channel that already succeeded", got)
+	}
+}
+
+// TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim pins
+// Finding 1: a panic inside pushToTokens, after ClaimSend already succeeded,
+// must not strand the claim. SendDailySummary must recover, return a
+// non-nil error (so the caller sees a failure, not a silent success), and
+// release the claim it held -- proven here the same way
+// ReleasesClaimOnTotalFailure proves it: retrying the identical key with a
+// working provider must actually deliver.
+func TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim(t *testing.T) {
+	ctx := context.Background()
+	userID := uuid.New()
+	appID := uuid.New()
+
+	tokenRepo := newMockDeviceTokenRepository()
+	prefsRepo := newMockNotificationPreferencesRepository()
+	panicPush := newMockPushNotificationProvider()
+	panicPush.panicToken = "boom-token"
+	claimer := newFakeSentNotificationClaimer()
+	svc := NewNotificationService(tokenRepo, prefsRepo, panicPush).WithSentNotificationClaimer(claimer)
+
+	_ = svc.RegisterDevice(ctx, userID, "boom-token", entity.PlatformIOS)
+	snapshot := &entity.DailyMetricsSnapshot{ID: uuid.New(), AppID: appID, Date: time.Now().UTC()}
+
+	err := svc.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false)
+	if err == nil {
+		t.Fatal("expected a non-nil error after the recovered panic, got nil")
+	}
+	if len(panicPush.sentNotifications) != 0 {
+		t.Fatalf("expected 0 successful deliveries from the panicking send, got %d", len(panicPush.sentNotifications))
+	}
+
+	// Retry the identical key with a working provider: if the claim was
+	// released, this must actually deliver.
+	workingPush := newMockPushNotificationProvider()
+	svc2 := NewNotificationService(tokenRepo, prefsRepo, workingPush).WithSentNotificationClaimer(claimer)
+	if err := svc2.SendDailySummary(ctx, userID, "MyApp", snapshot, 9, false); err != nil {
+		t.Fatalf("retry after a recovered panic: unexpected error: %v", err)
+	}
+	if got := len(workingPush.sentNotifications); got != 1 {
+		t.Fatalf("retry after a panic-released claim delivered %d times; want exactly 1 — "+
+			"the claim row was not released after the recovered panic", got)
 	}
 }
 

@@ -1867,3 +1867,24 @@ New scenarios, all green:
   `NamedAuditPruner` — no new test needed, the existing guard is what Task 5's brief required
   satisfying.
 
+### Panic containment + lastCheckedHour retry (2026-12-26, two findings on d846b73)
+
+- **A panic mid-send releases its claim and does not stop the batch.**
+  `TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` — a push provider
+  that panics for one device token: `SendDailySummary` returns a non-nil error, zero
+  deliveries happened, and a retry for the identical key with a working provider delivers
+  (proves the claim was released, not stranded).
+  `TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` —
+  end-to-end with the real `*service.NotificationService` wired into the scheduler: userA's
+  push panics, userB (the next user in the batch) must still be delivered to, and a direct
+  retry for userA afterwards must deliver. Asserts on real recorded deliveries
+  (`panicPushProvider.sent`), never on the local fake claimer's own call counts.
+- **An aborted batch (lost lease, query error, panic) is retried on the next tick, not
+  skipped.** `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` — a lease lost
+  between two users on tick 1 must result in the second user being sent on tick 2 of the same
+  hour, proving `lastCheckedHour` was not advanced before the loop finished.
+- **Negative controls (must stay green through all of the above):**
+  `TestNotificationService_SendDailySummary_DedupesSameKey`,
+  `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure` — the recover must not
+  turn a partial success into a release, and must not affect ordinary dedupe behaviour.
+

@@ -117,12 +117,14 @@ type stubSummarySender struct {
 	appNames []string
 	hours    []int
 	forces   []bool
+	userIDs  []uuid.UUID
 }
 
 func (s *stubSummarySender) SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snap *entity.DailyMetricsSnapshot, hour int, force bool) error {
 	s.appNames = append(s.appNames, appName)
 	s.hours = append(s.hours, hour)
 	s.forces = append(s.forces, force)
+	s.userIDs = append(s.userIDs, userID)
 	return nil
 }
 

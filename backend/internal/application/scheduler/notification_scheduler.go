@@ -148,18 +148,23 @@ func (s *NotificationScheduler) checkAndSend(ctx context.Context) {
 		return
 	}
 
-	s.lastCheckedHour = currentHour
 	logging.FromContext(ctx).Info("checking for daily summary", zap.Int("hour", currentHour))
 
 	// Find users who have daily summary enabled at this hour
 	userIDs, err := s.prefsRepo.FindUsersWithDailySummaryAtHour(ctx, currentHour)
 	if err != nil {
 		logging.FromContext(ctx).Error("failed to query users for daily summary", zap.Error(err))
+		// lastCheckedHour is NOT advanced: this check never ran, so the next
+		// tick must try again rather than believing the hour is done.
 		return
 	}
 
 	if len(userIDs) == 0 {
 		logging.FromContext(ctx).Info("no users with daily summary at hour", zap.Int("hour", currentHour))
+		// Nothing to retry -- the hour genuinely had no work, so mark it
+		// checked to skip the repeat query on every tick for the rest of
+		// the hour.
+		s.lastCheckedHour = currentHour
 		return
 	}
 
@@ -170,10 +175,25 @@ func (s *NotificationScheduler) checkAndSend(ctx context.Context) {
 		if !s.holdsLease() {
 			logging.FromContext(ctx).Warn("notification scheduler: lease lost mid-pass; stopping before the remaining users",
 				zap.Int("sent_to", i), zap.Int("total", len(userIDs)))
+			// lastCheckedHour is NOT advanced: this batch was aborted
+			// part-way, and the next tick (this instance regaining the
+			// lease, or another instance) must retry the remaining users.
 			return
 		}
 		s.sendDailySummaryToUser(ctx, userID, currentHour, false)
 	}
+
+	// Mark the hour checked only now, AFTER every user in it was attempted --
+	// not before the loop ran. This is the second half of the restart-resend
+	// fix (sent_notifications / ClaimSend): it is safe to move this
+	// assignment here ONLY because re-attempting the whole hour can no
+	// longer duplicate anything. Before that table existed, this marker had
+	// to be set up front, because retrying the hour on the next tick would
+	// have resent to every user already reached in this pass. Now
+	// ClaimSend's (user_id, app_id, sent_date, hour, kind) primary key makes
+	// an already-sent user's retry a no-op, so a batch aborted by a panic, a
+	// lost lease, or any other early return is safe to replay in full.
+	s.lastCheckedHour = currentHour
 }
 
 func (s *NotificationScheduler) sendDailySummaryToUser(ctx context.Context, userID uuid.UUID, hour int, force bool) {

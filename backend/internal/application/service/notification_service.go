@@ -258,10 +258,10 @@ func (s *NotificationService) SendDailySummary(
 	snapshot *entity.DailyMetricsSnapshot,
 	hour int,
 	force bool,
-) error {
+) (err error) {
 	// Check user preferences
-	prefs, err := s.prefsRepo.FindByUserID(ctx, userID)
-	if err != nil {
+	prefs, prefsErr := s.prefsRepo.FindByUserID(ctx, userID)
+	if prefsErr != nil {
 		// No preferences, use defaults (daily summary enabled)
 		prefs = entity.NewNotificationPreferences(userID)
 	}
@@ -272,15 +272,51 @@ func (s *NotificationService) SendDailySummary(
 
 	sentDate := time.Now().UTC().Truncate(24 * time.Hour)
 	claim := s.sentNotifClaimer != nil && !force
+	claimHeld := false
+
+	// Per-user panic containment. This is a one-user, one-send operation
+	// (the scheduler calls it once per user per app), and its claim is owned
+	// right here via s.sentNotifClaimer -- so recovering here is the only
+	// place that can release the claim without handing the claimer out to a
+	// caller that has no business holding it. A panic inside pushToTokens or
+	// SendSlack (after the claim above was taken) would otherwise strand
+	// that (user_id, app_id, sent_date, hour, kind) row forever: no release
+	// branch below ever runs, and the summary becomes unsendable except via
+	// ?force=true or a manual DELETE. Recovering AND logging at Error here
+	// also means the scheduler's per-tick recover (notification-scheduler-tick)
+	// never has to catch this panic at all, so it never aborts the remaining
+	// users in that hour's batch. ReleaseSend itself must not be able to
+	// panic the handler again, so its own error is merely logged, never
+	// re-raised.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		logging.FromContext(ctx).Error("panic recovered sending daily summary; claim released if held",
+			zap.String("user_id", userID.String()),
+			zap.String("app_id", snapshot.AppID.String()),
+			zap.Int("hour", hour),
+			zap.Any("panic", r))
+		if claim && claimHeld {
+			if relErr := s.sentNotifClaimer.ReleaseSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind); relErr != nil {
+				logging.FromContext(ctx).Warn("failed to release sent_notifications claim after a recovered panic",
+					zap.String("user_id", userID.String()), zap.String("app_id", snapshot.AppID.String()),
+					zap.Int("hour", hour), zap.Error(relErr))
+			}
+		}
+		err = fmt.Errorf("panic recovered sending daily summary for user %s: %v", userID, r)
+	}()
+
 	if claim {
 		// Claim BEFORE sending, not after: insert-after-send would let two
 		// instances both successfully deliver before either claims,
 		// deduping nothing. Insert-first is what makes this a race the
 		// database's own unique-constraint enforcement resolves, with no
 		// read-then-write window for a duplicate restart to land in.
-		claimed, err := s.sentNotifClaimer.ClaimSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind)
-		if err != nil {
-			return fmt.Errorf("claim daily summary send: %w", err)
+		claimed, claimErr := s.sentNotifClaimer.ClaimSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind)
+		if claimErr != nil {
+			return fmt.Errorf("claim daily summary send: %w", claimErr)
 		}
 		if !claimed {
 			// Already sent for this exact (user, app, date, hour) — by this
@@ -289,6 +325,7 @@ func (s *NotificationService) SendDailySummary(
 			// summary WAS sent, just not by this call.
 			return nil
 		}
+		claimHeld = true
 	}
 
 	// Build notification content

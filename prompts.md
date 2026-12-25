@@ -2480,3 +2480,29 @@ mutations, to pin the OTHER half of the release decision — that a genuine part
 never trigger a release, or a retry would duplicate the channel that already got through. See
 `task-5-report.md`, `IMPLEMENTATION_LOG.md`, `DATABASE_SCHEMA.md`, `docs/ER_current.puml`,
 `TEST_PLAN.md` §29 and `verification.md` for the full rationale and mutation results.
+
+## 2026-12-26: Two review findings on d846b73's dedupe fix (panic containment + lastCheckedHour retry)
+
+**Original prompt:** Fix two review findings in the LedgerGuard Go backend notification
+service/scheduler. Finding 1: a panic mid-send strands the sent_notifications claim
+permanently and the scheduler's existing recover is per-tick, not per-user, so one panicking
+user also costs every remaining user in that hour's batch. Finding 2: lastCheckedHour is
+assigned before the send loop runs, so a batch aborted part-way is never retried by that
+process. Scope limited to notification_service.go and notification_scheduler.go plus tests;
+do not touch deploy/cohost/docker-compose.cohost.yml or deploy_guard_test.go.
+
+**Improved prompt:** For Finding 1, add a per-user `defer`/`recover` around `SendDailySummary`
+that releases the claim only if this call held one, logs the recovered panic at Error with the
+user/app/hour, returns a non-nil error, and never lets the release call itself panic the
+handler again — placed in the service (not the scheduler's loop) because the claim lifecycle
+is owned there. For Finding 2, move `lastCheckedHour = currentHour` in `checkAndSend` from
+before the send loop to after it completes, auditing every early-return path (query error,
+zero users, lease-lost mid-loop) so each leaves the marker in the state that intends a retry
+or doesn't. Prove both fixes with mutation testing (remove the recover; keep the recover but
+skip the release; move the assignment back) and keep the existing dedupe/partial-failure tests
+green as negative controls, asserting only on real recorded deliveries, never a fake's own
+call counters.
+
+See `task-5-fix1-report.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, and `verification.md`
+for the full rationale, the exact mutation failure messages, and the final test count (1658
+passing subtests, up from 1653 at BASE).

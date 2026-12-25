@@ -1224,3 +1224,48 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `deploy/cohost/docker-compose.cohost.yml` and
       `backend/internal/infrastructure/config/deploy_guard_test.go` not touched (another
       change queued against them, per instruction).
+
+## 2026-12-26: Panic containment + lastCheckedHour retry (two review findings on d846b73)
+
+- [x] **Finding 1 — per-user panic recovery.** `SendDailySummary` wraps the send in a
+      `defer`/`recover` that: releases the claim ONLY if this call held one (`claimHeld`);
+      logs at `Error` with user id, app id, hour, and the recovered value (never a silent
+      skip); sets the function's (now named) return to a non-nil error; and never lets
+      `ReleaseSend`'s own error re-panic the handler (logged at `Warn` only). Placed in the
+      service, not the scheduler's per-user loop, because the claimer is owned there and the
+      scheduler has no access to it — recovery and release had to be one unit.
+      `TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` and
+      `TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` (the
+      latter end-to-end, real service wired into the scheduler) prove both the batch
+      continues past the panicking user and the claim comes back released.
+- [x] **Finding 2 — `lastCheckedHour` assigned after the loop, not before.** Moved in
+      `checkAndSend`. Each early-return path now leaves the marker correctly: query error →
+      not advanced (retry next tick); zero users → advanced (nothing to retry); lease lost
+      mid-loop → not advanced (retry next tick); full completion → advanced. A comment at the
+      assignment states why the move is safe only now: idempotent retries depend entirely on
+      `ClaimSend`'s `(user_id, app_id, sent_date, hour, kind)` primary key, which did not exist
+      before d846b73. `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` proves a
+      batch aborted by a lost lease reaches its remaining user on the next tick.
+- [x] **Mutations (all reverted, `git status --porcelain` clean before commit):**
+      (a) removing the per-user recover → both panic tests fail by making the TEST PROCESS
+      ITSELF panic: "panic: simulated SendPush panic for boom-token [recovered, repanicked]"
+      (nothing in the call stack recovers it, so neither the batch-continuation nor the
+      claim-release assertion gets a chance to run — the crash itself is the failure);
+      (b) keeping the recover but gating `ReleaseSend` off (`if false && claim && claimHeld`)
+      → both tests fail on the stranded-claim assertion: "retry after a panic-released claim
+      delivered 0 times; want exactly 1 — the claim row was not released after the recovered
+      panic" and "retry for userA delivered []; want exactly [boom-token] — the panic left
+      userA's claim unreleased (stranded)"; (c) moving `lastCheckedHour = currentHour` back to
+      before the send loop → `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick`
+      fails: "userB was never reached after the lease-lost batch's next tick — lastCheckedHour
+      was advanced before the loop finished, so the retry was skipped". Negative controls
+      (`TestNotificationService_SendDailySummary_DedupesSameKey`,
+      `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure`) stayed green
+      through all three mutations.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1658 passing subtests, 0
+      failures, up from 1653 at BASE d846b73/9e2c18f).
+- [x] Domain layer untouched (zero external dependencies preserved) — application +
+      scheduler layer only.
+- [x] `deploy/cohost/docker-compose.cohost.yml` and
+      `backend/internal/infrastructure/config/deploy_guard_test.go` not touched.
+- [x] No testify — stdlib `testing` assertions only, matching the rest of this package.

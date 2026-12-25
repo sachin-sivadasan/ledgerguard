@@ -5714,3 +5714,94 @@ have been a no-op claimed=false return"; (b) moving the `ClaimSend` call to afte
 app_id, sent_date, hour, kind) DO NOTHING — without the full key as the conflict target, a
 duplicate send could be admitted by a weaker constraint, or the statement could fall back to a
 read-then-write race". See `verification.md` and `task-5-report.md`.
+
+## 2026-12-26: Daily summary panic containment + lastCheckedHour retry fix (two review findings on d846b73)
+
+Review of the `sent_notifications` dedupe fix (d846b73) found two gaps it left behind:
+
+- `internal/application/service/notification_service.go` — `SendDailySummary` now has a
+  `defer`/`recover` wrapping the whole send (after the preference check), returning `(err
+  error)` (named return) instead of a bare `error` so the recover can set it. A panic inside
+  `pushToTokens`/`SendSlack` after `ClaimSend` already succeeded would otherwise strand that
+  `(user_id, app_id, sent_date, hour, kind)` row forever — no release branch below the panic
+  point ever runs. The recover: logs at `Error` with the user id, app id, hour, and the
+  recovered value; releases the claim via `ReleaseSend` ONLY if this call actually held one
+  (`claimHeld`, set `true` right after a successful `ClaimSend`, so a panic before claiming
+  never tries to release a claim nobody took); and sets the named return to a non-nil error so
+  the caller sees a failure, not a silent success. `ReleaseSend`'s own error is only logged
+  (`Warn`), never re-raised, so the release path cannot itself panic the handler again. This
+  lives in the service, not the scheduler's loop, deliberately: the claim lifecycle
+  (claim/release) is already owned by `s.sentNotifClaimer` here, and the scheduler has no
+  access to the claimer at all — splitting recovery into the scheduler would mean either
+  duplicating the release logic there or reaching back into the service to run it, both worse
+  than keeping panic-recovery and claim-release as one unit. A consequence: the scheduler needs
+  no NEW recover of its own for this — a per-user panic in production never reaches
+  `checkAndSend`'s loop in the first place, so it was already contained at the smallest
+  possible granularity (one user's one send) without adding a second recover layer. The
+  existing per-TICK recover in `notification_scheduler.go`'s `run()` is now a pure backstop for
+  anything this doesn't cover.
+- `internal/application/scheduler/notification_scheduler.go` — `checkAndSend`'s
+  `lastCheckedHour = currentHour` assignment moved from before the send loop to after it
+  completes in full. Previously it was set immediately after the once-per-hour gate, before
+  the query or the loop ran at all — the exact in-memory "did I already do this" pattern
+  `sent_notifications` was built to replace, just relocated to a different bug: a batch
+  aborted part-way (by a query error, zero users, a panic, or — observed directly — a lost
+  scheduler lease) had already marked the hour done, so the remaining users got nothing from
+  that process until a different tick or instance somehow revisited the hour. Each early-return
+  path now leaves the marker in the state the fix intends: the query-error path returns WITHOUT
+  marking (the check never ran at all, so the next tick must retry the whole thing); the
+  zero-users path DOES mark (genuinely nothing to retry — marking just skips a redundant query
+  for the rest of the hour); the lease-lost-mid-loop path returns WITHOUT marking (the batch was
+  real and incomplete, so the next tick — this instance regaining the lease, or another
+  instance — must retry the remaining users); and the normal completion path marks only once
+  every user in `userIDs` was attempted. A comment at the final assignment states why this move
+  is safe only now: re-attempting the hour would once have resent to every user already
+  reached, because nothing recorded who was done; it is idempotent today purely because
+  `ClaimSend`'s `(user_id, app_id, sent_date, hour, kind)` primary key makes an already-sent
+  user's retry a no-op. The in-memory marker could not have been moved before that table
+  existed — that dependency is the reason this bug outlived d846b73's fix instead of being
+  caught by it.
+
+Tests added — `internal/application/service/notification_service_test.go`:
+`TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` (a panicking
+`SendPush` for one token: the call returns a non-nil error, zero deliveries happened, and a
+retry with a working provider for the identical key delivers — proving the claim was
+released, not stranded). `mockPushNotificationProvider` gained a `panicToken` field.
+
+Tests added — `internal/application/scheduler/notification_panic_test.go` (new file):
+`TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` — an end-to-end
+test using the REAL `*service.NotificationService` (not the stub sender used elsewhere in this
+package), because the fix lives inside `SendDailySummary` and a stub would bypass it entirely.
+userA's device token panics; userB must still be delivered to (batch continuation), and a
+direct retry for userA afterwards must deliver (claim released). Asserts on
+`panicPushProvider.sent` — real, externally visible deliveries — never on the local
+`schedulerFakeClaimer`'s own bookkeeping.
+`TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` — uses the existing stub
+sender; a lease lost between two users on tick 1 must result in the second user being reached
+on tick 2 (same hour), proving the aborted batch is retried rather than skipped.
+`stubSummarySender` (in `demo_exclusion_test.go`) gained a `userIDs []uuid.UUID` field so this
+test can distinguish which user was actually sent to.
+
+Mutation testing (all reverted, `git status --porcelain` clean before commit):
+(a) removing the per-user `defer`/`recover` in `SendDailySummary` → both
+`TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` and
+`TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` fail: the test
+process itself panics —
+`panic: simulated SendPush panic for boom-token [recovered, repanicked]` — because nothing in
+the call stack recovers it anymore, which also means userB's send and the stranded-claim
+assertion never get the chance to run; (b) keeping the recover but gating the `ReleaseSend`
+call off (`if false && claim && claimHeld`) → both tests fail on the stranded-claim assertion
+specifically: "retry after a panic-released claim delivered 0 times; want exactly 1 — the
+claim row was not released after the recovered panic" /
+"retry for userA delivered []; want exactly [boom-token] — the panic left userA's claim
+unreleased (stranded)"; (c) moving `s.lastCheckedHour = currentHour` back to before the send
+loop in `checkAndSend` → `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` fails:
+"userB was never reached after the lease-lost batch's next tick — lastCheckedHour was advanced
+before the loop finished, so the retry was skipped". Negative controls stayed green throughout
+all three mutations: `TestNotificationService_SendDailySummary_DedupesSameKey` and
+`TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure`.
+
+`go build ./... && go vet ./... && go test ./... -count=1` green: 1658 passing subtests, 0
+failures (up from 1653 after d846b73 — 5 new top-level tests/subtests added, none removed).
+Domain layer untouched. `deploy/cohost/docker-compose.cohost.yml` and
+`backend/internal/infrastructure/config/deploy_guard_test.go` not touched, per instruction.

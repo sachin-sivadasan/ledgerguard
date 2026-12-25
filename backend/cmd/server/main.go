@@ -349,6 +349,10 @@ func run() error {
 		}
 
 		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo)
+		// SyncService has no lock manager (ADR-073). While the queue owns
+		// syncing, this legacy route must refuse rather than race the
+		// queue's locked path for the same app.
+		syncHandler = syncHandler.WithQueueEnabled(cfg.Queue.Enabled)
 		zap.L().Info("Sync handler initialized")
 
 		// Initialize and start scheduler (skip if queue-based sync is enabled)

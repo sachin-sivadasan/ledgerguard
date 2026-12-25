@@ -984,7 +984,7 @@ The phase-1 concurrency plan guarded `processJob` and then concluded that *rebui
 exclusive. Nobody enumerated the other writers of the thing being protected. These three are
 the result, worst first. All verified against the code.
 
-### An authenticated HTTP route rebuilds the ledger with no lock at all
+### An authenticated HTTP route rebuilds the ledger with no lock at all — FIXED 2026-12-25 (Task 12)
 
 `POST /api/v1/sync/{appID}` → `SyncHandler.SyncApp` → `SyncService.SyncApp` →
 `RebuildFromTransactions`, synchronously. `SyncService` has **no lock manager** —
@@ -1003,8 +1003,23 @@ the message *"SyncService has no mutual exclusion for multi-instance use"*
 to the same service was not. The router's own comment at `:579` says "Queue-based sync routes
 (alongside existing sync — zero breakage)" — the breakage is that both paths are live.
 
-`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions` caller. Lower stakes,
-same class.
+**Fixed by Task 12** (ADR-073): `SyncHandler.SyncApp` and `SyncHandler.SyncAllApps` now refuse
+with 409 (naming `/api/v1/sync/enqueue/{appID}`) whenever `cfg.Queue.Enabled` is true, via a
+`queueEnabled` flag set in `main.go` from the same config the scheduler already checks. The
+guard lives in the handler, not the router, so an operator hitting the old path gets an
+explanation rather than a 404. When the queue is off — and `SyncScheduler` already refuses to
+boot in that case — the route keeps working, since it is the only sync path that exists.
+Pinned by `TestLegacySyncRoutesRefuseWhenQueueEnabled`,
+`TestLegacySyncAllAppsRefusesWhenQueueEnabled` and
+`TestLegacySyncRoutesStillWorkWhenQueueDisabled`
+(`backend/internal/interfaces/http/router/unlocked_rebuild_test.go`), mutation-checked.
+
+`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions` caller, traced (not
+guessed) as part of Task 12 and found NOT to need this guard: `DemoService.Enable` assigns a
+fresh `uuid.New()` `app.ID` on every call (`entity/app.go:50`), so two concurrent
+`POST /api/v1/demo` requests for the same partner account each rebuild a *different* appID —
+there is no shared appID for them to race on, which the sync route's hazard requires. See the
+new entry below for the real, lower-stakes consequence of concurrent calls.
 
 ### The steal path fails OPEN on a failed liveness check — FIXED 2026-12-25
 
@@ -1061,3 +1076,15 @@ Closing it fully needs the original spec's claim-first, rowcount-gated write PLU
 un-claim on partial failure (so one app's `DuplicateActiveJobError` or a mid-loop crash
 doesn't strand the rest of that night unretried) — out of scope for phase 1. Revisit if
 N-instance exactness (not just a tolerated duplicate) becomes a real requirement.
+
+### DemoService.Enable can leave two demo apps for one partner account (found tracing Task 12)
+
+`Enable` calls `Disable` (list apps, delete the `IsDemo` ones) and then creates a fresh demo
+app. Two concurrent `POST /api/v1/demo` requests for the same partner account can both run
+`Disable`'s list before either's delete lands, so both see the same (or no) existing demo app
+and both go on to create one. Each call's `RebuildFromTransactions` is safe — see the Task 12
+entry above, it runs against its own fresh `uuid.New()` appID — so this is not the ledger
+race this file otherwise tracks. The consequence is a bookkeeping one: the account ends up
+with two `IsDemo` rows instead of the one `Enable`'s doc comment ("replacing any existing
+one") promises, and `FindDemoApp` returns whichever one `FindByPartnerAccountID` lists first.
+Low value to fix (demo mode is single-user, low-concurrency by nature) — parked, not built.

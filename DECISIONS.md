@@ -2512,3 +2512,72 @@ serialize. It removes:
 Corrected in `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
 §line 422 with a dated addendum rather than rewriting `user_repository.go`
 to match the original, inferior shape.
+
+---
+
+## ADR-073: Refuse the legacy HTTP sync route rather than add a lock manager to `SyncService` (2026-12-25)
+
+**Status:** Accepted · **Found by:** the mutual-exclusion derivation review, closed by Task 12
+of `docs/superpowers/sdd/2026-12-25-multi-instance-phase1/`.
+
+### Context
+
+`POST /api/v1/sync/{appID}` and `POST /sync/transactions/{appID}` reach
+`SyncHandler.SyncApp`/`SyncAllApps` → `SyncService.SyncApp` →
+`RebuildFromTransactions`, synchronously. `SyncService` holds no lock
+manager at all, and the handler was wired unconditionally in `main.go`,
+outside the `if !cfg.Queue.Enabled` block beneath it — so two concurrent
+requests (or one request racing a queued `transaction_sync`) could rebuild
+one app's ledger at once, with no precondition and no race window. Task 8
+already made `SyncScheduler` refuse to start over this exact property in
+`SyncService`; the HTTP route to the same service was never touched.
+
+Two fixes were possible: give `SyncService` the same `LockManager` the
+queue path uses, or refuse the route while the queue owns syncing.
+
+### Decision
+
+Refuse. `SyncHandler.SyncApp` and `SyncHandler.SyncAllApps` now check a
+`queueEnabled` flag — set from `cfg.Queue.Enabled` in `main.go`, the same
+config `SyncScheduler` already checks — and respond `409 Conflict`, naming
+`POST /api/v1/sync/enqueue/{appID}`, instead of running the rebuild. The
+guard lives in the handler, not the router, so an operator who hits the old
+route gets an explanation instead of a 404 that reads like a deploy fault.
+When the queue is off, the guard does not fire: there is no `/enqueue`
+alternative in that configuration, and `SyncScheduler` already refuses to
+boot, so the legacy route is the only sync path that exists and must keep
+working.
+
+### Why not lock `SyncService`
+
+`SyncService` is the pre-queue sync path, kept specifically for
+`QUEUE_ENABLED=false` deployments. Giving it a lock manager would mean
+maintaining **two** locked sync implementations — the queue's
+(`internal/infrastructure/queue`, with heartbeats, TTLs and a steal path)
+and a second, simpler one bolted onto `SyncService` — for a route whose
+only live callers, once the queue is on, are operators and internal
+cron hitting a path the product no longer needs. Refusing is strictly
+less code and removes the unlocked path instead of giving it a second,
+parallel locking mechanism to keep in sync with the first.
+
+### Verification
+
+`TestLegacySyncRoutesRefuseWhenQueueEnabled`,
+`TestLegacySyncAllAppsRefusesWhenQueueEnabled` and
+`TestLegacySyncRoutesStillWorkWhenQueueDisabled`
+(`backend/internal/interfaces/http/router/unlocked_rebuild_test.go`).
+Mutation-checked: short-circuiting the guard to always return false made
+the two "refuse" tests fail with 401 instead of 409, while the
+"still works when disabled" test correctly kept passing; restored after
+confirming.
+
+### Related finding, same review
+
+`demo_service.go:144` is a fourth unlocked `RebuildFromTransactions`
+caller, reachable via `POST /api/v1/demo` with no queue gate. Traced (not
+guessed): `DemoService.Enable` creates the demo app with `entity.NewApp`,
+which assigns a fresh `uuid.New()` ID on every call, so concurrent calls
+for one partner account never target the same appID — the precondition
+this ADR's hazard requires. It does not need this guard. See `future.md`
+for the distinct, lower-stakes bookkeeping issue (duplicate demo apps)
+this tracing surfaced instead.

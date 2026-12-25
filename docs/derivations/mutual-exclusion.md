@@ -383,10 +383,47 @@ others):
   can both decide the same job is dead and both attempt ⑦'s release and
   re-enqueue at once (`sync-pipeline.md` ⑲'s 2026-12-25 correction).
 
-So the honest answer: within the queue, the machinery is close but has two
-live bugs (D1, D2) layered on one real, narrower-than-claimed residual
-(duplicate `sync_jobs` rows); outside the queue, the question does not even
-arise because nothing checks.
+So the honest answer, as of this round: within the queue, the machinery is
+close but has two live bugs (D1, D2) layered on one real,
+narrower-than-claimed residual (duplicate `sync_jobs` rows); outside the
+queue, the question does not even arise because nothing checks.
+
+**Corrected 2026-12-25 (Task 12, re-derived after closing the unguarded
+route).** The paragraph above is no longer the current answer — re-deriving
+it rather than silently rewriting it, per this document's own practice.
+
+The unguarded route is fixed. `SyncHandler.SyncApp` and `SyncAllApps` now
+refuse with 409 whenever `cfg.Queue.Enabled` is true, via a `queueEnabled`
+flag set from the same config the scheduler already checks (ADR-073;
+`internal/interfaces/http/handler/sync.go`,
+`internal/interfaces/http/router/unlocked_rebuild_test.go`). With the queue
+off, the guard does not fire — there is no `/enqueue` alternative and
+`SyncScheduler` already refuses to boot in that configuration, so the route
+keeps working as the only sync path that exists; both directions are
+pinned by tests. `demo_service.go:144`, the fourth caller flagged above,
+was traced rather than guessed and does not need the same guard:
+`DemoService.Enable` creates its app row with `entity.NewApp`, which
+assigns a fresh `uuid.New()` ID on every call, so two concurrent
+`POST /api/v1/demo` requests for one partner account rebuild two different
+appIDs, never the same one. (It can still leave an account with two demo
+apps — a bookkeeping duplicate, not a ledger race; see `future.md`.)
+
+**The honest new answer is not a clean "no."** D1 — `HasHeartbeat`'s
+discarded error, fail-open against a live holder — is separately fixed
+(`future.md`, "The steal path fails OPEN on a failed liveness check — FIXED
+2026-12-25"; `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`). D2 — the
+steal's job-grain-vs-lock-grain mismatch at ⑤ — is NOT fixed; it is
+parked deliberately (`future.md`, "The steal path has the same grain
+mismatch as the parked sweep residual"), and it is the worse of the two
+mismatches because the steal hands the lock to a worker that starts running
+immediately, where ⑦'s identical, also-parked `ReleaseLockIfNoHeartbeat`
+mismatch only deletes-and-re-enqueues. So: **the question no longer arises
+outside the queue at all** (both unguarded-route hazards this review found,
+the HTTP route and demo mode, are closed or were never real), but **inside
+the queue it still can, through D2**, now the narrowest and last standing
+path — no longer "unconditionally," but conditioned on the duplicate-active-
+row precondition D2 and ⑦'s residual both require, which phase 1 narrowed
+without eliminating.
 
 ## Detail
 

@@ -81,8 +81,9 @@ func (c *pendingCountingRepo) FindByStatus(ctx context.Context, status entity.Sy
 }
 
 // TestOnlyOnePeriodicSweepRunsAtATime is TestOnlyOneSweepRunsAtATime's
-// counterpart for the periodic sweep entry point (recoverStuckJobs), wired to
-// its own lease (periodicSweepLease) independently of RecoverOnStartup's.
+// counterpart for the periodic sweep entry point (recoverStuckJobs). It shares
+// the single sweepLeaseName lease with every other sweep entry point (see the
+// comment on that constant) — there is no separate periodicSweepLease.
 // Catches a call-site mutation that reverts recoverStuckJobs to call
 // recoverStuckJobsImpl directly, bypassing withSweepLease.
 func TestOnlyOnePeriodicSweepRunsAtATime(t *testing.T) {
@@ -109,8 +110,9 @@ func TestOnlyOnePeriodicSweepRunsAtATime(t *testing.T) {
 }
 
 // TestOnlyOneOrphanedPendingSweepRunsAtATime is the same shape again for
-// recoverOrphanedPending's own lease (pendingSweepLease). Catches a call-site
-// mutation that reverts recoverOrphanedPending to skip withSweepLease.
+// recoverOrphanedPending, which also shares sweepLeaseName rather than a
+// lease of its own. Catches a call-site mutation that reverts
+// recoverOrphanedPending to skip withSweepLease.
 func TestOnlyOneOrphanedPendingSweepRunsAtATime(t *testing.T) {
 	_, client := setupMiniredis(t)
 	ctx := context.Background()

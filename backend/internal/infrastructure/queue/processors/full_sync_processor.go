@@ -33,9 +33,14 @@ const childPollInterval = 5 * time.Second
 // one wedged app stopped every app's nightly until the process restarted (F140).
 //
 // Two hours is deliberately generous: status_sync alone makes one Partner API
-// call per subscription against a 4 req/s per-org limit, so a large app can
+// call per subscription against a 3 req/s per-org limit, so a large app can
 // legitimately take tens of minutes. This is a stuck-detector, not a
 // performance budget.
+//
+// Corrected 2026-12-25: this comment said 4 req/s. main.go applies
+// config.Shopify.RateLimitRPS (default 3.0, config.go:175) unconditionally via
+// external.WithRequestsPerSecond, overriding the 4 req/s struct default in
+// shopify_partner_client.go:48 — the effective, and documented, limit is 3.
 const childWaitTimeout = 2 * time.Hour
 
 // FullSyncProcessor orchestrates a full sync by creating and monitoring child jobs

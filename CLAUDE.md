@@ -105,6 +105,16 @@ Every sync:
 - **Deterministic:** Same input → Same output
 - **Idempotent:** Safe to re-run
 - No incremental updates in MVP
+- **Rebuild step 3 is one DB transaction, not delete-then-replay.** `ReplaceForApp`
+  (`subscription_repository.go:114-140`) upserts each subscription by
+  `(app_id, myshopify_domain)`, then deletes the rows no longer present — all inside one
+  `tx`, so a partial failure leaves the previous set intact instead of a half-rebuilt one.
+
+> **Corrected 2026-12-25.** This section previously described the rebuild as
+> `DeleteByAppID` followed by a per-subscription upsert loop with no transaction around
+> either step (the shape `docs/MUST_FIX_FINDINGS.md` and `docs/designs/06-sync-pipeline.md`
+> D3 also used to call out as an open finding). That was fixed 2026-12-17 (`a9ad62a`,
+> F10) by `ReplaceForApp`; this doc had not caught up.
 
 ### 9. Daily Snapshots
 ```sql

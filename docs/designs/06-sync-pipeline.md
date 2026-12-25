@@ -52,7 +52,7 @@
 
 - **D1. `partial_failure` has no auto-retry.** A single failed child leaves the parent partial; recovery only re-runs crash-interrupted jobs, not failed ones. → open question (bounded retry?).
 - **D2. Redis is a hard dependency.** No in-process fallback for queue/lock/heartbeat/progress; a Redis outage stalls all sync until it returns (recovery then catches interrupted jobs). → operational risk to document/monitor.
-- **D3. Rebuild is not transactionally atomic.** `DeleteByAppID` then a per-sub `Upsert` loop (`ledger_service.go:98-109`) is **not wrapped in one DB transaction** — a crash between delete and full re-insert leaves a partially-rebuilt subscription set until the next sync. Idempotent eventually, but a transient-inconsistency window that reads (dashboard/risk) can observe. → proposed test + open question (wrap in a txn?).
+- ~~D3. Rebuild is not transactionally atomic.~~ **Fixed 2026-12-17 (`a9ad62a`, F10).** `ReplaceForApp` (`subscription_repository.go:114-140`) replaced the `DeleteByAppID`-then-loop with one DB transaction: upsert each subscription by `(app_id, myshopify_domain)`, then delete the rows no longer present, all inside a single `tx`. A partial failure now leaves the previous set intact. Corrected 2026-12-25 — this entry still described the pre-fix shape.
 - **D4. Catch-up gap.** An outage > 2 days exceeds the lookback; transactions in the gap aren't fetched until a manual full sync. → open question (adaptive lookback).
 - **D5. No visible Shopify 429 backpressure** at the queue level; relies on the client. → verify client behavior under rate limits.
 - **D6. Parent `0/0` progress edge.** If all children fail to enqueue, the parent progress shows 0% until timeout. → minor UX/robustness fix.

@@ -2905,3 +2905,113 @@ between a future second producer of `runNow` and a pass run without the lease. B
 one alone leaves the whole suite green**, and only removing both is detected. A refactor
 deleting just one is invisible to the tests, which is now stated in `verification.md`
 rather than implied by a row reading as though each site were pinned.
+
+---
+
+## ADR-077: `QueueConfig.Enabled` splits into `OwnsSync` and `RunsWorkers`
+
+**Status:** Accepted (2026-12-25, commit `c8a2e57`) — multi-instance phase 2, documented
+retroactively as part of the phase-2 documentation task (task 9), because it shipped as a
+`refactor:` commit with no ADR at the time.
+
+**Context.** `cfg.Queue.Enabled` meant three different things at three different call
+sites before the role split existed:
+
+- whether `SyncHandler`/`SyncAllApps` must refuse the legacy HTTP sync route (ADR-073's
+  `QueueOwnsSync` argument);
+- whether this process should start the queue's worker pools and `RecoveryService`
+  (`role.RunsWorkers()`-gated construction, `main.go:1096`, `:1181`);
+- whether `SyncScheduler` — which always errors on `Start()` (ADR-073: `SyncService` has
+  no lock manager) — must be skipped rather than started (`main.go:464`, the
+  `!cfg.Queue.OwnsSync && !cfg.Queue.RunsWorkers` gate).
+
+One boolean cannot express all three once a dedicated `ROLE=api` process exists: that
+process must own sync (refuse the legacy route) while never starting worker pools —
+`OwnsSync=true, RunsWorkers=false`, a pairing a single `Enabled` flag has no way to write.
+
+| Option | Why not |
+|---|---|
+| Keep one boolean, add a second env var read elsewhere | Does not change what the struct itself can represent; the three call sites would still disagree about what "enabled" means. |
+| Replace `Enabled` outright | `QUEUE_ENABLED` is a live operator-facing switch (a Hetzner `.env` sets it); removing it breaks that deployment on upgrade with no transition. |
+| **Split into two fields, keep the alias (chosen)** | Preserves the existing operator-facing switch exactly, while giving new code (the role split) the two independent meanings it needs. |
+
+**Decision.** `QueueConfig` gains `OwnsSync` and `RunsWorkers`. `Enabled` stays as a
+documented deprecated alias: setting `QUEUE_ENABLED` still sets all three fields
+(`config.go:437-443`), so an existing deployment's behaviour is unchanged by this split
+alone. `QUEUE_OWNS_SYNC` / `QUEUE_RUNS_WORKERS` set the two meanings independently, applied
+AFTER the alias so they can override it — which is what lets `ledgerguard-api`'s Compose
+environment set `QUEUE_OWNS_SYNC: "true"` and `QUEUE_RUNS_WORKERS: "false"` explicitly
+(`deploy/cohost/docker-compose.cohost.yml:220-226`) rather than relying on the alias to
+produce that pairing, which it structurally cannot.
+
+**The scheduler-refusal gate is keyed on `!OwnsSync && !RunsWorkers`, not on
+`RunsWorkers` alone, and this is not an oversight.** `SyncScheduler.Start` is
+unconditionally fatal at boot (ADR-073), so the gate that decides whether to call it must
+stay `true` (skip) for every configuration where something else already owns syncing —
+including `OwnsSync=true, RunsWorkers=false`, the exact pairing this split exists to allow.
+Keying the gate on `RunsWorkers` alone, as an earlier draft of this change specified
+literally, would call `Start()` for that configuration and crash the process at boot — the
+opposite of what the split was for. Recorded in the commit message as "flagged for
+reviewer sign-off" at the time; restated here as settled, since no review reopened it.
+
+**Residual test gap, recorded rather than silently left.** Mutation testing at the time
+found that deleting the `QUEUE_RUNS_WORKERS` env-override block compiles and leaves
+`go test ./...` green, because the existing test's expected `RunsWorkers` value happened
+to equal its zero-value default. `TestOwnsSyncAndRunsWorkersAreIndependentlySettable`
+(`internal/infrastructure/config/queue_flags_test.go`) catches the symmetric mutation on
+`QUEUE_OWNS_SYNC`; the `RunsWorkers` side of that same test does not, because of the
+coincidental default. Not closed by this ADR — recorded so it is not mistaken for a gap
+this document resolved.
+
+---
+
+## ADR-078: `/metrics` is reachable only on the `api` role, behind the existing internal-key middleware
+
+**Status:** Accepted (2026-12-26, commit `67e9d08`) — multi-instance phase 2 Task 8,
+documented retroactively as part of the phase-2 documentation task (task 9).
+
+**Context.** Phase 2's role split (ADR-074) gave `worker` and `scheduler` instances a
+separate, minimal router — `router.NewHealthOnly`, serving `/health` and nothing else
+(ADR-074's listener requirement). Task 8 added three Prometheus instruments
+(rate-limit wait time, full-sync duration, live queue depth) and had to decide where the
+scrape endpoint lives relative to that split, and relative to the existing authenticated
+surface.
+
+| Option | Why not |
+|---|---|
+| Mount `/metrics` on every role | `worker`/`scheduler` have no `router.New()` call at all under the health-only path — mounting it there means giving those roles a second router, undoing the reason `NewHealthOnly` exists (ADR-074: the surface must not be able to grow by accident). |
+| Mount it unauthenticated, like `/health` | `/health` is already unauthenticated and reachable through nginx's `location /`; an unauthenticated `/metrics` would expose queue depth and per-org rate-limit figures to the same public surface. |
+| **Mount it on `api` only, behind `InternalMW` (chosen)** | Reuses the existing internal-key middleware (already used for other operator-only endpoints) rather than inventing a second auth scheme for one route. |
+
+**Decision.** `GET /metrics` is registered in `router.New` only when BOTH
+`cfg.PrometheusHandler != nil` AND `cfg.InternalMW != nil`
+(`internal/interfaces/http/router/router.go:166-167`); a deployment with no `INTERNAL_KEY`
+configured gets no `/metrics` route at all, not an unguarded one — the fail-safe direction.
+`router.NewHealthOnly`, the mux `worker` and `scheduler` actually run under
+(`role.ServesOnlyHealth()`, `main.go:1539-1543`), defines no `/metrics` route at either
+level: not because it is gated off, but because that mux has exactly one registered route
+by construction (ADR-074). So "api role only" holds twice over — the route itself requires
+the internal key, and the other two roles' router never has the route to begin with.
+
+**Consequence, worse than "per-instance figures are simply unreachable" — checked against
+the construction code, not assumed.** `FullSyncProcessor` is constructed, and
+`SetMetrics(metricsRegistry.FullSyncDuration)` wired, inside the block gated on
+`cfg.Queue.OwnsSync || cfg.Queue.RunsWorkers` (`main.go:1096`, `:1155`) — which is true on
+BOTH `api` (`OwnsSync=true`) and `worker` (`RunsWorkers=true`). But `Process()` is only ever
+called by a `WorkerPool.Start()`, which runs only `if role.RunsWorkers()` (`main.go:1181`)
+— true on `worker`, false on `api`. So the `api` role's own `FullSyncDuration` histogram —
+the one `/metrics` actually exposes, since that is the only role serving the route — never
+receives an observation: it is constructed, wired, and permanently empty on the process
+that can be scraped. The real observations happen inside the `worker` role's own
+process-local Prometheus registry (`metricsRegistry` is a plain local variable in `run()`,
+one instance per process, never shared), which has no `/metrics` route to read it from at
+all. The metric is effectively write-only on `worker` and present-but-empty on `api` — not
+"not visible," but visible and silently misleading if read as "zero full syncs have run."
+`RateLimitWaitSeconds` and the Redis-backed queue-depth collector do not have this problem:
+the partner-API rate limiter is constructed and used on `api` as well (it is what enqueues),
+and queue depth is read live from Redis at scrape time rather than accumulated in-process,
+so both report correctly from the `api` role. This ADR does not change any of this; it only
+places the one endpoint that exists. Moving `FullSyncDuration` onto a Redis-backed
+collector (the same shape `metrics.RegisterQueueDepth` already uses) or exposing `/metrics`
+on `worker` as well would both fix it; neither is done here, and this gap is not yet
+recorded elsewhere — see `future.md`.

@@ -1294,3 +1294,53 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       (up from 1658 at BASE `ba63673`), 0 failures.
 - [x] No testify; `prometheus/client_golang/prometheus/testutil` and `client_model/go` (dto)
       used for assertions only, both already-present-dependency subpackages.
+
+## Task 9: Phase-2 documentation (2026-12-26)
+
+- [x] **`docs/C4_current.puml` updated** — four `Container()` nodes (`api`, `worker`,
+      `scheduler`, `migrate`) added above the existing `Container_Boundary("API Server")`,
+      with relations to Postgres/Redis and `depends_on` edges to `migrate`; the boundary
+      retitled to make clear it describes the shared codebase, not the `api` role alone.
+      Re-rendered with `plantuml -tsvg` (not `-checkonly` only) — resolved the remote
+      `!include` and produced `C4_LedgerGuard_Current.svg` with no errors.
+- [x] **`docs/SEQUENCE_current.puml` updated** — two new pages (25 "Leased Scheduler
+      (Multi-Instance Failover)", 26 "Admin Scheduler Trigger (Async, Cross-Role)"); the
+      pre-existing "Manual Trigger (Admin)" / "Internal Trigger (Cloud Scheduler)"
+      sub-sections (which showed a direct in-process `RunOnce` call, superseded by
+      ADR-075) replaced with a note pointing at page 26 rather than left contradicting it.
+      Re-rendered with `plantuml -tsvg`: 26 individual page SVGs produced, no parse errors.
+- [x] **`docs/derivations/process-topology.md` written** via the `derivations` skill's own
+      shape (one monospace slab, hazards in `⚠` one-liners inside it, a centrepiece section,
+      `## Detail` toggles, `## The reusable core`, `## What this does not include`).
+      `scripts/verify-citations.sh docs/derivations/process-topology.md` — final run: every
+      citation `ok`, zero `SUSPECT`, zero `MISSING`. Three rounds of correction were needed
+      first (documented in `IMPLEMENTATION_LOG.md`); read the script's own printed limit
+      ("'ok' only means the line holds code") and spot-checked the corrected lines by eye
+      against the actual function/const bodies, not just the script's verdict.
+- [x] **`docs/derivations/README.md`** — new row added for `process-topology.md`, matching
+      the existing table's column conventions (Derivation / Explains / Verified against).
+- [x] **Three ADRs required; two written, one found to pre-exist.** ADR-077
+      (`QueueConfig.Enabled` → `OwnsSync`/`RunsWorkers`) and ADR-078 (`/metrics` on the `api`
+      role only, behind `InternalMW`) added to `DECISIONS.md`. The third — "the scheduler's
+      independent renewal timer" — is ADR-076, already accepted 2026-12-25 and already
+      describing exactly this decision (two independent timers, TTL decoupled from work
+      interval). Verified by reading ADR-076 in full before writing a duplicate; stated in
+      `IMPLEMENTATION_LOG.md` and the task report rather than padding the numbering.
+- [x] **Diagram audit (CLAUDE.md §2) — scoped to the topology change.** Read
+      `docs/prompts/diagram-audit-prompt.md` in full. Performed: the two diagram updates
+      above, re-rendered (not merely re-read) to confirm they still parse. Not performed:
+      frontend-flutter screen/provider diagrams, the Postman collection, and the full
+      cross-diagram consistency pass across every `.puml`/`.excalidraw` file — none of those
+      surfaces changed by a process-topology split (no new route, entity, or screen), and
+      the scope-down is stated explicitly here and in the report, not silent.
+- [x] **A real gap found and recorded, not fixed out-of-scope.** While verifying ADR-078's
+      claim that `/metrics` is `api`-only, traced `FullSyncProcessor.SetMetrics` and found
+      the histogram it wires is observed only inside the `worker` role's process (which has
+      no `/metrics` route), so the `api` role's copy of the same histogram is permanently
+      empty. Recorded in `future.md`; not fixed, since the instrument belongs to Task 8 and
+      this task's file scope is documentation.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green, same test count
+      as BASE `67e9d08` (no Go source touched by this task).
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `prompts.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`, `TAD.md`,
+      `future.md` updated per CLAUDE.md's pre-commit checklist.

@@ -1917,3 +1917,14 @@ New scenarios, all green:
 - **Mutations run and reverted** (see `IMPLEMENTATION_LOG.md` for verbatim failure messages):
   (a) stop incrementing the limiter counter; (b) drop the auth middleware from `/metrics`;
   (c) register `/metrics` directly on the health-only (non-api-role) router.
+
+
+### Task 9: Phase-2 documentation (2026-12-26)
+
+Documentation-only task — no Go code changed, so no new test scenarios. Verification was
+instead: `plantuml -tsvg` rendering both edited `.puml` files (not just `-checkonly`) to
+confirm they still parse after the edits; `scripts/verify-citations.sh` resolving every
+`file:line` citation in the new derivation to real code (0 MISSING, 0 SUSPECT on the final
+run); and `go build ./... && go vet ./... && go test ./... -count=1` staying green at the
+same count as BASE `67e9d08`, confirming the task touched no source the existing suite
+exercises.

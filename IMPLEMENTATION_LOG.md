@@ -5931,3 +5931,83 @@ and `TestFullSyncProcessor_ObservesDurationOnPartialFailure` (2); `TestMetricsRo
 (3); none removed). Domain layer
 untouched — `internal/infrastructure/metrics` is infrastructure, and the only domain-adjacent
 file touched (`full_sync_processor.go`) is itself infrastructure (`internal/infrastructure/queue/processors`).
+
+## Task 9: Phase-2 documentation — one container becomes four, and why only the scheduler needed a lease (2026-12-26)
+
+Pure documentation task: no Go code touched. `go build ./... && go vet ./... && go test
+./... -count=1` unchanged and green (same count as BASE `67e9d08`, since nothing in
+`backend/` was edited).
+
+### Diagrams
+
+`docs/C4_current.puml`: phase 1 deliberately left this diagram alone (not a topology
+change). Phase 2 genuinely is one — added four `Container()` nodes (`api`, `worker`,
+`scheduler`, `migrate`) above the existing `Container_Boundary("API Server")`, with
+relations to Postgres/Redis sized per the connection-budget comment and `depends_on`
+edges to `migrate`. The existing boundary is retitled "shared codebase, compiled into
+every role above" rather than rewritten — the role split does not change which
+components the codebase has, only which subset each process constructs
+(`role.RunsWorkers()` / `role.RunsSchedulers()` / `role.ServesOnlyHealth()`).
+
+`docs/SEQUENCE_current.puml`: two new pages (25, 26) — "Leased Scheduler (Multi-Instance
+Failover)" (acquire → steady-state renewal/standby → crash → TTL expiry → failover, with
+the run-on-acquire and errored-vs-refused-renewal behaviours called out) and "Admin
+Scheduler Trigger (Async, Cross-Role)" (publish via the capped Lua script, 202 + job id,
+scheduler-role BRPOP consumer, per-trigger panic recovery). The pre-existing "Manual
+Trigger (Admin)" / "Internal Trigger (Cloud Scheduler)" sub-sections inside "Daily
+Catch-Up Sync Flow" showed `API -> DCS: RunOnce(...)` as a direct in-process call — true
+before ADR-075, false now that both routes publish to Redis and the scheduler role
+consumes. Replaced with a note pointing at the new page 26 rather than left standing
+next to it contradicting it. Both files re-rendered with `plantuml -tsvg` (26 and the
+C4 diagram's remote `!include` both resolved) to confirm they still parse; not merely
+`-checkonly`'d.
+
+**Not done — the full `docs/prompts/diagram-audit-prompt.md` scope.** That prompt also
+covers frontend-flutter screen/provider diagrams, the Postman collection, and a full
+cross-diagram consistency pass. None of those are touched by a process-topology change
+(no new entity, no new HTTP route, no new screen), so they were left alone rather than
+audited — scoped down deliberately, stated here rather than silently.
+
+### `docs/derivations/process-topology.md` (new)
+
+13-step chain, plus a centrepiece section arguing the load-bearing asymmetry: a queue
+consumer (`④`) needed no new machinery because `BRPOP` already arbitrates delivery across
+N workers (pre-existing, phase 1); a scheduler's tick (`⑥`-`⑩`) is produced locally by
+each instance's own timer, with nothing downstream to arbitrate it, which is why the
+lease had to exist *upstream* of the tick rather than reuse `BRPOP`'s guarantee.
+`scripts/verify-citations.sh docs/derivations/process-topology.md` — every citation
+resolved `ok` (0 MISSING, 0 SUSPECT) after three rounds of line-number correction against
+HEAD (several initial citations landed on doc comments, a closing brace, or a blank line
+one construct off from the intended code — `admin_triggers.go`'s two timeout consts,
+`roles.go`'s Role enum, `lease.go`'s struct/const declarations, `main.go`'s
+`requireSchedulerOwnsSync` call site and health-only mux branch). Added to
+`docs/derivations/README.md`'s index.
+
+### Three ADRs — only two written; the third already existed
+
+`DECISIONS.md` ADR-077 (`QueueConfig.Enabled` splitting into `OwnsSync`/`RunsWorkers`,
+commit `c8a2e57`) and ADR-078 (`/metrics` reachable only on the `api` role, behind
+`InternalMW`, commit `67e9d08`) are new, documenting decisions that shipped as plain
+`refactor:`/`feat:` commits with no ADR at the time.
+
+**The third requested ADR — "the scheduler's independent renewal timer" — was not
+written, because it already exists.** ADR-076 ("One active scheduler per deployment,
+with a renewal timer of its own", accepted 2026-12-25) is, word for word, the decision
+the brief asked for: two independent timers (renewal cadence vs. work interval), TTL
+decoupled from the work interval specifically to avoid a 72-hour lease on audit
+retention. Writing a second ADR for the same decision would be a duplicate record, not a
+missing one — the brief's author evidently did not have ADR-076 in view when scoping
+this step. Stated here rather than padding the numbering with a redundant entry; see
+`task-9-report.md` for the full reasoning.
+
+### A real gap found while writing ADR-078, not invented to fill space
+
+`FullSyncProcessor.SetMetrics` wires the `api` role's own `FullSyncDuration` histogram
+(constructed because `cfg.Queue.OwnsSync` alone satisfies the construction gate at
+`main.go:1096`), but `Process()` only ever runs inside a `WorkerPool` started
+`if role.RunsWorkers()` (`main.go:1181`) — false on `api`. Since `/metrics` exists only on
+the `api` role (ADR-078), the histogram an operator can scrape never receives an
+observation; the real observations land in the `worker` role's own process-local
+registry, which has no `/metrics` route. Recorded in `future.md` ("FullSyncDuration is
+write-only on worker and permanently empty on api") rather than fixed — out of this
+task's file scope, and Task 8 owns that instrument.

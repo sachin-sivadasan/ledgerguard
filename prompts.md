@@ -2532,3 +2532,38 @@ subpackages. Update `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`.
 See `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-report.md` for the full
 report, exact mutation failure messages, and final test count (1671 passing subtests, up
 from 1658 at BASE `ba63673`).
+
+## Task 9: Phase-2 documentation (2026-12-26)
+
+**Original prompt:** Implement Task 9 of the multi-instance phase 2/3 plan — the
+documentation task for phase 2 — per
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-9-brief.md`: update
+`docs/C4_current.puml` (one container becomes four), `docs/SEQUENCE_current.puml` (the
+leased scheduler and the async admin trigger), write `docs/derivations/process-topology.md`
+via the `derivations` skill, add three ADRs (`Queue.Enabled` split, the scheduler's
+independent renewal timer, `/metrics` placement), and run the diagram audit per CLAUDE.md
+§2. Every claim must be checked against the code in this commit, not against the plan or
+earlier docs.
+
+**Improved prompt:** Read `git log main..HEAD` and the actual diffs rather than trusting the
+brief's summary of what phase 2 built. For the derivation, verify the brief's central claim —
+that a queue consumer is made safe at N *after the fact* because `BRPOP` arbitrates, while a
+scheduler is a producer that nothing downstream can arbitrate — against
+`internal/infrastructure/queue/queue.go` and `internal/application/scheduler/lease.go` before
+writing a single step, and cite every `ADD` `file:line`, then run
+`scripts/verify-citations.sh` and fix every citation it does not mark `ok`. Before writing the
+three ADRs, grep `DECISIONS.md` for whether any of the three decisions already has one — do
+not assume the brief's numbering reflects what exists. Render both diagrams with `plantuml`
+(not just read them) to prove the edits still parse. Scope the diagram audit to the parts that
+concern the topology change (process boundaries, the admin-trigger and scheduler sequences)
+and say explicitly, in the report, which parts of `docs/prompts/diagram-audit-prompt.md`'s
+full scope (frontend-flutter diagrams, Postman collection, full cross-diagram consistency
+pass) were left untouched and why, rather than silently narrowing scope. If anything in the
+code contradicts a claim the brief or an existing doc makes, say so loudly rather than writing
+the claim anyway.
+
+See `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-9-report.md` for the full
+report: what changed in each diagram, the derivation's citation-verification output, the two
+ADRs written and the one found to already exist (ADR-076), the diagram-audit scope decision,
+and the `FullSyncDuration`-is-empty-on-api finding recorded in `future.md` while writing
+ADR-078.

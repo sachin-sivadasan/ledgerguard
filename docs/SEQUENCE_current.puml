@@ -1591,27 +1591,26 @@ end
 
 DCS -> DCS: Log "daily catch-up complete:\nN apps, M jobs enqueued"
 
-== Manual Trigger (Admin) ==
+== Manual Trigger (Admin or internal-key caller) -- UPDATED, multi-instance phase 2 ==
+
+note over Trigger, DCS
+  **Stale pre-phase-2 shape superseded (ADR-075).** Both
+  POST /api/v1/admin/sync/daily-catchup (AuthMiddleware + AdminMiddleware)
+  and POST .../internal/sync/daily-catchup (internal-key auth) now route to
+  the SAME AdminHandler.TriggerDailyCatchup, which no longer calls DCS
+  directly in-process -- under the role split (ROLE=api|worker|scheduler)
+  that handle is nil on the process actually serving /admin. The call is
+  published to Redis and consumed by the scheduler role instead. See
+  section 26, "Admin Scheduler Trigger (Async, Cross-Role)", for the full
+  flow: auditOrRefuse -> capped LPUSH -> 202 + job id -> scheduler role's
+  BRPOP consumer -> DCS.RunOnce.
+end note
 
 Trigger -> API: POST /api/v1/admin/sync/daily-catchup\n[Authorization: Bearer <token>]
-
-API -> API: AuthMiddleware + AdminMiddleware
-API -> DCS: RunOnce(ctx, lookbackDays=2)
-note right: Same flow as scheduled
-
-DCS --> API: nil
-API --> Trigger: 200 OK\n{ "message": "daily catch-up triggered" }
-
-== Internal Trigger (Cloud Scheduler) ==
-
-Trigger -> API: POST /api/v1/internal/sync/daily-catchup
-
-API -> DCS: RunOnce(ctx, lookbackDays=2)
-DCS --> API: nil
-API --> Trigger: 200 OK
+API --> Trigger: 202 Accepted\n{ "job_id": "<uuid>" } (see section 26)
 
 note over DCS
-  Worker processing:
+  Worker processing (unchanged by the role split):
   TransactionProcessor checks LookbackDays > 0
   → fetches from now-2d instead of 12-month window
   → faster sync, less API pressure
@@ -1720,5 +1719,151 @@ else one known source currency
       happened.
     end note
 end
+
+' ==========================================
+' 25. Leased Scheduler (Multi-Instance Failover)
+' ==========================================
+newpage Leased Scheduler (Multi-Instance Failover)
+
+participant "Scheduler Instance A\n(ROLE=scheduler)" as SchedA
+participant "Scheduler Instance B\n(ROLE=scheduler, standby)" as SchedB
+database "Redis" as Redis
+
+note over SchedA, SchedB
+  Multi-instance phase 2 (ADR-076). scheduler.LeasedScheduler wraps
+  one pass of a scheduler's work (notification, daily_catchup, fx_rate,
+  audit_retention -- see AllLeaseNeeds()) behind a named Redis lease,
+  INSIDE role.RunsSchedulers(), not instead of it. Two independent
+  timers per instance: a renewal ticker on the lease's own cadence
+  (defaultLeaseTTL/leaseRenewalDivisor = 90s/3 = 30s), and a work
+  ticker on the wrapped scheduler's own interval.
+  docs/derivations/process-topology.md steps 6-10.
+end note
+
+== Boot: both instances start their renewal loop ==
+
+SchedA -> SchedA: renewLoop starts, renewOrAcquire() runs immediately
+SchedA -> Redis: AcquireSweepLease("scheduler:notification", holderA, ttl=90s)
+Redis --> SchedA: true (SETNX succeeded)
+SchedA -> SchedA: held = true
+SchedA -> SchedA: push runNow (run a pass immediately,\nnot wait for the next 15-min work tick)
+
+SchedB -> SchedB: renewLoop starts, renewOrAcquire() runs immediately
+SchedB -> Redis: AcquireSweepLease("scheduler:notification", holderB, ttl=90s)
+Redis --> SchedB: false (key already held by holderA)
+SchedB -> SchedB: held stays false\n(normal outcome for every instance but one;\nnot logged per renewal interval)
+
+== Steady state: holder renews, standby stays silent ==
+
+loop every 30s (renewInterval)
+    SchedA -> Redis: RenewSweepLease("scheduler:notification", holderA, ttl=90s)
+    Redis --> SchedA: true (compare-and-PEXPIRE succeeded)
+
+    SchedB -> Redis: AcquireSweepLease("scheduler:notification", holderB, ttl=90s)
+    Redis --> SchedB: false
+end
+
+loop every 15m (notification scheduler's own work interval)
+    SchedA -> SchedA: workLoop ticker fires
+    alt held == true
+        SchedA -> SchedA: runPass() -- CheckOnce, gated by HoldsLease()\nbetween units of work (every user)
+    end
+    SchedB -> SchedB: workLoop ticker fires too (never stopped)
+    alt held == false
+        SchedB -> SchedB: no-op -- the gate is what keeps a standby silent
+    end
+end
+
+== Failover: Instance A crashes mid-pass ==
+
+SchedA -> SchedA: process dies (no graceful Stop(),\nso no ReleaseSweepLease call)
+note right of SchedA
+  A clean Stop() releases the lease immediately so a standby
+  does not wait out the TTL (lease.go Stop()). A crash does not --
+  failover is bounded by the TTL instead.
+end note
+
+SchedB -> Redis: RenewSweepLease("scheduler:notification", holderB, ttl=90s)
+Redis --> SchedB: false (not the current holder)
+note right of SchedB
+  A refused renewal (ok=false) is evidence someone else holds
+  it; an ERRORED renewal is not, and keeps the lease rather
+  than standing down (ADR-076, point 3).
+end note
+
+... up to 90s later, holderA's key expires in Redis ...
+
+SchedB -> Redis: AcquireSweepLease("scheduler:notification", holderB, ttl=90s)
+Redis --> SchedB: true (key had expired)
+SchedB -> SchedB: held = true, push runNow
+SchedB -> SchedB: runs a pass IMMEDIATELY -- the boot-relative\nwork ticker would otherwise wait up to a full\nwork interval (24h for audit retention) after\nthe failover it just absorbed
+
+' ==========================================
+' 26. Admin Scheduler Trigger (Async, Cross-Role)
+' ==========================================
+newpage Admin Scheduler Trigger (Async, Cross-Role)
+
+actor Operator
+participant "API role\n(AdminHandler)" as API
+database "Redis" as Redis
+participant "Scheduler role\n(adminTriggerConsumer)" as Consumer
+participant "NotificationScheduler /\nDailyCatchupScheduler" as Sched
+
+note over Operator, Sched
+  ADR-075. POST /api/v1/admin/notifications/daily-summary and
+  POST /api/v1/admin/sync/daily-catchup used to call the scheduler
+  objects in-process. Under the role split those handles are nil on
+  ROLE=api (the process actually serving /admin), so the trigger is
+  published to Redis instead and consumed by the scheduler role --
+  the same BRPOP delivery guarantee the sync queue already used
+  (docs/derivations/process-topology.md, step 5 and its centrepiece).
+end note
+
+Operator -> API: POST /api/v1/admin/notifications/daily-summary\n[Authorization: Bearer <token>]\n{ "hour": 9, "force": false }
+
+API -> API: AuthMiddleware + AdminMiddleware
+API -> API: auditOrRefuse(...) -- the authorization record,\nwritten BEFORE the publish is attempted
+
+alt redisClient == nil (no queue configured)
+    API --> Operator: 503 -- admin triggers disabled,\nno redis client
+else queue configured
+    API -> Redis: adminTriggerPushScript(LLEN check, then LPUSH)\nKEYS=[lg:admin:trigger:queue]\nARGV=[payload, maxDepth=100]
+
+    alt queue depth >= 100
+        Redis --> API: depth (>= 0, nothing enqueued)
+        API -> API: audit a second row:\npublished=false, cause=queue full
+        API --> Operator: 503 ErrAdminTriggerQueueFull\n"likely cause: no scheduler role is consuming\nlg:admin:trigger:queue"
+    else below cap
+        Redis --> API: -1 (LPUSH happened)
+        API --> Operator: 202 Accepted\n{ "job_id": "<uuid>" }
+        note right of API
+          202 and a job id, never a count: the count is the
+          one thing a published trigger cannot know. Publishing
+          never waits for a consumer -- it answers promptly even
+          when no scheduler role is running at all.
+        end note
+    end
+end
+
+== Meanwhile, on the scheduler role (if one is running) ==
+
+Consumer -> Redis: BRPOP lg:admin:trigger:queue\n(adminTriggerBlockTimeout=5s, loops on idle timeout)
+Redis --> Consumer: { job_id, kind: "daily_summary",\nparams: {hour: 9, force: false}, enqueued_at }
+
+Consumer -> Consumer: handle(trigger) -- recovered PER TRIGGER,\nnot around the loop, so one bad payload does\nnot end admin triggers for the process lifetime
+
+alt c.summary == nil (no notification scheduler in this process)
+    Consumer -> Consumer: log Error "admin trigger dropped:\nno notification scheduler in this process"
+else wired
+    Consumer -> Sched: RunForHour(ctx, hour=9, force=false)
+    Sched --> Consumer: users_notified = N
+    Consumer -> Consumer: log Info "admin trigger ran"\n(hour, force, users_notified)
+end
+
+note over Operator
+  The operator never learns users_notified from this request --
+  it was already answered 202 with only a job id. Observing the
+  result means reading the scheduler role's own logs/audit trail.
+end note
 
 @enduml

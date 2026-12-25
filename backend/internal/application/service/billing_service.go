@@ -220,6 +220,22 @@ var subscriptionEvents = map[string]bool{
 
 func isSubscriptionEvent(event string) bool { return subscriptionEvents[event] }
 
+// VerifySignature checks the raw HMAC-SHA256 signature of a Razorpay webhook
+// body against the configured secret.
+//
+// Exposed so BillingHandler can gate ClaimDelivery on it: the service is the
+// one holding webhookSecret, but ENFORCING the order — verify, then claim —
+// is the handler's job, because the claim lives at the HTTP layer
+// (processed_webhooks has no notion of a webhook body). POST
+// /webhooks/razorpay is unauthenticated and unrate-limited; without this
+// check running before ClaimDelivery, any caller who guesses or learns a
+// real delivery id could pre-claim it — a denial-of-service against the
+// genuine delivery, not merely an unauthenticated write to a table with no
+// bound but its pruner.
+func (s *BillingService) VerifySignature(body []byte, signature string) bool {
+	return external.VerifyWebhookSignature(body, signature, s.webhookSecret)
+}
+
 // HandleWebhookEvent verifies the webhook signature and routes to the appropriate handler.
 // Always returns nil (logs errors) to prevent Razorpay retries on processing failures.
 //
@@ -230,7 +246,7 @@ func isSubscriptionEvent(event string) bool { return subscriptionEvents[event] }
 // (the handler claims the delivery first), so deliveryID here is for the
 // record, not for a second dedupe check.
 func (s *BillingService) HandleWebhookEvent(ctx context.Context, body []byte, signature string, deliveryID string) error {
-	if !external.VerifyWebhookSignature(body, signature, s.webhookSecret) {
+	if !s.VerifySignature(body, signature) {
 		return fmt.Errorf("invalid webhook signature")
 	}
 
@@ -430,7 +446,12 @@ func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUI
 		return
 	}
 
-	if s.auditSvc != nil {
+	// handleCharged re-asserts entitlement on every successful charge, even
+	// when the tier never lapsed — so a normal monthly renewal lands here
+	// with oldTier == tier. Auditing that would write a BILLING_PLAN_CHANGED
+	// row recording no change every month, diluting the record this step
+	// exists to create. Only an actual change is audited.
+	if s.auditSvc != nil && oldTier != tier {
 		// Actor is nil: Razorpay made this change, not a person, and
 		// assigning one of the handful of user ids in scope here would be a
 		// fabrication. Details carry the shape of the change (delivery id,

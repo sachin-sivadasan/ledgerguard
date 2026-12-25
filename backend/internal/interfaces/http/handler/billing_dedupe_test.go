@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -27,6 +28,7 @@ import (
 type fakeDeliveryClaimer struct {
 	mu      sync.Mutex
 	claimed map[string]bool
+	calls   int
 }
 
 func newFakeDeliveryClaimer() *fakeDeliveryClaimer {
@@ -36,12 +38,23 @@ func newFakeDeliveryClaimer() *fakeDeliveryClaimer {
 func (f *fakeDeliveryClaimer) ClaimDelivery(_ context.Context, provider, deliveryID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls++
 	key := provider + ":" + deliveryID
 	if f.claimed[key] {
 		return false, nil
 	}
 	f.claimed[key] = true
 	return true, nil
+}
+
+// erroringClaimer always fails — a pool exhausted, a failover in progress, a
+// statement timeout. The point under test is that this is NOT the same as a
+// duplicate: we do not know whether the delivery was ever processed, so the
+// handler must tell Razorpay to retry rather than reporting success.
+type erroringClaimer struct{ err error }
+
+func (e *erroringClaimer) ClaimDelivery(_ context.Context, _, _ string) (bool, error) {
+	return false, e.err
 }
 
 func signedWebhookRequest(t *testing.T, secret, deliveryID string, payload map[string]interface{}) *http.Request {
@@ -181,5 +194,102 @@ func TestRazorpayWebhookWithNoClaimerConfiguredStillProcesses(t *testing.T) {
 	}
 	if users.planUpdates != 1 {
 		t.Errorf("planUpdates = %d, want 1", users.planUpdates)
+	}
+}
+
+// A claim ERROR (pool exhausted, failover, statement timeout) is NOT the
+// same as a duplicate or a missing-id refusal — in both of those we KNOW
+// what happened. A claim error means we do not know whether this delivery
+// was ever processed, so Razorpay must retry it: before this task the same
+// outage was survivable because processing did not depend on a prior write,
+// so this endpoint must now answer with a non-2xx on this path specifically,
+// not with the blanket 200 the rest of the handler deliberately uses.
+func TestRazorpayWebhookClaimErrorReturnsNonSuccessStatus(t *testing.T) {
+	const secret = "whsec_claim_error"
+	userID := uuid.New()
+	bs := &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 userID,
+		RazorpaySubscriptionID: "sub_claim_error",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}
+	repo := &forgeryRepo{sub: bs}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: userID, PlanTier: valueobject.PlanTierFree}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	h.SetDeliveryClaimer(&erroringClaimer{err: errors.New("pool exhausted")})
+
+	rec := httptest.NewRecorder()
+	h.HandleWebhook(rec, signedWebhookRequest(t, secret, "evt_claim_error", activatedPayload("sub_claim_error")))
+
+	if rec.Code < 500 || rec.Code >= 600 {
+		t.Errorf("status = %d, want a 5xx — a claim error must make Razorpay retry, not believe the delivery was handled", rec.Code)
+	}
+	if users.planUpdates != 0 {
+		t.Errorf("planUpdates = %d, want 0 — a delivery whose claim errored must not be processed", users.planUpdates)
+	}
+	if repo.updated {
+		t.Error("the billing subscription was updated despite a claim error")
+	}
+}
+
+// The signature MUST be verified before the delivery is claimed. This
+// endpoint is unauthenticated and unrate-limited: without this ordering, any
+// caller who learns a real delivery id can pre-claim it and suppress the
+// genuine delivery, on top of writing an unbounded number of rows to
+// processed_webhooks with no authentication at all. A forged signature must
+// write NO claim row.
+func TestRazorpayWebhookForgedSignatureNeverClaimsDelivery(t *testing.T) {
+	const secret = "whsec_order_check"
+	userID := uuid.New()
+	bs := &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 userID,
+		RazorpaySubscriptionID: "sub_order_check",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}
+	repo := &forgeryRepo{sub: bs}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: userID, PlanTier: valueobject.PlanTierFree}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	claimer := newFakeDeliveryClaimer()
+	h.SetDeliveryClaimer(claimer)
+
+	payload := activatedPayload("sub_order_check")
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", "not_the_real_signature")
+	req.Header.Set("X-Razorpay-Event-Id", "evt_order_check_1")
+
+	rec := httptest.NewRecorder()
+	h.HandleWebhook(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 — a rejected signature says nothing about what happened", rec.Code)
+	}
+	if claimer.calls != 0 {
+		t.Errorf("ClaimDelivery was called %d time(s) for a forged signature — the delivery id must never "+
+			"be written to processed_webhooks before the signature is verified, or an attacker who learns "+
+			"a real delivery id could pre-claim and suppress it", claimer.calls)
+	}
+	if users.planUpdates != 0 {
+		t.Errorf("planUpdates = %d, want 0", users.planUpdates)
+	}
+
+	// The companion case: the SAME delivery id, correctly signed, must
+	// still be claimed and processed — proving the rejection above is about
+	// the signature and not about the claimer being broken.
+	validReq := signedWebhookRequest(t, secret, "evt_order_check_1", payload)
+	validRec := httptest.NewRecorder()
+	h.HandleWebhook(validRec, validReq)
+
+	if validRec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 for the correctly signed delivery", validRec.Code)
+	}
+	if claimer.calls != 1 {
+		t.Errorf("ClaimDelivery was called %d time(s), want 1 — the valid delivery must still be claimed", claimer.calls)
+	}
+	if users.planUpdates != 1 {
+		t.Errorf("planUpdates = %d, want 1 for the correctly signed delivery", users.planUpdates)
 	}
 }

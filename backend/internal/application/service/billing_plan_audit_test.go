@@ -92,3 +92,60 @@ func TestPlanTierChangeIsAudited(t *testing.T) {
 		t.Error("audit details leaked the raw webhook payload — details must record the shape of the change, not the rows")
 	}
 }
+
+// handleCharged re-asserts entitlement on EVERY successful charge, even when
+// the tier never lapsed — so a routine monthly subscription.charged for a
+// user already on the target tier must NOT write a BILLING_PLAN_CHANGED row.
+// Auditing a non-change every renewal would dilute the record this field
+// exists to create.
+func TestPlanTierUnchangedIsNotAudited(t *testing.T) {
+	userID := uuid.New()
+	user := &entity.User{ID: userID, PlanTier: valueobject.PlanTierStarter}
+
+	bs := entity.NewBillingSubscription(userID, "sub_audit_2", "plan_1", "cust_1", valueobject.BillingPlanStarter, "")
+	bs.Status = valueobject.BillingSubscriptionStatusActive
+	billingRepo := &mockBillingSubRepo{byRzpID: bs}
+	userRepo := &mockUserRepoForBilling{user: user}
+
+	auditRepo := &capturingAuditRepo{done: make(chan struct{}, 1)}
+	auditSvc := NewAuditService(auditRepo)
+
+	const secret = "webhook_secret"
+	svc := NewBillingService(nil, billingRepo, userRepo, secret, "", "")
+	svc.SetAuditService(auditSvc)
+
+	payload := map[string]interface{}{
+		"event": "subscription.charged",
+		"payload": map[string]interface{}{
+			"subscription": map[string]interface{}{
+				"entity": map[string]interface{}{
+					"id":            "sub_audit_2",
+					"current_start": 1700000000,
+					"current_end":   1702592000,
+				},
+			},
+		},
+	}
+	body, _ := json.Marshal(payload)
+	sig := computeHMACSignature(body, secret)
+
+	if err := svc.HandleWebhookEvent(context.Background(), body, sig, "evt_audit_2"); err != nil {
+		t.Fatalf("HandleWebhookEvent() error: %v", err)
+	}
+
+	if err := auditSvc.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	select {
+	case <-auditRepo.done:
+		t.Fatalf("an audit entry was written for a renewal that did not change the plan tier: %+v", auditRepo.last)
+	default:
+		// Nothing written — correct. Flush above already waited for any
+		// in-flight write, so this is not a race against the goroutine.
+	}
+
+	if userRepo.planUpdates != 1 {
+		t.Errorf("planUpdates = %d, want 1 — the write to plan_tier must still happen even though nothing changed", userRepo.planUpdates)
+	}
+}

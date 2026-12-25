@@ -114,11 +114,32 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Signature MUST be verified before the delivery is claimed. This
+	// endpoint is unauthenticated and unrate-limited, so without this
+	// ordering any caller who learns (or guesses) a real delivery id could
+	// insert that (provider, delivery_id) row themselves — pre-claiming it
+	// and suppressing the genuine delivery when it arrives, on top of being
+	// an unbounded unauthenticated write to the table. A rejected signature
+	// writes nothing and is still reported as 200 — it says nothing about
+	// what actually happened, same as every other refusal on this path.
+	if h.billingService == nil || !h.billingService.VerifySignature(body, signature) {
+		logging.FromContext(r.Context()).Error("razorpay webhook signature invalid; refusing to claim or process",
+			zap.String("delivery_id", deliveryID))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	if h.claimer != nil {
 		claimed, err := h.claimer.ClaimDelivery(r.Context(), "razorpay", deliveryID)
 		if err != nil {
+			// A claim ERROR is not a claim refusal: we do not know whether
+			// this delivery was processed, so Razorpay must retry it rather
+			// than being told 200 and never asked again. The two cases this
+			// endpoint deliberately answers with 200 — a duplicate, and a
+			// missing delivery id — are both cases where we KNOW what
+			// happened; this is not one of them.
 			logging.FromContext(r.Context()).Error("failed to claim webhook delivery", zap.String("delivery_id", deliveryID), zap.Error(err))
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		if !claimed {

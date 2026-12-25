@@ -108,10 +108,19 @@ func TestCatchupRunsAfterAMissedHour(t *testing.T) {
 	}
 }
 
-// Two ticks landing on the same UTC day — whether from this instance's own
-// ticker firing twice, or two separate instances both waking up around the
-// target hour — must result in the per-app sweep running exactly ONCE for
-// that day, not once per tick.
+// Multiple sequential ticks on ONE instance, landing on the same UTC day,
+// must result in the per-app sweep running exactly ONCE for that day, not
+// once per tick.
+//
+// This does NOT cover two separate instances racing each other — three
+// sequential, single-threaded check() calls on one scheduler cannot model
+// two instances waking up concurrently and racing LastRunDate against
+// ClaimRun. The implementation is read-then-write (LastRunDate gates,
+// ClaimRun fires only after the per-app loop, per daily_catchup_scheduler.go)
+// and is genuinely NOT safe against that race at N>1 instances; see the
+// 2026-12-25 addendum to docs/superpowers/specs/2026-12-25-multi-instance-
+// architecture-design.md §"watermark write". This test only pins the
+// single-instance, repeated-tick case.
 //
 // This asserts on enqueuer.enqueued (the thing that actually costs Partner
 // API quota and worker-pool capacity), NOT on how many times ClaimRun

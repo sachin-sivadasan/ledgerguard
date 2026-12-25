@@ -1,4 +1,4 @@
-CREATE TABLE processed_webhooks (
+CREATE TABLE IF NOT EXISTS processed_webhooks (
     provider     TEXT        NOT NULL,
     delivery_id  TEXT        NOT NULL,
     processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),

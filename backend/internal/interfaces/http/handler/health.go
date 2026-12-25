@@ -96,10 +96,16 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 					// re-run won't fix it and serving would fail on
 					// whatever shipped most recently. /health is
 					// unauthenticated and publicly reachable (router.go,
-					// proxied by nginx at `location /`), so the public body
-					// stays status-only — no version numbers, no "behind"
-					// wording — and the expected-vs-actual pair goes to the
-					// log instead, where only operators can see it.
+					// proxied by nginx at `location /`), so THIS branch's
+					// public body stays status-only — no version numbers, no
+					// "behind" wording — and the expected-vs-actual pair
+					// goes to the log instead, where only operators can see
+					// it. The dirty and default branches above/below this
+					// one are not status-only — they put the raw version
+					// number in resp.Schema on the same unauthenticated
+					// route; that broader disclosure is a known, separately
+					// tracked item (see future.md), not something this
+					// branch's comment should be read as describing.
 					zap.L().Error("schema behind binary",
 						zap.Int64("expected", persistence.ExpectedSchemaVersion),
 						zap.Int64("actual", version))

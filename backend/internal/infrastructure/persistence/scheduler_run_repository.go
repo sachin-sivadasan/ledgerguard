@@ -56,9 +56,17 @@ func (r *PostgresSchedulerRunRepository) LastRunDate(ctx context.Context, name s
 // evaluate it, so they affect zero rows and get claimed == false.
 //
 // A later date for an already-advanced watermark correctly claims again; the
-// same or an earlier date never does. That one inequality is also what makes
-// a multi-day gap self-heal: whatever date is asked for next, as long as it
-// is after the stored one, wins.
+// same or an earlier date never does.
+//
+// That inequality alone would let a multi-day gap self-heal IF a caller ever
+// asked this method to claim the missed date. In practice none does:
+// DailyCatchupScheduler.check() always computes runDate from `now` (today),
+// never from whatever date was actually missed, so a night skipped entirely
+// (no tick landed at or after targetHour before midnight) is never retried —
+// see check()'s own comment in daily_catchup_scheduler.go. "Self-heals" above
+// describes this method's mechanism in isolation, not the scheduler's
+// observed behaviour; do not read it as a claim that a missed night recovers
+// on its own.
 func (r *PostgresSchedulerRunRepository) ClaimRun(ctx context.Context, name string, runDate time.Time) (claimed bool, err error) {
 	const query = `
 		INSERT INTO scheduler_runs (name, last_run_date)

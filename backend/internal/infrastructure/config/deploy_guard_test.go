@@ -197,6 +197,48 @@ func runAssertCapturingErrors(services map[string]composeService) (errs []string
 	return
 }
 
+// appBackendBuildContext is the build context every service that builds
+// this app's binary uses in the real compose file. It is deliberately the
+// one concrete string rather than "any build: block" — a service building
+// something else entirely (there is none today, but nothing stops one)
+// should not be swept into this requirement.
+const appBackendBuildContext = "../../backend"
+
+// TestAppServicesBuildingFromBackendDeclareAnImageTag guards the anchor
+// discoverAppServices() depends on: it decides "runs this app's binary" by
+// cross-referencing `image:` values, which only works if every service
+// that builds from the backend context ALSO declares an explicit `image:`
+// tag. Without an explicit tag, compose still runs the container fine (it
+// falls back to a generated default name), but that generated name is
+// nothing this guard can predict or match against — so a worker/scheduler
+// added later that references the built image via `image:` alone (no
+// build: of its own) would have no tag to match, discoverAppServices'
+// cross-reference set would be empty, and TestEveryAppServiceWaitsForMigrate
+// would silently stop checking that service. This test is what keeps that
+// anchor from rotting away one dropped `image:` key at a time.
+func TestAppServicesBuildingFromBackendDeclareAnImageTag(t *testing.T) {
+	services := loadComposeServices(t)
+
+	checked := 0
+	for name, svc := range services {
+		if svc.Build == nil || svc.Build.Context != appBackendBuildContext {
+			continue
+		}
+		checked++
+		if svc.Image == "" {
+			t.Errorf("service %q builds from %q but declares no image: tag; "+
+				"discoverAppServices() cross-references image: names to find services "+
+				"that reuse a built image without their own build: block, and an "+
+				"untagged build gives it nothing to match against", name, appBackendBuildContext)
+		}
+	}
+
+	if checked == 0 {
+		t.Fatalf("no service in the compose file builds from %q — guard would silently "+
+			"pass vacuously", appBackendBuildContext)
+	}
+}
+
 // discoverAppServices decides "is this an app service?" by resolved image,
 // cross-referenced across every service in the file — NOT by whether a
 // service's own entry happens to have a `build:` block. That property

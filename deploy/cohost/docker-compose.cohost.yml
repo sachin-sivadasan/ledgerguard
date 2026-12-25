@@ -66,6 +66,17 @@ services:
     build:
       context: ../../backend
       dockerfile: Dockerfile
+    # image: pins the tag this build produces. It is the anchor
+    # discoverAppServices() (backend/internal/infrastructure/config/deploy_guard_test.go)
+    # cross-references: api builds the identical image from the identical
+    # context and tags it the same, so any future service that reuses this
+    # tag via `image:` alone (no build: of its own — the standard
+    # worker/scheduler shape) is still discovered as an app service and
+    # still required to wait for this job. Drop the tag here and that
+    # cross-reference set goes empty, silently re-opening the exemption
+    # hole for every service that references the image rather than
+    # building it.
+    image: ledgerguard-backend:latest
     command: ["--migrate-only"]
     restart: "no"
     mem_limit: 256m
@@ -95,6 +106,12 @@ services:
     build:
       context: ../../backend
       dockerfile: Dockerfile
+    # image: same tag as migrate — see the comment on migrate's image: key.
+    # api and migrate build the identical image from the identical context;
+    # declaring the same explicit tag on both (rather than letting compose
+    # derive a default name) is what makes that build-context equivalence
+    # visible to discoverAppServices() as a resolvable image name.
+    image: ledgerguard-backend:latest
     restart: unless-stopped
     mem_limit: 768m
     # No host port publish — checkoutmate's nginx reaches it via the shared network.

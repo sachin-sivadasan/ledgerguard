@@ -25,6 +25,14 @@
   confirm. **Where a snippet in this plan shows `require.X(t, got, want)`, write the stdlib
   equivalent** — the snippets communicate the assertion and its values, not the import. Do
   not add `github.com/stretchr/testify` to `go.mod`.
+- **There is NO database harness in `internal/infrastructure/persistence`.** No
+  testcontainers, no dockertest, no pgxmock. `upsert_scoping_test.go:24` says so in its own
+  comment, and every repository test here **guards the SQL's shape** by reading the source
+  (`readRepoSource` + `funcBody` helpers, see `fx_rate_repository_test.go`) rather than
+  executing it. So a test that spawns N goroutines against a real table is unbuildable.
+  Where this plan asks for an atomicity test, deliver it as **two** tests instead: a
+  shape guard asserting the exact clause that makes the statement atomic, and a
+  behaviour test at the layer above using a fake repository. Mutate both.
 - **Time math is UTC** (CLAUDE.md §13).
 - **Every new background path attaches a correlation id.** The recovery sweep, the
   scheduler tick and both claim repositories run at boot or on a ticker, where no
@@ -41,8 +49,8 @@ Failure modes the spec implies that no task's happy-path test would exercise. Ea
 
 1. **Two processes sweeping recovery at the same instant** — the second must not delete a lock the first's worker has already acquired. *(Task 4)*
 2. **A worker whose lock was stolen mid-job** — it must learn, and the loss must appear in logs. *(Task 2)*
-3. **A duplicate webhook delivery arriving concurrently, not sequentially** — two goroutines, same delivery id; exactly one may proceed. *(Task 9)*
-4. **A nightly whose process restarts mid-loop** — the night must still complete, and must not run twice. *(Task 7)*
+3. **A duplicate webhook delivery** — the second must be refused, and the refusal must be distinguishable from an error. Covered by a SQL-shape guard plus a handler test over a fake repository, since the package has no DB harness. *(Task 9)*
+4. **A nightly whose process restarts mid-loop** — the night must still complete, and must not run twice. Pinned at the scheduler layer with a fake repository, plus a SQL-shape guard on the claim's WHERE clause. *(Task 7)*
 5. **A migration added without bumping the expected version** — the guard must fail rather than silently accept whatever is in the DB. *(Task 6)*
 6. **A new append-only table whose name contains no "audit"** — the retention guard must still catch it. *(Task 11)*
 
@@ -506,9 +514,16 @@ func TestClaimRunSucceedsAgainForALaterDate(t *testing.T) {
 	require.NoError(t, err); require.True(t, next)
 }
 
-func TestClaimRunIsAtomicUnderConcurrency(t *testing.T) {
-	// Review Focus 4: N goroutines, one date, exactly one winner.
-	require.Equal(t, int32(1), winners)
+// NOT a concurrency test — this package has no DB harness (see Global
+// Constraints). The WHERE on the DO UPDATE is the entire difference between
+// a claim and an overwrite, so guard that clause's presence by shape:
+func TestClaimRunUpdatesOnlyWhenAdvancingTheDate(t *testing.T) {
+	body := funcBody(t, readRepoSource(t, "scheduler_run_repository.go"), "ClaimRun")
+	if !strings.Contains(body, "WHERE scheduler_runs.last_run_date < $2") {
+		t.Error("ClaimRun's ON CONFLICT DO UPDATE has no WHERE guarding the date.\n" +
+			"Without it every caller's upsert succeeds, so ClaimRun reports a claim to " +
+			"all of them and the nightly runs once per instance.")
+	}
 }
 ```
 
@@ -640,9 +655,16 @@ func TestClaimDeliveryAdmitsOneCallerOnly(t *testing.T) {
 	require.True(t, first); require.False(t, second)
 }
 
-func TestClaimDeliveryIsAtomicUnderConcurrency(t *testing.T) {
-	// Review Focus 3: duplicates arrive concurrently, not sequentially.
-	require.Equal(t, int32(1), winners)
+// NOT a concurrency test — no DB harness (see Global Constraints). Guard the
+// clause that makes the insert a claim, and pin the handler's use of it with a
+// fake repository in billing_dedupe_test.go:
+func TestClaimDeliveryUsesOnConflictDoNothing(t *testing.T) {
+	body := funcBody(t, readRepoSource(t, "processed_webhook_repository.go"), "ClaimDelivery")
+	if !strings.Contains(body, "ON CONFLICT (provider, delivery_id) DO NOTHING") {
+		t.Error("ClaimDelivery does not use ON CONFLICT DO NOTHING.\n" +
+			"A plain INSERT errors on the second delivery instead of reporting " +
+			"'already claimed', and the handler cannot tell those apart.")
+	}
 }
 
 func TestRazorpayWebhookProcessedOnlyOnce(t *testing.T) {

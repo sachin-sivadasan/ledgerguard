@@ -43,6 +43,16 @@ type auditFlusher interface {
 // skipped entirely. onFlushResult, if set, is called with the flush's
 // outcome so the caller can log it; it runs even when flush is nil only if
 // flush is non-nil (no event to report otherwise).
+//
+// A stopServer error does NOT short-circuit the rest of the sequence. It is
+// captured and returned at the end instead. server.Shutdown most commonly
+// errors when ITS OWN deadline expires — i.e. connections are slow to close,
+// i.e. exactly the busy-box condition this task exists to fix for. Skipping
+// the flush on that path would reopen the same starvation this task closes
+// everywhere else: a slow HTTP shutdown is a reason the flush is MORE
+// urgent, not a reason to abandon it, because a connection still open when
+// Shutdown gave up may have produced audit rows that are now the only
+// record of it.
 func shutdownSequence(
 	ctx context.Context,
 	shutdownTimeout time.Duration,
@@ -55,9 +65,7 @@ func shutdownSequence(
 	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
 	defer cancel()
 
-	if err := stopServer(shutdownCtx); err != nil {
-		return err
-	}
+	stopErr := stopServer(shutdownCtx)
 
 	if flush != nil {
 		flushCtx, flushCancel := context.WithTimeout(ctx, flushTimeout)
@@ -74,5 +82,5 @@ func shutdownSequence(
 			d.Stop()
 		}
 	}
-	return nil
+	return stopErr
 }

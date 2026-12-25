@@ -158,13 +158,19 @@ func TestShutdownSequence_FlushBudgetBoundsTheWait(t *testing.T) {
 	}
 }
 
-// TestShutdownSequence_StopServerErrorShortCircuits ensures a failing HTTP
-// shutdown is surfaced and that neither the flush nor the drains are
-// skipped silently in a way that hides the real error.
-func TestShutdownSequence_StopServerErrorShortCircuits(t *testing.T) {
+// TestShutdownSequence_FlushesEvenWhenStopServerFails guards against the
+// opposite defect this task exists to fix: server.Shutdown most commonly
+// errors when ITS OWN deadline expires — i.e. on a busy box, the very
+// condition that starved the audit flush before this task. A stopServer
+// error must not skip the flush or the drains; it must still be returned to
+// the caller once the rest of the sequence has run.
+func TestShutdownSequence_FlushesEvenWhenStopServerFails(t *testing.T) {
 	wantErr := errors.New("boom")
 	flush := &fakeAuditFlusher{flushFor: 0}
 	pool := newSlowDrainer(0)
+
+	var flushErr error
+	flushRan := false
 
 	err := shutdownSequence(
 		context.Background(),
@@ -172,24 +178,34 @@ func TestShutdownSequence_StopServerErrorShortCircuits(t *testing.T) {
 		func(context.Context) error { return wantErr },
 		flush,
 		time.Second,
-		nil,
+		func(_ time.Duration, e error) {
+			flushRan = true
+			flushErr = e
+		},
 		[]drainer{pool},
 	)
 
 	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected %v, got %v", wantErr, err)
+		t.Fatalf("expected the stopServer error (%v) to still be returned, got %v", wantErr, err)
 	}
 
 	flush.mu.Lock()
 	called := flush.called
 	flush.mu.Unlock()
-	if called {
-		t.Error("flush must not run if the server failed to stop")
+	if !called {
+		t.Error("flush must still run when the server fails to stop")
 	}
+	if !flushRan {
+		t.Error("onFlushResult must still fire when the server fails to stop")
+	}
+	if flushErr != nil {
+		t.Errorf("expected the flush itself to succeed, got: %v", flushErr)
+	}
+
 	select {
 	case <-pool.stopped:
-		t.Error("drains must not run if the server failed to stop")
 	default:
+		t.Error("drains must still run when the server fails to stop")
 	}
 }
 

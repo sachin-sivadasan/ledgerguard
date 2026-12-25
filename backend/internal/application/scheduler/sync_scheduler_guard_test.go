@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
@@ -79,3 +80,73 @@ func (s *stubPartnerRepoForSync) GetAllIDs(ctx context.Context) ([]uuid.UUID, er
 }
 
 var _ repository.PartnerAccountRepository = (*stubPartnerRepoForSync)(nil)
+
+// TestSyncSchedulerStop_NeverStartedReturnsImmediately pins NON-BLOCKING
+// finding 1 from the whole-branch review: Start() always refuses (see its
+// comment), so run() never runs and doneCh is never closed. Stop() used to
+// unconditionally close(stopCh) and then block on <-doneCh — a guaranteed
+// deadlock for any caller that reaches Stop() without run() having started.
+// That was unreachable in practice only because main.go's refusal from
+// Start() aborts boot before the drain list (which calls Stop() with no
+// timeout) is ever built. This test calls Stop() directly, with nothing else
+// running, and requires it to return.
+func TestSyncSchedulerStop_NeverStartedReturnsImmediately(t *testing.T) {
+	repo := &stubPartnerRepoForSync{}
+	scheduler := NewSyncScheduler(nil, repo)
+
+	done := make(chan struct{})
+	go func() {
+		scheduler.Stop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		// Stop() returned — correct.
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() deadlocked on a scheduler whose run() never started")
+	}
+}
+
+// TestSyncSchedulerStop_AfterRunStopsCleanly is the companion case: once
+// run() has actually started (and so will eventually close doneCh), Stop()
+// must still synchronize with its shutdown rather than returning early for
+// every caller.
+func TestSyncSchedulerStop_AfterRunStopsCleanly(t *testing.T) {
+	repo := &stubPartnerRepoForSync{}
+	scheduler := NewSyncScheduler(nil, repo)
+	// A long interval: a 12h ticker never fires during the test, so the
+	// first (synchronous) tick and the stopCh case are the only paths that
+	// can execute.
+	scheduler.syncService = nil
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runDone := make(chan struct{})
+	go func() {
+		scheduler.run(ctx)
+		close(runDone)
+	}()
+
+	// Give run() a moment to reach the started.Store(true) and the select loop.
+	time.Sleep(20 * time.Millisecond)
+
+	stopDone := make(chan struct{})
+	go func() {
+		scheduler.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() did not return after a started scheduler was stopped")
+	}
+
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("run() did not exit after Stop() closed stopCh")
+	}
+}

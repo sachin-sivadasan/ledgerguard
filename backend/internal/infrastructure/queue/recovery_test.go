@@ -23,13 +23,32 @@ type extendedMockRepo struct {
 	// around to releasing a LATER job's lock — e.g. a different job's worker
 	// posting its heartbeat while recovery is busy re-enqueuing an earlier one.
 	onMarkPendingIfProcessing func(id uuid.UUID)
+
+	// onMarkFailed is the same idea for the child-job branch of
+	// RecoverOnStartup's second pass, which calls MarkFailed instead of
+	// MarkPendingIfProcessing/reEnqueueJob.
+	onMarkFailed    func(id uuid.UUID)
+	markFailedCalls map[uuid.UUID]int
 }
 
 func newExtendedMockRepo() *extendedMockRepo {
 	return &extendedMockRepo{
 		mockSyncJobRepo: mockSyncJobRepo{progressUpdates: make(map[uuid.UUID][2]int)},
 		jobs:            make(map[uuid.UUID]*entity.SyncJob),
+		markFailedCalls: make(map[uuid.UUID]int),
 	}
+}
+
+func (m *extendedMockRepo) MarkFailed(_ context.Context, id uuid.UUID, _ string) error {
+	m.markFailedCalls[id]++
+	if j, ok := m.jobs[id]; ok {
+		j.Status = entity.SyncJobStatusFailed
+		m.statusHist = append(m.statusHist, entity.SyncJobStatusFailed)
+	}
+	if m.onMarkFailed != nil {
+		m.onMarkFailed(id)
+	}
+	return nil
 }
 
 // FindByStatus returns matching jobs ordered by CreatedAt ascending. The

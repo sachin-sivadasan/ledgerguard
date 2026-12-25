@@ -119,14 +119,25 @@ func (lm *LockManager) ForceReleaseLock(ctx context.Context, appID uuid.UUID, sy
 // heartbeat, checking and deleting in one Redis round trip (Lua atomic). This is the
 // recovery-safe replacement for ForceReleaseLock: a bare check-then-delete across two
 // passes leaves a window where a worker can acquire the lock and start beating between
-// the check and the delete, and the delete then removes a live worker's lock. Returns
-// whether it deleted.
+// the check and the delete, and the delete then removes a live worker's lock.
+//
+// Returns whether jobID's heartbeat was absent — i.e. whether it is safe for the
+// caller to treat the job as dead and proceed (re-enqueue it, delete its
+// heartbeat key, etc.) — NOT whether a key was actually deleted. Those two differ
+// whenever the lock had already expired or was never acquired (the job crashed
+// before AcquireLock, or its TTL lapsed): DEL then removes nothing, but the
+// heartbeat is still genuinely absent and the caller must still be told "safe to
+// proceed." An earlier version returned the raw DEL count (0 or 1) instead, and a
+// caller that started honoring the bool (recovery.go) stopped recovering exactly
+// that case — reading "nothing to delete" as "declined, heartbeat present" and
+// refusing to ever re-enqueue a stale job with no live lock.
 func (lm *LockManager) ReleaseLockIfNoHeartbeat(ctx context.Context, appID uuid.UUID, syncType string, jobID uuid.UUID) (bool, error) {
 	lKey := lockKey(appID, syncType)
 	hKey := heartbeatKey(jobID)
 	script := redis.NewScript(`
 		if redis.call("EXISTS", KEYS[2]) == 0 then
-			return redis.call("DEL", KEYS[1])
+			redis.call("DEL", KEYS[1])
+			return 1
 		end
 		return 0
 	`)

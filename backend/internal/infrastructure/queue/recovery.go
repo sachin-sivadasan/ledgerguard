@@ -84,19 +84,26 @@ func (rs *RecoveryService) RecoverOnStartup(ctx context.Context) {
 	// Skip child jobs whose parent is also being recovered — the parent will recreate them.
 	for _, job := range staleJobs {
 		if job.ParentJobID != nil && recoveredIDs[*job.ParentJobID] {
+			// Re-check and release atomically before touching anything else. If the
+			// job turns out to be alive (or the check itself failed), its heartbeat
+			// and status are left exactly alone — MarkFailed does NOT run, because a
+			// live child job is not in fact failing just because its parent is being
+			// recovered.
+			if !rs.releaseIfDead(ctx, job) {
+				continue
+			}
 			logging.FromContext(ctx).Warn("recovery: skipping child job, parent will recreate it",
 				zap.String("job_id", job.ID.String()),
 				zap.String("job_type", job.JobType),
 				zap.String("parent_job_id", job.ParentJobID.String()))
 			// Mark back to failed so it doesn't get re-enqueued again
 			_ = rs.syncJobRepo.MarkFailed(ctx, job.ID, "parent recovered — will be recreated")
-			_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
-			_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
 			continue
 		}
 
-		_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
-		_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
+		if !rs.releaseIfDead(ctx, job) {
+			continue
+		}
 		logging.FromContext(ctx).Info("recovery: re-enqueuing stale job, no heartbeat",
 			zap.String("job_id", job.ID.String()),
 			zap.String("job_type", job.JobType),
@@ -227,8 +234,19 @@ func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
 				continue
 			}
 
-			_, _ = rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
-			_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
+			// releaseIfDead re-checks the heartbeat atomically rather than trusting
+			// the HasHeartbeat read two lines up — but note that check and this call
+			// are adjacent statements for the SAME job with no other job's work able
+			// to land between them (unlike RecoverOnStartup's separate snapshot-then-
+			// revisit passes), so within a single process the two reads are
+			// effectively simultaneous. Its value here is cross-process: a second
+			// recovery-capable process racing against this exact pair of statements.
+			// See the comment block above the recoverStuckJobs tests in
+			// recovery_release_test.go for why that is not reproducible in a
+			// deterministic single-process test.
+			if !rs.releaseIfDead(ctx, job) {
+				continue
+			}
 			logging.FromContext(ctx).Info("recovery: periodic re-enqueuing dead job",
 				zap.String("job_id", job.ID.String()),
 				zap.String("job_type", job.JobType),
@@ -248,6 +266,40 @@ func (rs *RecoveryService) recoverStuckJobs(ctx context.Context) {
 		logging.FromContext(ctx).Info("recovery: periodic re-enqueued stuck jobs",
 			zap.Int("count", recovered))
 	}
+}
+
+// releaseIfDead atomically checks job's heartbeat and releases its lock only if
+// absent, then deletes the heartbeat key too — but only when the release actually
+// happened. It returns whether the caller should proceed to treat the job as dead
+// (re-enqueue it, mark it failed, etc.).
+//
+// Declined (heartbeat present) and failed (Redis error) both return false and
+// leave the job's heartbeat and status untouched: a release this call cannot
+// confirm is not a release, and a job this call found alive is not dead just
+// because some other job's recovery decided it should be. Before this helper
+// existed, the three call sites discarded ReleaseLockIfNoHeartbeat's bool and
+// ran DeleteHeartbeat + the re-enqueue path unconditionally — which, on a
+// decline, erased the live job's heartbeat and flipped its row back to pending
+// out from under its still-running worker (F:task-3-review-1).
+func (rs *RecoveryService) releaseIfDead(ctx context.Context, job *entity.SyncJob) bool {
+	noHeartbeat, err := rs.lockManager.ReleaseLockIfNoHeartbeat(ctx, job.AppID, job.JobType, job.ID)
+	if err != nil {
+		logging.FromContext(ctx).Error("recovery: lock release check failed; leaving job and heartbeat alone",
+			zap.String("job_id", job.ID.String()),
+			zap.String("job_type", job.JobType),
+			zap.String("app_id", job.AppID.String()),
+			zap.Error(err))
+		return false
+	}
+	if !noHeartbeat {
+		logging.FromContext(ctx).Info("recovery: job has a live heartbeat; leaving its lock and status alone",
+			zap.String("job_id", job.ID.String()),
+			zap.String("job_type", job.JobType),
+			zap.String("app_id", job.AppID.String()))
+		return false
+	}
+	_ = rs.lockManager.DeleteHeartbeat(ctx, job.ID)
+	return true
 }
 
 // Bug 10 fix: reEnqueueJob uses conditional status update to avoid racing with workers

@@ -890,3 +890,22 @@ is dead, so for up to `heartbeatTTL` (20 minutes, `lock.go:14`) that job reads a
 Noted by the Task 3 re-review as out of scope for that round's findings. The fix is one error
 branch; the reason it is not in phase 1 is only that nothing pinned it and the round was already
 at its scope.
+
+### A sweep wrapper that only tests call
+
+`RecoveryService.recoverOrphanedPending` (`backend/internal/infrastructure/queue/recovery.go:460`)
+wraps `recoverOrphanedPendingImpl` in `withSweepLease`. After Task 4 of the phase-1
+multi-instance work collapsed three lease names into one, `recoverStuckJobsImpl` calls the
+impl directly — because the wrapper would try to take a lease its caller already holds and
+would therefore always decline. That left the wrapper with **no production caller at all**;
+a tree-wide grep finds it only in two test goroutines.
+
+It is inert rather than broken, and it is listed here rather than deleted because the two
+tests that reference it are the ones pinning the wrapper's own decline behaviour, which is
+still the right behaviour if anything ever calls it again.
+
+**Why it is worth recording at all:** this is the shape that has bitten this codebase
+repeatedly — a repository method with no caller, an endpoint with no client, an audit helper
+with no call site, a redaction on a dead path. A function reached only by its own tests reads
+as production wiring to anyone grepping for it. Either wire it or delete it with its tests;
+leaving it is the option that looks like neither decision was made.

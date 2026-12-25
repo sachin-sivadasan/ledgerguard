@@ -32,13 +32,18 @@ import (
 func TestNoHandlerFabricatesACurrency(t *testing.T) {
 	// The honest resolvers, and the one place "USD" may legitimately appear as
 	// a literal: tests, and the tier/plan constants that are not currencies.
+	// user_preferences.go's "USD" literal was removed in fix round 2 of
+	// Task 4f (the allow-list entry existed only as an IOU for exactly this
+	// -- it was never collected until this guard's own author went looking).
+	// Removing the entry is what makes the guard enforce that this file
+	// stays clean going forward, rather than merely documenting that it was
+	// clean once.
 	allowedFiles := map[string]string{
 		"report_currency.go": "defines the honest resolvers",
-		"user_preferences.go": "the DEFAULT DISPLAY PREFERENCE, not a claim about data. " +
-			"\"Which currency does this user want to read\" is a different question from " +
-			"\"what is this money denominated in\", and USD is a defensible default for the " +
-			"first. Task 4 of the currency plan replaces it with \"native\"; until then it " +
-			"matches the column default in migration 000040.",
+		"currency_display.go": "declares USD as one of the product's three SUPPORTED " +
+			"display-currency options (native/USD/INR), not a guess for unknown data. " +
+			"validDisplayCurrencies is an allow-list, the opposite shape of the bug this " +
+			"guard exists to catch.",
 	}
 
 	entries, err := os.ReadDir(".")

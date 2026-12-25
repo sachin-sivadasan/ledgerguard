@@ -9,13 +9,17 @@ import 'package:ledgerguard_flutter/core/network/api_client.dart';
 /// test`). Mirrors the `FakeApiClient` pattern in
 /// push_notification_service_test.dart.
 class FakeApiClient implements ApiClient {
-  FakeApiClient({this.statusCode = 200, this.jsonBody = const {}});
+  FakeApiClient({this.statusCode = 200, this.jsonBody = const {}, this.bytesBody});
 
   /// The status code every GET receives.
   int statusCode;
 
   /// The JSON body every GET receives.
   Map<String, dynamic> jsonBody;
+
+  /// The bytes body for a `get<List<int>>` call (e.g. a CSV export) — kept
+  /// separate from [jsonBody] since a `Map` can't stand in for `List<int>`.
+  List<int>? bytesBody;
 
   /// Every GET this client has seen, as (path, queryParameters).
   final List<(String, Map<String, dynamic>?)> getCalls = [];
@@ -32,11 +36,13 @@ class FakeApiClient implements ApiClient {
   }) async {
     getCalls.add((path, queryParameters));
     final requestOptions = RequestOptions(path: path);
+    final isBytesRequest = T.toString() == (List<int>).toString();
+    final dynamic body = isBytesRequest ? (bytesBody ?? const <int>[]) : jsonBody;
     if (statusCode >= 200 && statusCode < 300) {
       return Response<T>(
         requestOptions: requestOptions,
         statusCode: statusCode,
-        data: jsonBody as T,
+        data: body as T,
       );
     }
     throw DioException(
@@ -44,7 +50,7 @@ class FakeApiClient implements ApiClient {
       response: Response<T>(
         requestOptions: requestOptions,
         statusCode: statusCode,
-        data: jsonBody as T,
+        data: body as T,
       ),
       type: DioExceptionType.badResponse,
     );

@@ -13,6 +13,23 @@ const Map<String, String> kDisplayCurrencyOptions = {
   'INR': 'INR',
 };
 
+/// Normalises anything outside [kDisplayCurrencyOptions] to '' (native).
+///
+/// Fix round 2, C2: a STORED preference can hold a value from the retired
+/// USD/EUR/GBP/CAD/AUD dropdown (removed 2026-12-25) or any other garbage —
+/// the server already normalises what it reads back (see
+/// user_preferences.go's normalizeDisplayCurrency), but this client must not
+/// rely on that alone, because every provider that sends `display_currency`
+/// reads [SettingsProvider.currency] directly. Guarding only the Settings
+/// screen's DISPLAYED dropdown value (while leaving the stored field as
+/// 'EUR') left the screen showing "Native" while EUR was still sent on every
+/// request, and made picking "Native" from the dropdown a no-op (it already
+/// LOOKED selected, so DropdownButton.onChanged never fired). Normalising
+/// here, at the point the value is read, fixes the STORED value itself —
+/// there is nothing left to guard at the display layer.
+String normalizeDisplayCurrency(String currency) =>
+    kDisplayCurrencyOptions.containsKey(currency) ? currency : '';
+
 class SettingsProvider extends ChangeNotifier {
   final UserPreferencesService? _prefsService;
 
@@ -85,7 +102,7 @@ class SettingsProvider extends ChangeNotifier {
         _autoSync = swPrefs.autoSync;
         _syncFrequency = swPrefs.syncFrequency;
         _workspaceName = swPrefs.workspaceName;
-        _currency = swPrefs.currency;
+        _currency = normalizeDisplayCurrency(swPrefs.currency);
         _timezone = swPrefs.timezone;
       }
     } catch (e) {
@@ -155,7 +172,7 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   void setCurrency(String v) {
-    _currency = v;
+    _currency = normalizeDisplayCurrency(v);
     notifyListeners();
     _saveSyncWorkspacePreferences();
   }

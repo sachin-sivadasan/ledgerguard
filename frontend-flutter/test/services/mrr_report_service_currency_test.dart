@@ -65,4 +65,34 @@ void main() {
       );
     });
   });
+
+  // Fix round 2, I2: the CSV export silently ignored the currency
+  // preference, so a file downloaded from a screen showing ₹ figures came
+  // back as an unlabelled, native-USD CSV.
+  group('MrrReportService.fetchCsvBytes — display_currency scoping', () {
+    test('native sends NO display_currency parameter', () async {
+      final api = FakeApiClient(bytesBody: const [1, 2, 3]);
+      final service = MrrReportService(api);
+
+      await service.fetchCsvBytes('app1', from: '2026-12-01', to: '2026-12-25');
+
+      final (path, query) = api.lastGet!;
+      expect(path, '/api/v1/apps/app1/reports/mrr');
+      expect(query!['format'], 'csv');
+      expect(query.containsKey('display_currency'), isFalse);
+    });
+
+    test('a requested displayCurrency sends the parameter on the CSV path too', () async {
+      final api = FakeApiClient(bytesBody: const [1, 2, 3]);
+      final service = MrrReportService(api);
+
+      await service.fetchCsvBytes('app1', displayCurrency: 'INR');
+
+      final (_, query) = api.lastGet!;
+      expect(query!['display_currency'], 'INR',
+          reason: 'the backend only emits currency/rateDate CSV columns when this is '
+              'present -- dropping it exports an unlabelled, native file from a screen '
+              'showing converted figures');
+    });
+  });
 }

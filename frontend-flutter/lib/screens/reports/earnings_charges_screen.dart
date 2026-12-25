@@ -121,14 +121,22 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
     );
     final to = _offset + rows.length;
 
+    // Only when a conversion happened: this is the one earnings surface
+    // where every row is an individual charge rather than a summary, so
+    // per-row rate dates genuinely differ (ConvertFlow prices each charge at
+    // its OWN transaction date) -- same basis the report's 8-row preview
+    // already shows (fix round 2, I1).
+    final showRateDate = report.source.isNotEmpty;
+
     return LgPaginatedTable(
-      columns: const [
-        LgTableColumn('DATE', flex: 2),
-        LgTableColumn('STORE', flex: 4),
-        LgTableColumn('GROSS', flex: 2, numeric: true),
-        LgTableColumn('NET', flex: 2, numeric: true),
-        LgTableColumn('STATUS', flex: 2),
-        LgTableColumn('AVAILABLE DATE', flex: 3, numeric: true),
+      columns: [
+        const LgTableColumn('DATE', flex: 2),
+        const LgTableColumn('STORE', flex: 4),
+        const LgTableColumn('GROSS', flex: 2, numeric: true),
+        const LgTableColumn('NET', flex: 2, numeric: true),
+        const LgTableColumn('STATUS', flex: 2),
+        const LgTableColumn('AVAILABLE DATE', flex: 3, numeric: true),
+        if (showRateDate) const LgTableColumn('RATE DATE', flex: 2, numeric: true),
       ],
       rows: [
         for (final c in rows)
@@ -147,6 +155,8 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
             ),
             _StatusChip(status: c.status),
             Text(_date(c.availableDate), style: secondary),
+            if (showRateDate)
+              Text(c.rateDate.isNotEmpty ? c.rateDate : '—', style: secondary),
           ],
       ],
       from: rows.isEmpty ? 0 : _offset + 1,

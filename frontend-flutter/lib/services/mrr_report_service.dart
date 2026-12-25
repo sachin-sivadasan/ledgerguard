@@ -153,15 +153,24 @@ class MrrReportService {
   /// Returns the raw response bytes so the caller can trigger a client-side
   /// download without relying on an external browser navigation (which would
   /// 401 because it carries no auth header).
+  /// [displayCurrency] is sent as `?display_currency=` only when non-empty
+  /// (fix round 2, I2) -- the backend's "currency"/"rateDate" CSV columns
+  /// appear only when it's present, so a CSV downloaded from a screen
+  /// showing converted figures must carry the same conversion, not a
+  /// silently-native file exported from under a ₹-labelled screen.
   Future<Uint8List> fetchCsvBytes(
     String appId, {
     String? from,
     String? to,
+    String displayCurrency = '',
     CancelToken? cancelToken,
   }) async {
     final queryParameters = <String, dynamic>{'format': 'csv'};
     if (from != null) queryParameters['from'] = from;
     if (to != null) queryParameters['to'] = to;
+    if (displayCurrency.isNotEmpty) {
+      queryParameters['display_currency'] = displayCurrency;
+    }
     final response = await _client.get<List<int>>(
       '/api/v1/apps/$appId/reports/mrr',
       queryParameters: queryParameters,

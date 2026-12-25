@@ -284,15 +284,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: SizedBox(
                     width: 240,
                     child: DropdownButton<String>(
-                      // Guard against a persisted value outside the three
-                      // offered choices (e.g. one of the retired
-                      // USD/EUR/GBP/CAD/AUD options) rather than asserting on
-                      // a DropdownButton value with no matching item.
-                      value: kDisplayCurrencyOptions.containsKey(
-                        provider.currency,
-                      )
-                          ? provider.currency
-                          : '',
+                      // provider.currency is normalised at the point it's
+                      // read (SettingsProvider.loadPreferences,
+                      // normalizeDisplayCurrency) — never a value outside
+                      // kDisplayCurrencyOptions by the time it gets here.
+                      // Guarding only the DISPLAYED value and leaving the
+                      // stored one as a retired currency (e.g. 'EUR') was
+                      // the fix round 2 C2 bug: the screen showed "Native"
+                      // while EUR was still sent on every request, AND
+                      // picking "Native" was a no-op (it already looked
+                      // selected, so onChanged never fired).
+                      value: provider.currency,
                       items: kDisplayCurrencyOptions.entries
                           .map(
                             (e) => DropdownMenuItem(

@@ -50,10 +50,35 @@ const (
 	msgMixedSourceCurrency = "cannot convert: this report mixes more than one source currency"
 )
 
-// requestedDisplayCurrency reads ?display_currency=, trimmed. "" means the
-// caller wants native figures -- today's behaviour, unchanged.
+// validDisplayCurrencies is the product's exactly-three choices: native
+// ("") plus the two the Settings dropdown offers today, USD and INR.
+// Anything else is either a historical artifact (the old USD/EUR/GBP/CAD/AUD
+// dropdown, removed 2026-12-25 because nothing read it -- see
+// user_preferences.go) or an unsupported value a caller should never be
+// able to request a conversion into just by asking (fix round 2, C2).
+var validDisplayCurrencies = map[string]bool{"": true, "USD": true, "INR": true}
+
+// normalizeDisplayCurrency maps anything outside validDisplayCurrencies to
+// "" (native) -- never guessed into a conversion, never passed to the rate
+// lookup. Shared by every place a currency preference is READ, whether that
+// preference came from a stored row (user_preferences.go) or a request
+// parameter (requestedDisplayCurrency below).
+func normalizeDisplayCurrency(c string) string {
+	if validDisplayCurrencies[c] {
+		return c
+	}
+	return ""
+}
+
+// requestedDisplayCurrency reads ?display_currency=, trimmed and normalised.
+// "" means the caller wants native figures -- today's behaviour, unchanged.
+// An unsupported currency (anything outside validDisplayCurrencies) is
+// treated the same as an absent one, rather than being passed to the rate
+// lookup: this product offers exactly native/USD/INR, and a request for
+// anything else is not a conversion failure, it is a request this feature
+// was never asked to serve.
 func requestedDisplayCurrency(r *http.Request) string {
-	return strings.TrimSpace(r.URL.Query().Get(displayCurrencyParam))
+	return normalizeDisplayCurrency(strings.TrimSpace(r.URL.Query().Get(displayCurrencyParam)))
 }
 
 // writeCurrencyUnavailable responds 503 for any of the ways a requested

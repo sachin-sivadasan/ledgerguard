@@ -183,6 +183,12 @@ class DashboardProvider extends ChangeNotifier {
       if (e.response?.statusCode == 503) {
         _isServiceUnavailable = true;
         _error = 'Service temporarily unavailable. Retrying...';
+        // A stale successful result (from before the failure, e.g. a rate
+        // that just became unavailable) must not keep being readable through
+        // mrrCents/currency/rateDate — the screen's isServiceUnavailable gate
+        // is the ONLY thing standing between a rate failure and stale money
+        // on screen otherwise (fix round 2, I3).
+        _metrics = null;
         _scheduleRetry(appId);
       } else {
         _error = e.message;

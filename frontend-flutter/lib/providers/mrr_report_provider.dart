@@ -89,6 +89,10 @@ class MrrReportProvider extends ChangeNotifier {
       } else if (e.response?.statusCode == 503) {
         _isServiceUnavailable = true;
         _error = 'Service temporarily unavailable.';
+        // See DashboardProvider's loadMetrics for why (fix round 2, I3): a
+        // stale successful report must not remain readable once the screen
+        // is supposed to be gated on isServiceUnavailable.
+        _report = null;
       } else {
         _error = e.message ?? e.toString();
       }
@@ -109,7 +113,8 @@ class MrrReportProvider extends ChangeNotifier {
     final appId = _selectedAppId;
     if (appId == null) return Future.value(null);
     final range = resolveDateRange(_dateRange, DateTime.now());
-    return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
+    return _service.fetchCsvBytes(appId,
+        from: range.from, to: range.to, displayCurrency: _settings?.currency ?? '');
   }
 
   @override

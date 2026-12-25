@@ -1,0 +1,32 @@
+-- "USD" was the default for user_preferences.currency (migration 000040),
+-- and USD is also a real choice. Every existing row that was never told a
+-- preference is indistinguishable from one that genuinely picked dollars.
+--
+-- Unlike transactions.currency (migration 000056, which deliberately did
+-- NOT backfill because that column's value drove real money calculations
+-- throughout its history, so a historical "USD" might be true), this column
+-- has NEVER been read by anything except user_preferences.go's own
+-- round-trip -- the currency dropdown it fed was removed on 2026-12-25
+-- specifically because nothing consumed it (Task 4 of the currency plan).
+-- So every historical "USD" in this column, whichever of these wrote it --
+--   (a) the column DEFAULT firing on a row inserted by setSelectedOrg or
+--       setDefaultApp, neither of which specifies currency,
+--   (b) a real but functionally inert pick from the old USD/EUR/GBP/CAD/AUD
+--       dropdown,
+--   (c) the old Flutter default value 'USD' being written incidentally
+--       whenever a user changed ANY OTHER sync/workspace setting without
+--       ever touching currency,
+-- -- had IDENTICAL real-world consequences: none. Backfilling it to "" (the
+-- new native default) does not erase or fabricate a fact, because no fact
+-- about behaviour was ever attached to this value. That is the one thing
+-- that makes this migration safe where 000056's refusal to backfill was
+-- correct: there, the ambiguous value had actually been doing something.
+--
+-- Values the OLD dropdown could also have written -- EUR, GBP, CAD, AUD --
+-- are left untouched here. Those are not ambiguous: no DEFAULT ever
+-- produces them, so every one is a genuine historical choice. They are
+-- normalised at the point they are READ (handler + Flutter), not rewritten
+-- here, per fix round 2 (C2) of Task 4f.
+ALTER TABLE user_preferences ALTER COLUMN currency SET DEFAULT '';
+
+UPDATE user_preferences SET currency = '' WHERE currency = 'USD';

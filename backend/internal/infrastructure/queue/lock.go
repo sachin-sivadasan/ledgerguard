@@ -13,6 +13,21 @@ import (
 )
 
 const (
+	// lockTTL bounds how long a CRASHED worker's lock survives before the
+	// crash-recovery sweep (ReleaseLockIfJobDead) may reclaim it. A live
+	// worker never lets it get that stale: heartbeatLoop (worker.go) renews
+	// the lock every lockExtensionInterval for the whole life of the job,
+	// independent of how long the job's own work takes — so lockTTL does not
+	// bound how long a legitimately-running sync may take.
+	//
+	// lockTTL used to equal processors.childWaitTimeout at 2h each, by
+	// coincidence rather than by any dependency between them. Task 11
+	// (ADR-080) re-derived childWaitTimeout to 6h for the fleet-wide Partner
+	// API rate limiter (task 10) and deliberately did NOT raise lockTTL to
+	// match: lockTTL answers "how stale can a dead worker's lock get before
+	// recovery reclaims it", which has nothing to do with the shared rate
+	// limiter's contention — raising it to 6h would only make every crashed
+	// job, of every sync type, sit unreclaimed for up to 6h instead of 2h.
 	lockTTL               = 2 * time.Hour
 	heartbeatTTL          = 20 * time.Minute
 	heartbeatInterval     = 10 * time.Minute

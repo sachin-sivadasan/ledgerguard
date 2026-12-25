@@ -345,3 +345,42 @@ func TestLoad_SessionIdleTimeout_RefusesToBeDisabled(t *testing.T) {
 		}
 	}
 }
+
+// TestLoad_RefusesNonPositiveRateLimitRPS covers the gap SHOPIFY_RATE_LIMIT_RPS's
+// own guard (applyEnvOverrides: `rps > 0` before accepting it) does not close: a
+// YAML config file sets cfg.Shopify.RateLimitRPS directly via yaml.Unmarshal, with
+// no such check. rate_limit_rps: 0 would otherwise reach
+// external.RedisRateLimiter.Wait, whose Lua script divides by the refill rate on
+// every blocked call — 0 is a division by zero (Lua's +Inf), not a merely-missing
+// value like the fields config.Validate() warns about. Load must refuse it with an
+// error, not warn and continue.
+func TestLoad_RefusesNonPositiveRateLimitRPS(t *testing.T) {
+	for _, rps := range []string{"0", "-1", "-3.5"} {
+		tmpDir := t.TempDir()
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		yamlContent := "shopify:\n  rate_limit_rps: " + rps + "\n"
+		if err := os.WriteFile(configPath, []byte(yamlContent), 0644); err != nil {
+			t.Fatalf("failed to write config file: %v", err)
+		}
+
+		os.Clearenv()
+		if _, err := Load(configPath); err == nil {
+			t.Errorf("shopify.rate_limit_rps: %s in the config file: want Load to refuse it with "+
+				"an error (it would divide-by-zero / go negative in the Redis rate limiter's Lua "+
+				"script), got nil error", rps)
+		}
+	}
+}
+
+// The default (no file, no env) must still load cleanly — the new check must not
+// reject the zero-value path that every other test in this file relies on.
+func TestLoad_Defaults_RateLimitRPSPositive(t *testing.T) {
+	os.Clearenv()
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Shopify.RateLimitRPS <= 0 {
+		t.Fatalf("default shopify.rate_limit_rps = %v, want > 0", cfg.Shopify.RateLimitRPS)
+	}
+}

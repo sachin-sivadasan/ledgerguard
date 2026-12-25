@@ -1271,3 +1271,14 @@ tracks that today). Real cost-based accounting, and a per-org rate override tabl
 7 made this cheap to add later — rate/burst are already passed per-call, not baked into
 Redis state at bucket creation — but no such table exists yet), are both out of scope and
 deferred here.
+
+## `childWaitTimeout` is a hand-derived constant, not config-driven (2026-12-26, task 11)
+
+ADR-080 re-derived `childWaitTimeout` to 6h from five named constants
+(`fullSyncWorkersPerInstance`, `plannedInstances`, `maxConcurrentWavesPerOrg`,
+`singleAppWaveDurationAtN1`, `waitMarginFactor`) baked into
+`full_sync_processor.go`. It does not read `SHOPIFY_RATE_LIMIT_RPS`, `FULL_SYNC_WORKERS`, or
+the actual deployed instance count at runtime — if any of those change, the constant goes
+stale exactly the way the OLD 2h value did (its own comment named the same risk). Making it
+a value computed from config at startup (threaded through `NewFullSyncProcessor`) would
+close that gap but is a larger change than task 11's scope; deferred here.

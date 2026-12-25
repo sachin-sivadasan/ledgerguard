@@ -2595,3 +2595,31 @@ mutations against named tests, with verbatim failure messages. Update `TEST_PLAN
 
 See `DECISIONS.md` ADR-079, `TEST_PLAN.md` "Task 10", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-report.md` for the full report.
+
+## 2026-12-26 — Task 11: Re-derive `childWaitTimeout` for the fleet-wide rate limiter (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 11 from
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-11-brief.md` — task 10's
+fleet-wide Partner API rate limiter invalidated `childWaitTimeout`'s per-process
+assumption; re-derive it, decide whether it should still equal `lockTTL`, and fix
+`RateLimitRPS <= 0`'s divide-by-zero as a rider in the same commit.
+
+**Improved prompt:** Read `partner_rate_limiter.go`'s Lua and config inputs to understand
+what `RateLimitRPS` and burst actually mean (derive from the code, not the brief's
+`instances x workers x apps-per-org / rate` sketch literally — that formula double-counts
+if `apps-per-org` exceeds the worker pool's own concurrency ceiling). Write a behavioral
+test (`full_sync_timeout_test.go`) that exercises real `waitForChildren` abandonment by
+reading the actual `childWaitTimeout` constant and scaling it (and a fixed realistic
+contention duration) through one ratio, so mutating the constant back to its old value
+changes the test's verdict without touching the test. Re-derive `childWaitTimeout` with the
+arithmetic AND its failure modes in the comment. Decide `childWaitTimeout` vs `lockTTL`
+explicitly (they are decoupled: different questions, and `lockTTL`'s crash-recovery role is
+already independent of job duration via the heartbeat/lock-extension loop) and record it in
+ADR-080 (next number after ADR-079 — checked `DECISIONS.md` first, per the standing
+instruction not to repeat task 10's ADR-number collision). Refuse `RateLimitRPS <= 0` in
+`config.Load`, covering the YAML-file path the existing env-var guard does not reach. Run
+and revert three mutations against named tests, verbatim. Update `TEST_PLAN.md`,
+`IMPLEMENTATION_LOG.md`, `verification.md` per the pre-commit checklist.
+
+See `DECISIONS.md` ADR-080, `TEST_PLAN.md` "Task 11", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-11-report.md` for the full report.

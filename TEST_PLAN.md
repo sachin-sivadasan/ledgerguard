@@ -2089,3 +2089,43 @@ See ADR-079 (`DECISIONS.md`) for the eight decisions and
 - Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1690
   passing subtests (BASE `2a4aa0f`: 1683; +7 new top-level tests in
   `partner_rate_limiter_test.go`, none with `t.Run` subtests).
+
+## Task 11: Re-derive `childWaitTimeout` for the fleet-wide rate limiter (multi-instance phase 2/3)
+
+- `internal/infrastructure/queue/processors/full_sync_timeout_test.go` (new):
+  - `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` — scales the REAL,
+    current `childWaitTimeout` (read directly from the source, same package; not a
+    hand-copied number) and a fixed "realistic worst-case contention" duration (3h — above
+    the old 2h deadline, below the new 6h one) through the same fixed ratio, then drives
+    `FullSyncProcessor.Process` with children that only complete after the scaled delay.
+    Exercises the real `waitForChildren` control flow (abandon-on-deadline), not a constant
+    comparison — reading `childWaitTimeout` is what lets mutating it back to `2 * time.Hour`
+    change this test's verdict without touching the test file.
+  - `TestFullSyncProcessor_TimeoutTooShortAbandonsChildren` — in-file negative control: an
+    explicit too-short timeout with children that never complete, asserting the error names
+    the abandonment (`"timed out"` + `"waiting for children"`), proving the harness itself
+    can produce a failure before relying on an external source mutation to prove it.
+  - Mutation (a): `childWaitTimeout` reverted to `2 * time.Hour` →
+    `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed:
+    `Process returned timed out after 120ms waiting for children [transaction_sync(pending)];
+    a wave that legitimately takes 180ms under fleet contention must not be abandoned by a
+    childWaitTimeout of 120ms`. Reverted; test green again.
+  - Mutation (b): `queue.lockTTL` re-equalised to `6 * time.Hour` (matching the new
+    `childWaitTimeout`) → `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob` (pre-existing,
+    `internal/infrastructure/queue/recovery_release_test.go`) failed: `expected a genuinely
+    dead job's lock to be released, still held by "dead-worker"` — the test's fixture sets
+    `StartedAt` 3h in the past specifically to clear the OLD 2h `lockTTL`; at 6h it no longer
+    does. Reverted; test green again.
+- `internal/infrastructure/config/config_test.go`:
+  - `TestLoad_RefusesNonPositiveRateLimitRPS` — a YAML file with `rate_limit_rps: 0`, `-1`,
+    `-3.5` must make `config.Load` return an error (the Redis rate limiter's Lua divides by
+    the refill rate on its unmet-wait branch; 0 is a division by zero). Mutation (c): the new
+    validation removed from `Load` → this test failed for all three values, e.g.
+    `shopify.rate_limit_rps: 0 in the config file: want Load to refuse it with an error ...,
+    got nil error`. Reverted; test green again.
+  - `TestLoad_Defaults_RateLimitRPSPositive` — the untouched default path (no file, no env)
+    must still load with `RateLimitRPS > 0`, so the new check does not reject the common case
+    every other test in the file relies on.
+
+Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1694 passing
+subtests (BASE `fb6281e`: 1690; +4 new top-level tests, no new `t.Run` subtests).

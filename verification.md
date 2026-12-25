@@ -1493,3 +1493,37 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] No Docker, no live Redis/DB — `miniredis` only.
 - [x] `DECISIONS.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`,
       `prompts.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Plan: Task 11 — Re-derive `childWaitTimeout` for the fleet-wide rate limiter
+**Date:** 2026-12-26
+
+- [x] Step 1: failing test written first — `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned`
+      (a wave slowed by limiter contention must not be abandoned) plus an in-file negative
+      control, `TestFullSyncProcessor_TimeoutTooShortAbandonsChildren`, proving the harness
+      can detect abandonment at all.
+- [x] Step 2: new bound derived from the shared budget, with the arithmetic AND the failure
+      modes ("what makes this wrong") in the comment on `childWaitTimeout`
+      (`full_sync_processor.go`) — not just here.
+- [x] Step 3: `childWaitTimeout` vs `queue.lockTTL` — decided UNEQUAL, recorded in ADR-080
+      with the reasoning (different questions: wait-for-own-children vs.
+      stale-crashed-lock-reclaim; the latter is already decoupled from job duration by the
+      independent heartbeat/lock-extension loop).
+- [x] Step 4: verify, mutate, commit.
+      - [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1694 passing
+            subtests (BASE `fb6281e`: 1690).
+      - [x] stdlib-only assertions; no testify. No new external dependency.
+      - [x] No Docker, no live Redis/DB — `miniredis` only.
+      - [x] Mutation (a) `childWaitTimeout` reverted to `2h` →
+            `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed,
+            showing real abandonment (`timed out after 120ms waiting for children
+            [transaction_sync(pending)]`), not merely a generic timeout.
+      - [x] Mutation (b) `lockTTL` re-equalised to `6h` →
+            `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob` (pre-existing) failed,
+            showing the decoupling matters: the fixture's "3h ago" no longer clears a 6h
+            TTL.
+      - [x] Mutation (c) the new `RateLimitRPS <= 0` validation removed →
+            `TestLoad_RefusesNonPositiveRateLimitRPS` failed for all three tried values.
+      - [x] All three reverted; `git status --porcelain` clean before committing.
+      - [x] No attribution/session trailers added to any file or commit message.
+      - [x] `DECISIONS.md` (ADR-080), `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`,
+            `verification.md`, `prompts.md` updated per CLAUDE.md's pre-commit checklist.

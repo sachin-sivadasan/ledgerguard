@@ -23,26 +23,115 @@ import (
 // Wave 2 and Wave 3 propagation deleted (it only ever saw Wave 1's two children).
 const childPollInterval = 5 * time.Second
 
-// childWaitTimeout bounds how long a parent waits for one wave of children.
-//
-// waitForChildren had no wall-clock bound at all: its only exits were
-// all-children-terminal, the cancellation flag, and the worker-pool context,
-// which is cancelled at process shutdown. The heartbeat loop keeps renewing a
-// blocked parent's lock and recoverStuckJobs gates on a MISSING heartbeat, so a
-// blocked-but-alive parent was never reclaimed — and since ADR-059 the nightly
-// is one full_sync per app on a queue served by a single worker by default, so
-// one wedged app stopped every app's nightly until the process restarted (F140).
-//
-// Two hours is deliberately generous: status_sync alone makes one Partner API
-// call per subscription against a 3 req/s per-org limit, so a large app can
-// legitimately take tens of minutes. This is a stuck-detector, not a
-// performance budget.
-//
-// Corrected 2026-12-25: this comment said 4 req/s. main.go applies
-// config.Shopify.RateLimitRPS (default 3.0, config.go:175) unconditionally via
-// external.WithRequestsPerSecond, overriding the 4 req/s struct default in
-// shopify_partner_client.go:48 — the effective, and documented, limit is 3.
-const childWaitTimeout = 2 * time.Hour
+// Re-derivation inputs for childWaitTimeout (task 11, multi-instance phase 2/3,
+// ADR-080). Task 10 moved the Shopify Partner API rate limiter from one bucket
+// per PROCESS to one bucket per partner ORG, shared by every process in the
+// fleet. That changes what "a large app can legitimately take tens of minutes"
+// means: it used to be true no matter how many other apps were syncing,
+// because each process had its own budget. Now every app of the same org
+// queues behind every OTHER app of that org that happens to be syncing at the
+// same time, fleet-wide.
+const (
+	// fullSyncWorkersPerInstance mirrors config.QueueConfig.FullSyncWorkers'
+	// default (config.go, compose:123-124) — the number of full_sync jobs ONE
+	// instance's worker pool will run concurrently.
+	fullSyncWorkersPerInstance = 1
+
+	// plannedInstances is the fleet size this phase's own planning documents
+	// use throughout as the number to survive (docs/superpowers/specs/
+	// 2026-12-25-multi-instance-architecture-design.md: "a wave that took 40
+	// minutes at N=1 can exceed 2h at N=3" — N=3 is not a guess made here).
+	plannedInstances = 3
+
+	// maxConcurrentWavesPerOrg bounds how many of the FLEET's simultaneously
+	// running full_sync jobs can belong to one partner org, and therefore
+	// contend for that org's single shared Redis bucket.
+	//
+	// This is deliberately NOT "apps-per-org" taken literally and multiplied
+	// in, the way the task brief's sketch ("instances x workers x
+	// apps-per-org / rate") reads at face value. An org can own far more
+	// apps than that product — but no more than
+	// fullSyncWorkersPerInstance*plannedInstances full_sync jobs can be
+	// RUNNING at once, fleet-wide, regardless of how many apps any one org
+	// owns, because that is the hard ceiling the worker pool itself imposes.
+	// Multiplying apps-per-org in on top of instances*workers double-counts
+	// the same ceiling and manufactures a number with no basis in anything
+	// that can actually happen concurrently.
+	maxConcurrentWavesPerOrg = plannedInstances * fullSyncWorkersPerInstance // = 3
+
+	// singleAppWaveDurationAtN1 is the real, observed baseline this task
+	// starts from: the phase 2/3 spec's own worked example of how long one
+	// app's status_sync wave (one Partner API call per subscription,
+	// serially, status_processor.go:98) takes for a large app against the
+	// PER-PROCESS limiter that existed before task 10.
+	singleAppWaveDurationAtN1 = 40 * time.Minute
+
+	// worstCaseContendedWaveDuration: with the fleet-wide bucket, the LAST of
+	// maxConcurrentWavesPerOrg same-org waves to get served waits roughly
+	// maxConcurrentWavesPerOrg times as long as it would alone, because all
+	// of them now draw from the one shared budget singleAppWaveDurationAtN1
+	// was measured against. 40m * 3 = 2h — which lands EXACTLY on the old
+	// childWaitTimeout, with no margin at all. That is the precise shape of
+	// "can exceed 2h at N=3" the brief names: the naive worst case already
+	// equals the old deadline, so any real-world slop (poll-interval
+	// granularity, RTT, a fleet-wide 429 penalty from RateLimitPenalizer
+	// extending penalty_until, more than one instance briefly oversubscribed)
+	// pushes an actually-fine wave over it and into abandonment.
+	worstCaseContendedWaveDuration = singleAppWaveDurationAtN1 * maxConcurrentWavesPerOrg // = 2h
+
+	// waitMarginFactor preserves the SAME proportional safety margin the old
+	// value held over ITS baseline: 2h over a ~40m typical wave is a 3x
+	// margin ("Two hours is deliberately generous", the comment this
+	// replaces). Applying 3x to the new worst case rather than inventing a
+	// fresh margin keeps the "how generous is this stuck-detector" ratio
+	// unchanged by this task.
+	waitMarginFactor = 3
+
+	// childWaitTimeout bounds how long a parent waits for one wave of
+	// children before waitForChildren gives up and treats them as abandoned
+	// (ADR-060) — originally so waitForChildren had SOME wall-clock bound at
+	// all (recoverStuckJobs only catches a MISSING heartbeat, and a parent
+	// blocked-but-alive in this wait keeps beating forever; F140), and now
+	// re-derived for the fleet-wide rate limiter: worstCaseContendedWaveDuration
+	// (2h) * waitMarginFactor (3) = 6h.
+	//
+	// What makes this number wrong, i.e. the assumptions that, if violated,
+	// require re-deriving it again:
+	//   - fullSyncWorkersPerInstance or plannedInstances change (QUEUE
+	//     FULL_SYNC_WORKERS raised, or the fleet scaled past N=3) — the
+	//     concurrency ceiling this is built on moves and this constant does
+	//     NOT move with it; it must be re-derived by hand.
+	//   - singleAppWaveDurationAtN1 is stale — any app's subscription count
+	//     growing past the one this baseline was measured on makes BOTH the
+	//     old and the new number eventually wrong in the same way; this task
+	//     inherits that pre-existing dependency, it does not remove it.
+	//   - SHOPIFY_RATE_LIMIT_RPS changes from its current default (3,
+	//     config.go:175, applied unconditionally in main.go overriding the 4
+	//     req/s struct default in shopify_partner_client.go:48 — see the
+	//     2026-12-25 correction below) — this constant does not read config
+	//     and will not rescale itself if the operator changes the rate.
+	//   - status_sync stops being the long pole of a wave — if event_sync or
+	//     store_sync ever also make one Partner API call per subscription,
+	//     this derivation undercounts.
+	//   - a fleet-wide 429 penalty (RateLimitPenalizer.Penalize) fires during
+	//     the wave — penalty_until withholds tokens fleet-wide on top of
+	//     ordinary refill, adding delay this arithmetic does not model at
+	//     all; waitMarginFactor is this task's only hedge against it, not a
+	//     bound on it.
+	//
+	// Corrected 2026-12-25: this comment said 4 req/s. main.go applies
+	// config.Shopify.RateLimitRPS (default 3.0, config.go:175) unconditionally via
+	// external.WithRequestsPerSecond, overriding the 4 req/s struct default in
+	// shopify_partner_client.go:48 — the effective, and documented, limit is 3.
+	//
+	// childWaitTimeout is INTENTIONALLY no longer equal to queue.lockTTL
+	// (lock.go) — see ADR-080. They answer different questions (how long
+	// this orchestrator waits on its own children, vs. how long a crashed
+	// worker's lock survives before recovery reclaims it) that happened to
+	// share a number before this task, not because either depends on the
+	// other.
+	childWaitTimeout = worstCaseContendedWaveDuration * waitMarginFactor // = 6h
+)
 
 // FullSyncProcessor orchestrates a full sync by creating and monitoring child jobs
 type FullSyncProcessor struct {

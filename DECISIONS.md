@@ -3122,3 +3122,111 @@ reverted; `git diff` confirmed byte-identical to pre-mutation.
 yet); draining/compacting `lg:ratelimit:partner:*` keys for orgs that stop syncing — the 1
 hour TTL (refreshed on every call) already bounds this, so it was not treated as a gap worth
 a dedicated mechanism.
+
+## ADR-080: Re-derive `childWaitTimeout` for the fleet-wide Partner API rate limiter, and keep it unequal to `lockTTL`
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the failure mode task 10
+(ADR-079) introduced but did not fix — a fleet-wide rate-limiter bucket turning a
+throughput ceiling into a nightly-sync abandonment (multi-instance phase 2/3, task 11)
+
+**Context.** `status_sync` makes one Partner API call per subscription, serially
+(`status_processor.go:98`), as a Wave 2 child of `full_sync`. The parent blocks in
+`waitForChildren` with `childWaitTimeout`, and gives up on — abandons — its children if
+they are not all terminal by the deadline (ADR-060). Before task 10, `childWaitTimeout`
+was `2 * time.Hour`, sized against a PER-PROCESS rate limiter: each process had its own
+budget, so one app's wave could not be slowed by any other app's syncing. Task 10 moved
+the limiter to one Redis bucket shared by the whole fleet, per partner org. That broke the
+assumption `childWaitTimeout` was sized against: an app now queues behind every OTHER app
+of the same org syncing at the same time, fleet-wide, and the old 2h bound no longer has
+any margin to cover that.
+
+**Decision 1: the new bound, and why the brief's own formula sketch
+(`instances x workers x apps-per-org / rate`) is wrong taken literally.**
+
+| Input | Value | Source |
+|---|---|---|
+| `fullSyncWorkersPerInstance` | 1 | `config.QueueConfig.FullSyncWorkers` default (`config.go:213`, `compose:123-124`) |
+| `plannedInstances` | 3 | The fleet size this phase's own planning docs use throughout as "the number to survive" (`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`: "a wave that took 40 minutes at N=1 can exceed 2h at N=3") |
+| `maxConcurrentWavesPerOrg` | 3 | `fullSyncWorkersPerInstance * plannedInstances` — **a cap, not a further multiplier.** An org can own far more apps than this product, but no more than `fullSyncWorkersPerInstance * plannedInstances` full_sync jobs can be RUNNING at once fleet-wide, regardless of how many apps any one org owns — that is the worker pool's own hard ceiling. Multiplying a separate `apps-per-org` term on top of `instances x workers`, as the brief's sketch literally reads, double-counts the same ceiling and manufactures a number with no basis in anything that can actually happen concurrently. |
+| `singleAppWaveDurationAtN1` | 40 minutes | The phase 2/3 spec's own worked example: how long one app's status_sync wave legitimately took against the PER-PROCESS limiter that existed before task 10 |
+| `worstCaseContendedWaveDuration` | 40m × 3 = **2h** | The last of `maxConcurrentWavesPerOrg` same-org waves to get served now waits roughly that many times as long, because all of them draw from the one shared bucket `singleAppWaveDurationAtN1` was measured against. This lands EXACTLY on the OLD `childWaitTimeout`, with zero margin — the precise shape of "can exceed 2h at N=3": the bare arithmetic already equals the old deadline, so any real-world slop (poll-interval granularity, RTT, a fleet-wide 429 penalty from `RateLimitPenalizer.Penalize` extending `penalty_until`, more than one instance briefly oversubscribed) pushes an actually-healthy wave over it. |
+| `waitMarginFactor` | 3 | Preserves the SAME proportional margin the old value held over its own baseline (2h over a ~40m typical wave = 3x — "Two hours is deliberately generous", the comment this task replaces), rather than inventing a fresh margin. |
+| **`childWaitTimeout`** | **2h × 3 = 6h** | `worstCaseContendedWaveDuration * waitMarginFactor` |
+
+All of the above, including the "what makes this wrong" list, is in the derivation comment
+on `childWaitTimeout` itself (`full_sync_processor.go`), not only here — so whoever next
+touches the limiter's rate, the fleet size, or the worker count has the arithmetic and its
+failure modes in the same place as the number.
+
+**What makes `childWaitTimeout = 6h` wrong** (the assumptions that, if violated, require
+re-deriving it again, not just re-reading it):
+- `fullSyncWorkersPerInstance` or `plannedInstances` change (`FULL_SYNC_WORKERS` raised, or
+  the fleet scaled past N=3) — the concurrency ceiling this is built on moves, and the
+  constant does not move with it.
+- `singleAppWaveDurationAtN1` goes stale as any app's subscription count grows — this is a
+  pre-existing dependency the old 2h already had; this task inherits it rather than
+  removing it.
+- `SHOPIFY_RATE_LIMIT_RPS` changes from its current default (3, `config.go:175`) — the
+  constant does not read config and will not rescale itself if an operator changes the rate.
+- `status_sync` stops being the long pole of a wave — if `event_sync` or `store_sync` ever
+  also make one Partner API call per subscription, this derivation undercounts.
+- A fleet-wide 429 penalty fires during the wave — `penalty_until` withholds tokens on top
+  of ordinary refill, adding delay this arithmetic does not model; `waitMarginFactor` is a
+  hedge against this, not a bound on it.
+
+**Decision 2: `childWaitTimeout` and `queue.lockTTL` must NOT stay equal.** They happened to
+share the value `2 * time.Hour` before this task, by coincidence, not by any dependency
+between them:
+- `lockTTL` answers "how stale can a CRASHED worker's lock get before the crash-recovery
+  sweep (`ReleaseLockIfJobDead`, `recovery.go:432`) may reclaim it". A live worker never lets
+  it get that stale: `heartbeatLoop` (`worker.go`) renews the lock every
+  `lockExtensionInterval` (1h) for the whole life of the job, **independent of how long the
+  job's own work takes** — so `lockTTL` was never actually coupled to wave duration, even
+  before this task.
+- `childWaitTimeout` answers "how long should THIS orchestrator wait for ITS OWN children
+  before giving up on them", which is exactly what the fleet-wide rate limiter's contention
+  now affects.
+- Re-equalising them would therefore do one of two wrong things: raise `lockTTL` to 6h,
+  making every crashed job of EVERY sync type (not just the slow one) sit unreclaimed for up
+  to 6h instead of 2h — a regression to crash-recovery latency with no justification, since
+  nothing about `lockTTL`'s own job changed; or hold `childWaitTimeout` at 2h, which is
+  exactly the bug this task exists to fix.
+- `lockTTL` stays at `2 * time.Hour`. Both constants now carry an explicit comment
+  cross-referencing this ADR and each other, so a future reader does not rediscover the
+  coincidence and "fix" it back into existence.
+
+**Mutations run and reverted** (verbatim, from the task-11 report):
+(a) `childWaitTimeout` reverted to `2 * time.Hour` →
+`TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed:
+`Process returned timed out after 120ms waiting for children [transaction_sync(pending)]; a
+wave that legitimately takes 180ms under fleet contention must not be abandoned by a
+childWaitTimeout of 120ms` — abandonment, not a bare timeout assertion.
+(b) `lockTTL` re-equalised to `6 * time.Hour` → `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob`
+failed: `expected a genuinely dead job's lock to be released, still held by "dead-worker"`.
+(c) the new `shopify.rate_limit_rps` validation removed from `config.Load` →
+`TestLoad_RefusesNonPositiveRateLimitRPS` failed for all three non-positive values tried
+(`0`, `-1`, `-3.5`): `... want Load to refuse it with an error ..., got nil error`. All three
+reverted; `git status --porcelain` confirmed clean before committing.
+
+**Rider, same commit: refuse `shopify.rate_limit_rps <= 0` at config load.** Pre-existing,
+outside task 10's decision table: `RedisRateLimiter`'s Lua `waitScript` computes
+`(1 - tokens) / refill_rate` on its unmet-wait branch, so `refill_rate == 0` divides by
+zero (Lua's `+Inf`), which `RedisRateLimiter.Wait` would then try to convert to a
+`time.Duration` — undefined. `applyEnvOverrides` already guards the env-var path
+(`SHOPIFY_RATE_LIMIT_RPS` is ignored unless `rps > 0`), but a YAML config file is
+unmarshalled straight into `cfg.Shopify.RateLimitRPS` with no such guard, so
+`rate_limit_rps: 0` (or negative) in a file sailed through silently. `config.Load` now
+returns an error — not a `ValidationWarning` (this is not a merely-missing value like the
+fields `Config.Validate()` warns about) — when `RateLimitRPS <= 0`, covered by
+`TestLoad_RefusesNonPositiveRateLimitRPS`.
+
+**Files:** `internal/infrastructure/queue/processors/full_sync_processor.go` (derivation +
+`childWaitTimeout`), `internal/infrastructure/queue/lock.go` (`lockTTL` decoupling comment),
+`internal/infrastructure/queue/processors/full_sync_timeout_test.go` (new),
+`internal/infrastructure/config/config.go` + `config_test.go` (rate-limit validation).
+
+**Out of scope, filed to `future.md`:** making `childWaitTimeout` read
+`SHOPIFY_RATE_LIMIT_RPS`/the planned fleet size from config at runtime instead of being a
+hand-derived constant — would close the "operator changes the rate and the constant goes
+stale" failure mode named above, but is a larger change (the constant would need to become a
+value threaded through `NewFullSyncProcessor`) than this task's scope.

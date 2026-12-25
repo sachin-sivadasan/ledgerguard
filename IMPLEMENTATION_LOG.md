@@ -6187,3 +6187,57 @@ passing subtests (BASE `2a4aa0f`: 1683; +7 new top-level tests, no new `t.Run` s
 **Out of scope** (filed to `future.md`): real GraphQL-cost-point accounting instead of
 request-count; a per-org rate override table (decision 7 makes adding one cheap, but none
 exists yet).
+
+## 2026-12-26 — Task 11: Re-derive `childWaitTimeout` for the fleet-wide rate limiter (multi-instance phase 2/3)
+
+Task 10 moved the Shopify Partner API rate limiter from one bucket per PROCESS to one
+bucket per partner ORG, shared fleet-wide (ADR-079). That silently invalidated
+`childWaitTimeout` (`full_sync_processor.go`): the comment sizing it at 2h assumed a
+per-process budget, under which one app's `status_sync` wave could never be slowed by
+another app's syncing. With the shared bucket, same-org apps now queue behind each other,
+and a wave that legitimately took 40 minutes at one instance can take up to ~2h at the
+planned fleet size (N=3) — exactly the old deadline, with zero margin. Shipping task 10
+without re-deriving this turns a throughput ceiling into a nightly `waitForChildren`
+abandonment (ADR-060).
+
+**What changed:**
+- `internal/infrastructure/queue/processors/full_sync_processor.go`: `childWaitTimeout` is
+  now `worstCaseContendedWaveDuration * waitMarginFactor` = `(40m * 3) * 3` = **6h**, built
+  from five named constants (`fullSyncWorkersPerInstance`, `plannedInstances`,
+  `maxConcurrentWavesPerOrg`, `singleAppWaveDurationAtN1`, `waitMarginFactor`), each cited to
+  where its value comes from. The accompanying comment states explicitly which assumptions
+  make the number wrong (fleet size/worker count changing, the 40-minute baseline going
+  stale, `SHOPIFY_RATE_LIMIT_RPS` changing, `status_sync` no longer being the long pole, a
+  fleet-wide 429 penalty extending the wait) — not just the arithmetic.
+- `internal/infrastructure/queue/lock.go`: `lockTTL` stays at `2 * time.Hour`, unchanged.
+  Added a comment explaining why it is now intentionally UNEQUAL to `childWaitTimeout`
+  (ADR-080): `lockTTL` bounds how long a crashed worker's lock survives before crash
+  recovery reclaims it, decoupled from job duration by the independent heartbeat/lock-extension
+  loop (`worker.go`'s `heartbeatLoop`, ticking every `lockExtensionInterval` for the whole
+  life of a running job); `childWaitTimeout` bounds how long THIS orchestrator waits on its
+  own children. They shared a value before this task by coincidence, not by dependency.
+- `internal/infrastructure/queue/processors/full_sync_timeout_test.go` (new): the Step 1
+  guard — see `TEST_PLAN.md` "Task 11" for both tests and the verbatim mutation output.
+- `internal/infrastructure/config/config.go`: `config.Load` now refuses
+  `shopify.rate_limit_rps <= 0` with an error (rider from task 10's review — `0` divides by
+  zero in `RedisRateLimiter`'s Lua `waitScript`). The env-var path already guarded this; the
+  YAML-file path did not.
+- `internal/infrastructure/config/config_test.go`: two new tests, see `TEST_PLAN.md`.
+
+**ADR-080** (`DECISIONS.md`) records the full derivation, why the brief's literal
+`instances x workers x apps-per-org / rate` formula double-counts (apps-per-org is a cap on
+concurrency, not a further multiplier, because the worker pool's own size is the hard
+concurrency ceiling regardless of how many apps an org owns), the `childWaitTimeout` vs
+`lockTTL` decoupling decision and its reasoning, and all three mutations' verbatim output.
+
+**Mutations run and reverted** — see `TEST_PLAN.md` "Task 11" for verbatim failure output:
+(a) `childWaitTimeout` reverted to `2h`, (b) `lockTTL` re-equalised to `6h`, (c) the new
+`RateLimitRPS` validation removed. Each failed its target test by name; all reverted,
+`git status --porcelain` clean before committing.
+
+**Full suite.** `go build ./... && go vet ./... && go test ./... -count=1` green. 1694
+passing subtests (BASE `fb6281e`: 1690; +4 new top-level tests, no new `t.Run` subtests).
+
+**Out of scope** (filed to `future.md`): making `childWaitTimeout` read
+`SHOPIFY_RATE_LIMIT_RPS`/fleet size from config at runtime instead of being a hand-derived
+constant.

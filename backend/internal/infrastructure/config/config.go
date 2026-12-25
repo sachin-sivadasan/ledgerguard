@@ -234,6 +234,23 @@ func Load(configPath string) (*Config, error) {
 	// Override with environment variables
 	applyEnvOverrides(cfg)
 
+	// RateLimitRPS must be strictly positive. applyEnvOverrides already guards
+	// the env var path (SHOPIFY_RATE_LIMIT_RPS is ignored unless > 0), but a
+	// YAML config file is unmarshalled straight into cfg.Shopify.RateLimitRPS
+	// with no such guard, so `rate_limit_rps: 0` (or a negative value) sails
+	// through silently. That is not a merely-missing value like the fields
+	// Validate() below warns about — it is a value that makes the Partner API
+	// rate limiter's math undefined: the Redis Lua bucket's unmet-wait branch
+	// computes (1 - tokens) / refill_rate, so refill_rate == 0 divides by
+	// zero (Lua's +inf), and the legacy in-process limiter's token bucket
+	// would stop refilling entirely. Refuse it here, at the same place that
+	// already turns a load failure into a hard error, rather than let a
+	// config typo surface as an unbounded wait or a +Inf Duration conversion
+	// deep inside the rate limiter.
+	if cfg.Shopify.RateLimitRPS <= 0 {
+		return nil, fmt.Errorf("shopify.rate_limit_rps must be greater than 0, got %v", cfg.Shopify.RateLimitRPS)
+	}
+
 	return cfg, nil
 }
 

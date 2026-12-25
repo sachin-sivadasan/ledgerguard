@@ -1006,17 +1006,24 @@ to the same service was not. The router's own comment at `:579` says "Queue-base
 `demo_service.go:144` is a fourth unlocked `RebuildFromTransactions` caller. Lower stakes,
 same class.
 
-### The steal path fails OPEN on a failed liveness check
+### The steal path fails OPEN on a failed liveness check — FIXED 2026-12-25
 
-`worker.go:265` is `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error is discarded, so
-a Redis error reads as "no heartbeat" and the steal proceeds against a **live** holder.
-`releaseIfDead` (`recovery.go`) treats the same failure as "leave everything alone". Two
-consulters of one liveness oracle with **opposite error policies**, and nothing records that.
+`worker.go:265` was `hasHB, _ := wp.lockManager.HasHeartbeat(...)` — the error was discarded,
+so a Redis error read as "no heartbeat" and the steal proceeded against a **live** holder.
+`releaseIfDead` (`recovery.go`) treated the same failure as "leave everything alone". Two
+consulters of one liveness oracle with **opposite error policies**, and nothing recorded that.
 
-Combined with the absence of fencing, one failed heartbeat write is enough: `heartbeatTTL` is
-20m against a 10m beat interval (`lock.go:14-15`) — two beats of slack, not twenty minutes of
-certainty — and `Heartbeat`'s error is logged and never retried. **No duplicate `sync_jobs`
-row is required for two workers to rebuild one app.**
+**Fixed in the phase-1 whole-branch fix wave**: a `HasHeartbeat` error is now logged at Error
+and treated as "assume alive, do not steal" — the same policy `releaseIfDead` already used.
+Pinned by `TestWorkerSteal_HasHeartbeatErrorDoesNotSteal`
+(`internal/infrastructure/queue/worker_steal_heartbeat_error_test.go`), mutation-checked.
+
+Combined with the absence of fencing, one failed heartbeat write was still enough:
+`heartbeatTTL` is 20m against a 10m beat interval (`lock.go:14-15`) — two beats of slack, not
+twenty minutes of certainty — and `Heartbeat`'s error is logged and never retried. **No
+duplicate `sync_jobs` row is required for two workers to rebuild one app.** This residual
+risk (no fencing, a slow/stalled-but-not-erroring heartbeat) is NOT fixed by the above and
+remains open.
 
 ### The steal path has the same grain mismatch as the parked sweep residual
 
@@ -1039,3 +1046,18 @@ row exists") is too kind: **the steal was never narrowed and was never named.**
 - The sweep lease is a lease, not a mutex: a sweep running longer than `sweepLeaseTTL` (5m)
   loses it silently and never learns, and its deferred compare-and-delete then no-ops against
   the new holder. Same unfenced shape as the worker lock, one level up.
+
+### DailyCatchupScheduler's watermark race at N instances (ADR-071)
+
+`check()` reads `LastRunDate` to gate whether to run, then runs the per-app sweep, then calls
+`ClaimRun` after the loop — deliberately claim-after, not claim-first (ADR-071). This closes
+the single-instance and normally-spaced-multi-instance cases, but NOT two instances both
+reading "not yet run today" and both entering the per-app loop before either calls
+`ClaimRun` within the same tick window. The bounded failure mode if that happens is a
+duplicate sweep for one day — `DuplicateActiveJobError` and the queue's lock manager absorb
+it downstream, so this is a tolerated harmless duplicate, not data corruption.
+
+Closing it fully needs the original spec's claim-first, rowcount-gated write PLUS a way to
+un-claim on partial failure (so one app's `DuplicateActiveJobError` or a mid-loop crash
+doesn't strand the rest of that night unretried) — out of scope for phase 1. Revisit if
+N-instance exactness (not just a tolerated duplicate) becomes a real requirement.

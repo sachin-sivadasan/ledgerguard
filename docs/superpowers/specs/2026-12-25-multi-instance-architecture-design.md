@@ -253,6 +253,32 @@ read-then-write watermark is no safer at N than `lastRunDate`.
 
 *Schema change — requires confirmation under CLAUDE.md §6.*
 
+> **Corrected 2026-12-25 (ADR-071).** Delivered as a read-then-write, not the
+> claim-first, rowcount-gated shape this paragraph called for:
+> `DailyCatchupScheduler.check()` reads `LastRunDate` to gate whether to run at all,
+> then runs the per-app sweep, then calls `ClaimRun` **after** the loop completes
+> (`daily_catchup_scheduler.go:150-192`). That ordering is deliberate and is NOT the
+> same tradeoff as the old in-memory `lastRunDate`: claiming first (this paragraph's
+> proposal) means one app's `DuplicateActiveJobError`, or the process dying mid-loop,
+> leaves the watermark advanced while other apps were never enqueued — and nothing
+> ever retries them that day. Claiming after means a partial run leaves the watermark
+> unclaimed, so a later tick the same day retries the whole night.
+>
+> This sentence's core claim — "a read-then-write watermark is no safer at N than
+> `lastRunDate`" — is still correct in one specific sense and should not be read as
+> fully refuted: the chosen shape does **not** close the race between two instances
+> both reading "not yet run today" and both entering the per-app loop before either
+> calls `ClaimRun`. What it buys instead is (1) correctness in the single-instance and
+> normally-spaced-multi-instance case, via the read-gate stopping every later tick, and
+> (2) a bounded, harmless failure mode if the race does occur — a duplicate sweep for
+> one day, absorbed by `DuplicateActiveJobError` and the queue's own lock manager
+> downstream, not data corruption. Full N-instance exactness would need this
+> paragraph's original claim-first, rowcount-gated write PLUS a way to un-claim on
+> partial failure, which was out of scope for this task; see `future.md`.
+> `TestCatchupDoesNotRunTwiceInOneDay` exercises only the single-instance,
+> repeated-tick case — three sequential `check()` calls cannot model two instances
+> racing within one tick window, and its comment was corrected to say so.
+
 ### 4.6 `sync_scheduler`
 
 Behind `if !cfg.Queue.Enabled` (`main.go:318-321`), dead on the live box because
@@ -422,6 +448,16 @@ Minimum: a `processed_webhooks (provider, delivery_id)` unique insert at handler
 and `updateUserPlanTier` moved into a transaction with `SELECT … FOR UPDATE`.
 
 *Schema change — requires confirmation under CLAUDE.md §6.*
+
+> **Corrected 2026-12-25 (ADR-072).** Delivered instead as a single
+> `UPDATE ... FROM (SELECT ...) ... RETURNING` statement
+> (`PostgresUserRepository.UpdatePlanTier`, `user_repository.go:110-145`) rather than a
+> transaction wrapping a `SELECT ... FOR UPDATE`. This is a better choice, not merely a
+> different one: a single statement gives Postgres the same row-serialization
+> guarantee a `SELECT ... FOR UPDATE` transaction would, with one round trip instead of
+> two and no explicit transaction lifecycle to manage. See ADR-072 for the one thing it
+> does NOT guarantee (the reported "previous" tier under a specific overlapping-write
+> race, which is informational only and not load-bearing for correctness).
 
 ### 4.13 Graceful shutdown
 

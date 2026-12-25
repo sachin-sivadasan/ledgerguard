@@ -2258,3 +2258,257 @@ per-screen native marker or a documented statement of scope, and both are produc
   bank statement, and wrong today: INR-only, an Indian holiday calendar misaligned with Shopify
   settlement, and no official API. Revisit if anything here ever becomes accounting-grade — at
   which point the settlement date is also needed, and that is not ingested.
+
+---
+
+## ADR-068: Boot refuses to serve on a migration failure or a schema behind the binary (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`cmd/server/main.go`'s `run()` used to `zap.L().Warn(...)` and continue when
+`migrator.Up()` failed, when the migrator itself failed to construct
+(`NewMigrator`), or — before this task's schema-version guard existed at
+all — when the applied schema was behind the binary. A process that never
+verified its own schema still booted green, serving its first real
+transaction-sync request only to fail on whatever migration shipped most
+recently. This is the exact shape of defect the whole-branch review's own
+"check which paths reach the guard" lesson is about: a guard that exists
+(the AST test pinning `migrator.Up()`/`VerifyVersion`) was built around two
+other bypasses that reached the same failure mode untested.
+
+### Decision
+
+A failed `migrator.Up()`, a failed `NewMigrator`, or a `*SchemaBehindError`
+from `VerifyVersion` all abort boot — `run()` returns the error rather than
+logging and continuing. `schema_boot_guard_test.go`
+(`TestMigrationFailureAbortsBootRatherThanWarning`) pins all three
+structurally, by parsing `main.go` as an AST rather than matching text, so a
+`return` sitting in a comment or a renamed error variable cannot fake a pass.
+
+### What stays a deliberate bypass, now logged
+
+Two paths still never run the guard at all, and that is kept rather than
+changed, because each reverses an earlier, separate decision:
+
+- **No database connection.** `main.go` already chooses to boot without a DB
+  (`"Server will start without database connection"`) so an operator can
+  still reach `/health` and the Revenue API on a host where Postgres is
+  unreachable. There is no schema to check against.
+- **`MigrationsPath` configured empty.** A valid deployment choice (e.g. a
+  read replica that never runs migrations itself).
+
+Neither used to leave any trace. Both now log at `zap.Error` ("schema guard
+did not run: ..."), so an operator reading logs from a host that never
+verified its schema sees something unusual, without reversing either
+pre-existing boot decision. `TestSchemaGuardBypassesAreLoggedAtError` pins
+this, also via AST (not a running-server test — `run()` opens real listeners
+and is impractical to exercise end-to-end for this).
+
+### Consequence
+
+`discoverErrVarForMethodCall` (the test's own AST helper) had a latent bug
+only surfaced by adding `NewMigrator` as a third pinned case: it assumed
+`Rhs[i]` lines up with `Lhs[i]`, which is false for a single call returning
+multiple values (`migrator, err := f()` is one `Rhs` entry feeding two `Lhs`
+slots). Fixed to use the last `Lhs` slot when `len(Rhs) == 1 <
+len(Lhs)` — the Go idiom this codebase and the standard library both follow
+for where the error lands.
+
+---
+
+## ADR-069: The schema-version comparison is `actual >= expected`, not `==` (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+ADR-068's boot guard needs to decide, on every boot, whether the applied
+schema is safe for this binary to run against. The naive comparison is
+equality: the binary expects version N, so refuse unless the applied
+version is exactly N.
+
+### Decision
+
+The comparison (`internal/infrastructure/persistence/schema_version.go`,
+`verifyVersion`) is `actual < expected` → refuse; anything else, including
+`actual > expected`, is accepted. Equivalently: **`actual >= expected`
+passes.**
+
+### Why
+
+A rolling deploy necessarily runs old binaries against a newer schema for
+the duration of the rollout — the migration that adds column N+1 is applied
+to the shared database before every replica has been swapped to the binary
+that reads it. Equality would make every still-rolling-out OLD replica
+refuse to serve the instant the new migration lands, which is the opposite
+of what a rolling deploy is for. `>=` catches the one case this guard
+exists for — **the binary ahead of the schema**, where it would read columns
+that do not exist yet — and tolerates the forward-compatible one — **the
+schema ahead of the binary**, which an old binary that does not know about
+the new column simply ignores.
+
+### Consequence
+
+`ExpectedSchemaVersion` must still be bumped in the same commit as the
+migration that introduces it (existing discipline, enforced by
+`TestExpectedSchemaVersionMatchesTheMigrationsOnDisk`), or the newly-shipped
+binary would itself look "ahead of schema" and refuse everywhere until the
+matching migration runs.
+
+---
+
+## ADR-070: One crash-recovery sweep lease name, not three (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`RecoverOnStartup`, the periodic `recoverStuckJobs`, and
+`recoverOrphanedPending` are three entry points into the same crash-recovery
+machinery. An earlier version gave each its own lease name ("startup",
+"periodic", "pending") so that `recoverStuckJobs` (holding "periodic") could
+call into `recoverOrphanedPending` (holding "pending") without
+self-deadlocking on its own lease.
+
+That made "one sweep at a time" actually mean "one sweep of each KIND at a
+time": container B's `RecoverOnStartup` ("startup" lease) could run
+concurrently with container A's ticker-driven `recoverStuckJobs` →
+`recoverOrphanedPending` ("periodic" + "pending" leases) — three different
+names, so none of the three `AcquireSweepLease` calls ever contended with
+each other across instances. Both passes re-enqueue the same `pending` rows
+off a `queuedJobIDs` snapshot taken before either sweep enqueues anything,
+which is exactly the double-enqueue this sweep exists to prevent.
+
+### Decision
+
+**One lease name, `sweepLeaseName = "recovery-sweep"`**
+(`internal/infrastructure/queue/recovery.go`), shared by every sweep entry
+point across every instance.
+
+### Consequence
+
+`recoverStuckJobsImpl` must NOT call the leased `recoverOrphanedPending`
+wrapper — holding the lease already, it would try to acquire the same name
+again and always decline. It calls `recoverOrphanedPendingImpl` directly.
+This also means a periodic tick mints exactly one correlation id for both
+halves of its work, rather than two unrelated ones that make the log trail
+across both sweeps harder to follow.
+
+---
+
+## ADR-071: The nightly catch-up claims its watermark AFTER the per-app loop, not before (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+`DailyCatchupScheduler.check()` reads the watermark (`LastRunDate`) before
+doing any work — mirroring `FXRateScheduler`'s `LatestRateDate` read — and
+only claims it (`ClaimRun`) once the per-app sweep (`enqueueAll`) has
+finished. The original spec (§"watermark write", lines 251–252) called for
+the opposite shape: a conditional `UPDATE ... WHERE last_run_date <
+$today` whose rowcount gates the loop, i.e. claim-then-run, and argued "a
+read-then-write watermark is no safer at N than `lastRunDate`" (the old
+in-memory field this replaced).
+
+**This is a deliberate deviation from the written spec, not a drift from
+it — the spec is corrected below, not the code.**
+
+### Decision
+
+Claim-AFTER-loop, read-before-loop (`daily_catchup_scheduler.go:150-192`):
+
+```
+LastRunDate (read, gates whether to run at all)
+  → enqueueAll (the per-app sweep)
+  → ClaimRun (write, after the loop completes)
+```
+
+### Why claim-then-run was rejected
+
+Claiming first (the spec's proposed shape) means one app's
+`DuplicateActiveJobError`, or this process dying partway through the loop,
+leaves the watermark advanced while other apps were never actually
+enqueued — and nothing would ever retry them that day, because the
+watermark already says "done". Claiming after means a partial run leaves
+the watermark unclaimed, so a LATER tick the same day (still passing the
+read-gate, since the watermark was never advanced) retries the whole night,
+including whatever app was blocked earlier.
+
+### What this shape does and does not buy at N instances
+
+It is true, as the spec's rejected text argued, that a plain read-then-write
+is not race-free at N>1: two instances can both read "not yet run today" and
+both proceed into `enqueueAll` before either calls `ClaimRun`. What this
+design actually buys is **narrower than full mutual exclusion**:
+
+- **It buys correctness of the common case** — a single instance, or N
+  instances on a normal schedule where ticks land minutes apart — because
+  the read-gate stops every tick after the first from re-running the sweep
+  for a day already claimed.
+- **It does NOT buy protection against two instances racing within the same
+  tick window.** `TestCatchupDoesNotRunTwiceInOneDay`
+  (`daily_catchup_watermark_test.go`) exercises three SEQUENTIAL `check()`
+  calls on one scheduler, which cannot model that race, and its comment has
+  been corrected (2026-12-25) to say so plainly rather than imply broader
+  coverage.
+- **The failure mode of the race, if it happens, is a duplicate sweep for
+  one day** — redundant `EnqueueCatchupSync` calls, not data corruption:
+  `DuplicateActiveJobError` and the queue's own lock manager are what make a
+  duplicate enqueue harmless downstream. `check()` already logs this
+  possibility ("this tick's enqueues may be a harmless duplicate race") when
+  `ClaimRun` reports `claimed == false`.
+- Closing the race fully would need the spec's original claim-first,
+  rowcount-gated shape PLUS a way to un-claim on partial failure (e.g. a
+  claimed-but-incomplete marker), which is more mechanism than this task's
+  scope. Recorded in `future.md` as a candidate if N-instance exactness ever
+  becomes a requirement rather than a tolerated harmless duplicate.
+
+### Consequence for the spec
+
+`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+§"watermark write" (lines 251–252) and §"transaction with SELECT ... FOR
+UPDATE" (line 422, see below) are corrected with a dated addendum rather
+than the code being changed to match them — both deviations are right on
+the merits, for the reasons above and in ADR-072.
+
+---
+
+## ADR-072: `updateUserPlanTier` uses a single `UPDATE ... FROM (SELECT ...) RETURNING`, not a transaction with `SELECT ... FOR UPDATE` (2026-12-25)
+
+**Status:** Accepted · **Spec:** `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+
+### Context
+
+The spec (line 422) called for `updateUserPlanTier` to move into an explicit
+transaction using `SELECT ... FOR UPDATE` to lock the row before updating
+it — the standard shape for "read a row, decide, then write it" under
+concurrent callers.
+
+### Decision
+
+Delivered instead as a single statement
+(`internal/infrastructure/persistence/user_repository.go:110-145`):
+`UPDATE ... FROM (SELECT ...) ... RETURNING`.
+
+### Why this is better, not just different
+
+A single statement gives Postgres the same row-lock guarantee a
+transaction with `SELECT ... FOR UPDATE` would, for free — there is no
+window between a `SELECT` and a later `UPDATE` for another writer to land
+in, because there is only one round trip and one statement for Postgres to
+serialize. It removes:
+
+- the need to manage an explicit transaction (`BEGIN`/`COMMIT`/`ROLLBACK`)
+  for what is, in the end, one conditional write;
+- a second round trip to the database;
+- the class of bug where the transaction's isolation level or an early
+  `return` forgets to `COMMIT`/`ROLLBACK` on some path.
+
+### Consequence for the spec
+
+Corrected in `docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`
+§line 422 with a dated addendum rather than rewriting `user_repository.go`
+to match the original, inferior shape.

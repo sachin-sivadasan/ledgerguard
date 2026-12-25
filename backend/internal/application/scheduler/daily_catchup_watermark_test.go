@@ -30,6 +30,16 @@ type fakeClaimCall struct {
 	claimed bool
 }
 
+// LastRunDate mirrors ClaimRun's own stored-date semantics: ok=false means
+// this scheduler has never claimed a run; otherwise the most recently
+// claimed date is returned.
+func (f *fakeRunClaimer) LastRunDate(_ context.Context, name string) (time.Time, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.stored[name]
+	return d, ok, nil
+}
+
 func (f *fakeRunClaimer) ClaimRun(_ context.Context, name string, runDate time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -99,12 +109,18 @@ func TestCatchupRunsAfterAMissedHour(t *testing.T) {
 }
 
 // Two ticks landing on the same UTC day — whether from this instance's own
-// ticker firing twice, or (the scenario this phase of work is actually
-// about) two separate instances both waking up around the target hour —
-// must result in the watermark being claimed exactly ONCE for that day.
-// ClaimRun's own conditional UPDATE is what decides the second comer loses;
-// this pins that the scheduler actually asks it rather than trusting its own
-// state.
+// ticker firing twice, or two separate instances both waking up around the
+// target hour — must result in the per-app sweep running exactly ONCE for
+// that day, not once per tick.
+//
+// This asserts on enqueuer.enqueued (the thing that actually costs Partner
+// API quota and worker-pool capacity), NOT on how many times ClaimRun
+// reported success. A fake's own claimed-once bookkeeping is a property of
+// the fake, not of the scheduler: an earlier version of this test asserted
+// successfulClaims()==1 and passed even while check() ran enqueueAll
+// unconditionally on every tick, because nothing here read the watermark
+// before doing the work. The second tick must be stopped by
+// check()'s own LastRunDate read, before enqueueAll is ever called.
 func TestCatchupDoesNotRunTwiceInOneDay(t *testing.T) {
 	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
 	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App", TrackingEnabled: true}
@@ -117,7 +133,14 @@ func TestCatchupDoesNotRunTwiceInOneDay(t *testing.T) {
 	s.check(context.Background()) // tick (or instance) #1
 	s.now = func() time.Time { return time.Date(2026, 12, 24, 3, 15, 0, 0, time.UTC) }
 	s.check(context.Background()) // tick (or instance) #2, same calendar day
+	s.now = func() time.Time { return time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC) }
+	s.check(context.Background()) // tick #3, much later the same day
 
+	if got := len(enqueuer.enqueued); got != 1 {
+		t.Fatalf("the per-app sweep ran %d times (enqueued=%v) across 3 same-day ticks, want exactly 1 — "+
+			"the watermark read must stop every tick after the first from calling enqueueAll at all",
+			got, enqueuer.enqueued)
+	}
 	if got := claimer.successfulClaims(); got != 1 {
 		t.Fatalf("the watermark was successfully claimed %d times for one day, want exactly 1 (total attempts: %d)",
 			got, len(claimer.calls))
@@ -131,6 +154,12 @@ type claimOrderClaimer struct {
 	enqueuer           *orderTrackingEnqueuer
 	calledAtAttemptNum int
 	called             bool
+}
+
+// LastRunDate always reports "never run" — this fake exists only to pin
+// claim ORDER relative to the per-app loop, not watermark-gating behaviour.
+func (c *claimOrderClaimer) LastRunDate(_ context.Context, _ string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (c *claimOrderClaimer) ClaimRun(_ context.Context, _ string, _ time.Time) (bool, error) {

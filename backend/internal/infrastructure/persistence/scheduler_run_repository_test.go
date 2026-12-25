@@ -40,3 +40,25 @@ func TestClaimRunReportsClaimedFromRowsAffected(t *testing.T) {
 		t.Error("ClaimRun does not derive claimed from tag.RowsAffected() == 1")
 	}
 }
+
+// LastRunDate is the watermark READ the scheduler must use to gate a tick
+// BEFORE doing any work — see daily_catchup_scheduler.go's check(). Without
+// a real SELECT against the table (and a real ok=false on no rows, not a
+// swallowed error), the scheduler has nothing to read before the loop, and
+// the only remaining gate is the hourly floor, which lets a sweep run on
+// every tick for the rest of the day.
+func TestLastRunDateReadsFromSchedulerRunsAndTreatsNoRowsAsNeverRun(t *testing.T) {
+	src := readRepoSource(t, "scheduler_run_repository.go")
+	body := funcBody(t, src, "LastRunDate")
+
+	if !strings.Contains(body, "SELECT last_run_date FROM scheduler_runs WHERE name = $1") {
+		t.Error("LastRunDate does not SELECT last_run_date FROM scheduler_runs WHERE name = $1")
+	}
+	if !strings.Contains(body, "pgx.ErrNoRows") {
+		t.Error("LastRunDate does not check for pgx.ErrNoRows — a scheduler that has never run " +
+			"must come back as ok=false, not as an error that aborts the caller's tick")
+	}
+	if !strings.Contains(body, "return time.Time{}, false, nil") {
+		t.Error("LastRunDate's no-rows case does not return ok=false with a nil error")
+	}
+}

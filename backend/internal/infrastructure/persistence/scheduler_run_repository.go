@@ -2,9 +2,11 @@ package persistence
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -16,6 +18,27 @@ type PostgresSchedulerRunRepository struct {
 
 func NewPostgresSchedulerRunRepository(pool *pgxpool.Pool) *PostgresSchedulerRunRepository {
 	return &PostgresSchedulerRunRepository{pool: pool}
+}
+
+// LastRunDate is the watermark READ, mirroring FXRateScheduler's
+// LatestRateDate (fx_rate_repository.go): the caller reads this BEFORE doing
+// any work, so a tick that finds today's date already claimed can skip the
+// work entirely instead of relying on ClaimRun's write-side result — which
+// is made only AFTER the work, and tells a caller nothing about whether to
+// start it.
+//
+// ok=false means this scheduler has never completed a run, not an error.
+func (r *PostgresSchedulerRunRepository) LastRunDate(ctx context.Context, name string) (lastRunDate time.Time, ok bool, err error) {
+	const query = `SELECT last_run_date FROM scheduler_runs WHERE name = $1`
+
+	var d time.Time
+	if err := r.pool.QueryRow(ctx, query, name).Scan(&d); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, fmt.Errorf("last run date for %q: %w", name, err)
+	}
+	return d.UTC(), true, nil
 }
 
 // ClaimRun tries to advance the named scheduler's watermark to runDate and

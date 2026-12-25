@@ -1118,3 +1118,13 @@ race this file otherwise tracks. The consequence is a bookkeeping one: the accou
 with two `IsDemo` rows instead of the one `Enable`'s doc comment ("replacing any existing
 one") promises, and `FindDemoApp` returns whichever one `FindByPartnerAccountID` lists first.
 Low value to fix (demo mode is single-user, low-concurrency by nature) — parked, not built.
+
+### `QUEUE_ENABLED=false` no longer boots — decided, not discovered
+
+Recorded 2026-12-25 as an addendum to ADR-073. Listed here too because the
+consequence is operational rather than architectural: **Redis is now a hard
+dependency for syncing.** With Redis down the backend serves normally and does no
+syncing at all, rather than falling back to an unlocked rebuild.
+
+If a future deployment needs to run without Redis, this is the decision to
+revisit — not a bug to fix at the call site.

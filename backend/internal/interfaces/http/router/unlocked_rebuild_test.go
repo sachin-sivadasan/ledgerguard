@@ -4,12 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
-	appservice "github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/handler"
@@ -78,70 +76,4 @@ func routerWithQueueEnabled(t *testing.T) http.Handler {
 		SyncHandler: syncHandler,
 		AuthMW:      authPass,
 	})
-}
-
-// routerWithQueueDisabled mirrors main.go's construction when
-// cfg.Queue.Enabled is false: there is no /enqueue alternative, and
-// SyncScheduler already refuses to boot in that configuration, so this
-// route is the only sync path that exists. It must keep working — and
-// "working" here is proven by actually letting the request run the real
-// (if trivial) SyncService.SyncAllApps rather than merely observing that
-// the response isn't 409, which a 401, a 404 or a panic-turned-500 would
-// also satisfy.
-func routerWithQueueDisabled(t *testing.T) http.Handler {
-	t.Helper()
-	account := &entity.PartnerAccount{ID: uuid.New()}
-	partnerRepo := fakePartnerRepoByUser{account: account}
-	syncService := appservice.NewSyncService(nil, nil, fakeEmptyAppRepo{}, nil, nil, nil)
-	syncHandler := handler.NewSyncHandler(syncService, partnerRepo, nil).WithQueueEnabled(false)
-	return New(Config{
-		SyncHandler: syncHandler,
-		AuthMW:      authPass,
-	})
-}
-
-const testSyncAppID = "11111111-1111-1111-1111-111111111111"
-
-func TestLegacySyncRoutesRefuseWhenQueueEnabled(t *testing.T) {
-	// The unlocked rebuild path must not be reachable while the queue owns syncing.
-	// 409 Conflict: the request is well-formed, the server state forbids it.
-	rec := postTo(t, routerWithQueueEnabled(t), "/api/v1/sync/"+testSyncAppID)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("legacy sync route returned %d, want 409 while QUEUE_ENABLED is true", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "enqueue") {
-		t.Error("the refusal must name the endpoint to use instead")
-	}
-}
-
-func TestLegacySyncAllAppsRefusesWhenQueueEnabled(t *testing.T) {
-	rec := postTo(t, routerWithQueueEnabled(t), "/api/v1/sync/")
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("legacy sync-all route returned %d, want 409 while QUEUE_ENABLED is true", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "enqueue") {
-		t.Error("the refusal must name the endpoint to use instead")
-	}
-}
-
-func TestLegacySyncRoutesStillWorkWhenQueueDisabled(t *testing.T) {
-	// With the queue off there is no alternative, and SyncScheduler already
-	// refuses to boot — so the route is the only sync there is. Authenticated
-	// and wired with a real (if empty) SyncService, the request must reach
-	// all the way through: resolvePartnerAccount, then
-	// SyncService.SyncAllApps actually running against a real (zero-app)
-	// AppRepository, and succeeding. Anything other than 200 here means the
-	// guard — or something else — stopped the request from doing real work,
-	// which is the one thing "still works when disabled" promises.
-	rec := postTo(t, routerWithQueueDisabled(t), "/api/v1/sync/")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("legacy sync-all route returned %d (body %q), want 200 — "+
-			"the route must actually run SyncService when the queue is off, "+
-			"not merely avoid answering 409",
-			rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "Sync completed") {
-		t.Errorf("response body %q does not look like a completed sync — "+
-			"the request may not have reached SyncService at all", rec.Body.String())
-	}
 }

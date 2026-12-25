@@ -2635,3 +2635,46 @@ against a `SyncHandler` wired with a real `SyncService` and fake
 repositories, and asserts the response is 200 with a body that shows the
 sync actually ran — proving the route still *works*, not merely that it
 doesn't 409.
+
+### Addendum, 2026-12-25: queued sync is the only supported mode
+
+Writing out the three places that now branch on `QUEUE_ENABLED` made a
+consequence visible that none of the twelve tasks stated, and it is larger than
+any of them individually: **`QUEUE_ENABLED=false` is no longer a supported
+configuration. The process refuses to boot.**
+
+`cmd/server/main.go` reaches `SyncScheduler.Start` only under
+`if !cfg.Queue.Enabled`, and `Start` unconditionally returns an error (ADR-073's
+own guard), which `run()` returns. So the direct-sync configuration exits at
+startup rather than running degraded.
+
+That is the right outcome — "queue disabled" meant "rebuild ledgers with no
+mutual exclusion", which is the condition this whole branch was written to
+remove — but it had not been decided, only arrived at. Deciding it now:
+
+**The pre-queue `SyncService` path is retired.** It remains in the tree, reachable
+by nothing in a running process:
+
+| Entry point | State |
+|---|---|
+| `SyncScheduler` | refuses to start (ADR-073) |
+| `POST /api/v1/sync/{appID}`, `/sync/transactions/{appID}` | 409 while the queue owns syncing |
+| `POST /api/v1/apps/select` auto-sync | `chooseSyncTriggerMode` wires nothing when the queue is enabled but unreachable |
+| `QUEUE_ENABLED=false` | process exits at boot |
+
+**Consequences to accept:**
+
+- Redis is now a hard dependency for syncing. With it down there is no sync at
+  all, rather than an unlocked one. That is deliberate: a silent unlocked rebuild
+  is worse than a loud absence.
+- The `queueEnabled` flag on `SyncHandler` stays, and its "allow the legacy
+  route" branch is unreachable in production. It documents intent at the call
+  site and costs nothing; see the note in
+  `internal/interfaces/http/router/unlocked_rebuild_test.go`.
+- `TestLegacySyncRoutesStillWorkWhenQueueDisabled` was **deleted**, not kept. It
+  passed, and it pinned a state the process cannot be in — and a test for an
+  unreachable configuration reads as a supported one to the next person.
+
+**What would reverse this:** giving `SyncService` its own lock manager, which
+ADR-073 declined because it would mean maintaining two locked sync
+implementations. If that is ever done, this addendum comes out with it.

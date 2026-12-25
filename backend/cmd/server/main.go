@@ -353,11 +353,20 @@ func run() error {
 		// queue's locked path for the same app. QueueOwnsSync is a required
 		// argument precisely so this cannot be forgotten.
 		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo,
-			handler.QueueOwnsSync(cfg.Queue.Enabled))
+			handler.QueueOwnsSync(cfg.Queue.OwnsSync))
 		zap.L().Info("Sync handler initialized")
 
-		// Initialize and start scheduler (skip if queue-based sync is enabled)
-		if !cfg.Queue.Enabled {
+		// Initialize and start scheduler (skip if queue-based sync owns
+		// syncing for this deployment, or if this process runs the queue's
+		// worker pools itself). SyncScheduler.Start always errors (ADR-073 —
+		// SyncService has no lock manager), so reaching the call below is
+		// fatal at boot: this condition must therefore be true (skip) for
+		// EVERY config where something else already handles sync, including
+		// a future ROLE=api process with OwnsSync=true, RunsWorkers=false —
+		// keying this on RunsWorkers alone would call Start() for exactly
+		// that config and crash it at boot, which is the defect this task
+		// exists to remove.
+		if !cfg.Queue.OwnsSync && !cfg.Queue.RunsWorkers {
 			syncScheduler = scheduler.NewSyncScheduler(syncService, partnerRepo)
 			if err := syncScheduler.Start(ctx); err != nil {
 				return err
@@ -940,7 +949,7 @@ func run() error {
 	var fxRateScheduler *scheduler.FXRateScheduler
 	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
 
-	if cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
+	if cfg.Queue.RunsWorkers && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
 		progressTracker := queue.NewProgressTracker(redisClient, syncJobRepo, 2*time.Second, 30*time.Second)
 		processorRegistry := queue.NewProcessorRegistry()

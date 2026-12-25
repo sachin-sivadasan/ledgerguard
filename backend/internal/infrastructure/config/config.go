@@ -80,7 +80,24 @@ type RedisConfig struct {
 }
 
 type QueueConfig struct {
-	Enabled               bool   `yaml:"enabled"`
+	// Enabled is a deprecated alias: QUEUE_ENABLED keeps setting both OwnsSync
+	// and RunsWorkers below for backward compatibility (there is a live .env
+	// on Hetzner that sets it), and this field itself is still read by the
+	// two call sites that do not yet need the role split. Prefer OwnsSync /
+	// RunsWorkers in new code.
+	Enabled bool `yaml:"enabled"`
+
+	// OwnsSync says whether the queue — not the legacy in-process
+	// SyncScheduler/SyncHandler path — owns syncing for this deployment.
+	// A process can have OwnsSync=true while RunsWorkers=false (e.g. a
+	// future ROLE=api instance): it must refuse the legacy sync routes
+	// without itself running worker pools.
+	OwnsSync bool `yaml:"owns_sync"`
+
+	// RunsWorkers says whether this process should start the queue's worker
+	// pools and recovery service. Independent of OwnsSync so a non-worker
+	// process can still defer to the queue for sync ownership.
+	RunsWorkers           bool   `yaml:"runs_workers"`
 	NumWorkers            int    `yaml:"num_workers"`
 	FullSyncWorkers       int    `yaml:"full_sync_workers"`
 	RecoveryInterval      string `yaml:"recovery_interval"`       // e.g. "10m"
@@ -179,6 +196,8 @@ func Load(configPath string) (*Config, error) {
 		},
 		Queue: QueueConfig{
 			Enabled:               false,
+			OwnsSync:              false,
+			RunsWorkers:           false,
 			NumWorkers:            3,
 			FullSyncWorkers:       1,
 			RecoveryInterval:      "10m",
@@ -382,9 +401,24 @@ func applyEnvOverrides(cfg *Config) {
 	// happened to hold.
 	applyWebhookEnv(cfg)
 
-	// Queue
+	// Queue. QUEUE_ENABLED is the existing operator-facing switch and keeps
+	// setting all three fields, so a deployment that only ever set this var
+	// (there is a live one on Hetzner) does not change behaviour from this
+	// split alone. QUEUE_OWNS_SYNC / QUEUE_RUNS_WORKERS let a process set the
+	// two meanings independently — applied after, so they can override the
+	// alias — which one boolean could not express (ROLE=api needs
+	// OwnsSync=true, RunsWorkers=false).
 	if v := os.Getenv("QUEUE_ENABLED"); v != "" {
-		cfg.Queue.Enabled = v == "true" || v == "1"
+		b := v == "true" || v == "1"
+		cfg.Queue.Enabled = b
+		cfg.Queue.OwnsSync = b
+		cfg.Queue.RunsWorkers = b
+	}
+	if v := os.Getenv("QUEUE_OWNS_SYNC"); v != "" {
+		cfg.Queue.OwnsSync = v == "true" || v == "1"
+	}
+	if v := os.Getenv("QUEUE_RUNS_WORKERS"); v != "" {
+		cfg.Queue.RunsWorkers = v == "true" || v == "1"
 	}
 	if v := os.Getenv("QUEUE_NUM_WORKERS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {

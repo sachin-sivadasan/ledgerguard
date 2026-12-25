@@ -909,3 +909,19 @@ repeatedly — a repository method with no caller, an endpoint with no client, a
 with no call site, a redaction on a dead path. A function reached only by its own tests reads
 as production wiring to anyone grepping for it. Either wire it or delete it with its tests;
 leaving it is the option that looks like neither decision was made.
+
+### Public `/health` discloses the healthy-path schema version
+
+`backend/internal/interfaces/http/handler/health.go:92` (the `default:` branch of the
+schema switch) still sets `resp.Schema = "migrated (v%d)"` on the 200 path, and `/health`
+is unauthenticated and publicly reachable (mounted outside every auth group at
+`router.go:144`, proxied by the shared nginx at `location /`). Task 6 (multi-instance
+phase 1, 2026-12-25) added a 503 "schema behind binary" case for the unhealthy path and
+deliberately kept that new case's public body free of version numbers and the word
+"behind" — but left this pre-existing healthy-path disclosure untouched, as directed by
+the task brief: narrowing it is a separate change with its own monitoring consequences
+(an operator or alert that currently scrapes `schema: "migrated (vN)"` from `/health`
+would need a different source once it's removed).
+
+Not fixed here. If it gets picked up, check what (if anything) reads the version off the
+public healthy-path response before removing it.

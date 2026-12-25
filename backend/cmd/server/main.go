@@ -96,12 +96,25 @@ func run() error {
 			if err != nil {
 				zap.L().Warn("failed to initialize migrator", zap.Error(err))
 			} else {
-				if err := migrator.Up(); err != nil {
-					zap.L().Warn("failed to run migrations", zap.Error(err))
-				} else {
-					zap.L().Info("Database migrations applied successfully")
+				migrateErr := migrator.Up()
+				var verifyErr error
+				if migrateErr == nil {
+					verifyErr = migrator.VerifyVersion(ctx)
 				}
 				migrator.Close()
+
+				// A failed Up() or a schema still behind the binary after
+				// Up() means this process cannot safely serve: it would
+				// boot green and fail only on whatever shipped most
+				// recently (the defect this guard exists to close). Both
+				// are returned from run(), not logged-and-continued.
+				if migrateErr != nil {
+					return fmt.Errorf("failed to run migrations: %w", migrateErr)
+				}
+				if verifyErr != nil {
+					return fmt.Errorf("refusing to serve: %w", verifyErr)
+				}
+				zap.L().Info("Database migrations applied successfully")
 			}
 		}
 	}

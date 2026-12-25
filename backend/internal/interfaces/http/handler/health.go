@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 )
 
 type DBChecker interface {
@@ -86,6 +90,20 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 				case dirty:
 					resp.Status = "degraded"
 					resp.Schema = fmt.Sprintf("dirty at version %d", version)
+					statusCode = http.StatusServiceUnavailable
+				case version < persistence.ExpectedSchemaVersion:
+					// The schema is clean but behind the binary: a sync
+					// re-run won't fix it and serving would fail on
+					// whatever shipped most recently. /health is
+					// unauthenticated and publicly reachable (router.go,
+					// proxied by nginx at `location /`), so the public body
+					// stays status-only — no version numbers, no "behind"
+					// wording — and the expected-vs-actual pair goes to the
+					// log instead, where only operators can see it.
+					zap.L().Error("schema behind binary",
+						zap.Int64("expected", persistence.ExpectedSchemaVersion),
+						zap.Int64("actual", version))
+					resp.Status = "degraded"
 					statusCode = http.StatusServiceUnavailable
 				default:
 					resp.Schema = fmt.Sprintf("migrated (v%d)", version)

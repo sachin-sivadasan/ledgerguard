@@ -1481,7 +1481,7 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] The existing `partner_api_rate_limit_wait_seconds_total` metric (task 8) stays
       continuous — same CounterVec, same `partner_org_id` label, same `"unknown"` fallback
       (`TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`).
-- [x] All eight decisions recorded in ADR-061, with the brief's default taken for each.
+- [x] All eight decisions recorded in ADR-079, with the brief's default taken for each.
 - [x] Mutations (a) fail-open, (b) per-instance bucket, (c) dropped 429 penalty — each made
       its named test fail with a message naming the defect; all reverted, `git diff`
       byte-identical to pre-mutation.

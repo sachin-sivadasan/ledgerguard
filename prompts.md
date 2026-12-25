@@ -2586,12 +2586,12 @@ fail-open, per-instance bucket, dropped 429 penalty.
 `RateLimitPenalizer` type assertion. Wire `main.go` to install the Redis limiter whenever
 `redisClient != nil`, passing the SAME `RateLimitWaitSeconds` CounterVec the in-process path
 already used, so the metric stays continuous. Take the brief's stated default for each of
-the eight decisions unless the code says otherwise; record all eight in ADR-061
+the eight decisions unless the code says otherwise; record all eight in ADR-079
 (`DECISIONS.md`). Write `miniredis`-backed tests proving the shared budget (two
 `*redis.Client` connections to one `miniredis`), fail-closed behavior, the fleet-wide 429
 penalty, and the empty-org / 429 wiring at `executeWithRetry`. Run and revert three
 mutations against named tests, with verbatim failure messages. Update `TEST_PLAN.md`,
 `IMPLEMENTATION_LOG.md`, `verification.md` per the pre-commit checklist.
 
-See `DECISIONS.md` ADR-061, `TEST_PLAN.md` "Task 10", and
+See `DECISIONS.md` ADR-079, `TEST_PLAN.md` "Task 10", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-report.md` for the full report.

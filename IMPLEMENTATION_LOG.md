@@ -6160,7 +6160,7 @@ correctness barrier to running a second `worker` instance, not a throughput feat
   `WithRedisRateLimiterMetric` — the same CounterVec the in-process path already reports to,
   so `partner_api_rate_limit_wait_seconds_total` (task 8) is continuous across the switch.
 
-**Eight decisions recorded in ADR-061** (`DECISIONS.md`): all eight took the brief's stated
+**Eight decisions recorded in ADR-079** (`DECISIONS.md`): all eight took the brief's stated
 default — fail closed on a Redis error, fleet-global burst, full initial fill, Lua
 wait-until with a single sleep (not a poll loop), fleet-wide 429 penalty, empty org id
 falls back to one shared bucket (covered for both limiter kinds), rate/burst supplied

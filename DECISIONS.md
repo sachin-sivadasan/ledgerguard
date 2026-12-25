@@ -3039,7 +3039,7 @@ See `future.md` ("~~FullSyncDuration is write-only on worker and permanently emp
 api~~ — FIXED 2026-12-26") and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md`.
 
-### ADR-061: The Shopify Partner API rate limiter moves to Redis, fleet-wide per org
+## ADR-079: The Shopify Partner API rate limiter moves to Redis, fleet-wide per org
 
 **Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the correctness prerequisite for
 a second `worker` instance (multi-instance phase 2/3, task 10)

@@ -1265,7 +1265,7 @@ is unaffected.
 
 ## Partner API rate limiter: request-count accounting, no per-org rate override (2026-12-26, task 10)
 
-ADR-061 moved the Shopify Partner API rate limiter to a fleet-wide Redis bucket (decision 8:
+ADR-079 moved the Shopify Partner API rate limiter to a fleet-wide Redis bucket (decision 8:
 request count, not Shopify's GraphQL "cost" points — nothing in this codebase reads or
 tracks that today). Real cost-based accounting, and a per-org rate override table (decision
 7 made this cheap to add later — rate/burst are already passed per-call, not baked into

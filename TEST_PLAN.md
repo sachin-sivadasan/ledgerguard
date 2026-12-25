@@ -2040,7 +2040,7 @@ discovering them).
 
 ### Task 10: Redis Partner API rate limiter, fleet-wide per org (2026-12-26)
 
-See ADR-061 (`DECISIONS.md`) for the eight decisions and
+See ADR-079 (`DECISIONS.md`) for the eight decisions and
 `internal/infrastructure/external/partner_rate_limiter.go` /
 `partner_rate_limiter_test.go`.
 

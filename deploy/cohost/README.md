@@ -132,7 +132,7 @@ harmless no-op (running re-append before first install, where there is nothing t
 strip). Worse: **the strip itself is only safe when the markers in the live file are
 exactly one well-paired `BEGIN`/`END` set.** If a previous append went wrong and left the
 live file with unbalanced markers — e.g. `BEGIN`, a real checkoutmate line, `BEGIN`,
-`END` — `sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d'` deletes from the **first**
+`END` — `sed '/^# BEGIN ledgerguard[[:space:]]*$/,/^# END ledgerguard[[:space:]]*$/d'` deletes from the **first**
 `BEGIN` through the **only** `END` it finds, silently swallowing the real checkoutmate
 line sitting between the two `BEGIN`s. No error, no non-zero exit, nothing visible in the
 grep output that follows — the stripped copy the collision greps run against never saw
@@ -145,8 +145,8 @@ just to pick a branch.
 **Preflight — run this first, every time, before 4a/4c or the re-append procedure:**
 ```bash
 LIVE=/opt/checkoutmate/deploy/nginx.conf
-begin_n=$(grep -c '^# BEGIN ledgerguard$' "$LIVE")
-end_n=$(grep -c '^# END ledgerguard$' "$LIVE")
+begin_n=$(grep -c '^# BEGIN ledgerguard[[:space:]]*$' "$LIVE")
+end_n=$(grep -c '^# END ledgerguard[[:space:]]*$' "$LIVE")
 echo "BEGIN markers: $begin_n"
 echo "END markers:   $end_n"
 
@@ -154,8 +154,8 @@ if [ "$begin_n" -eq 0 ] && [ "$end_n" -eq 0 ]; then
   echo "VERDICT: FIRST INSTALL -- nothing of LedgerGuard's is in the live file yet."
   echo "  -> run the 'First install' greps below (plain, directly against \$LIVE)."
 elif [ "$begin_n" -eq 1 ] && [ "$end_n" -eq 1 ] \
-  && [ "$(grep -n '^# BEGIN ledgerguard$' "$LIVE" | head -1 | cut -d: -f1)" \
-     -lt "$(grep -n '^# END ledgerguard$' "$LIVE" | head -1 | cut -d: -f1)" ]; then
+  && [ "$(grep -n '^# BEGIN ledgerguard[[:space:]]*$' "$LIVE" | head -1 | cut -d: -f1)" \
+     -lt "$(grep -n '^# END ledgerguard[[:space:]]*$' "$LIVE" | head -1 | cut -d: -f1)" ]; then
   echo "VERDICT: RE-APPEND -- exactly one well-paired marker set; the strip is safe."
   echo "  -> run the 'Re-append / update' procedure below."
 else
@@ -177,12 +177,31 @@ fi
 Read the verdict, not just the two numbers — the script's job is to tell you what to do
 next, not to make you interpret `begin_n`/`end_n` yourself.
 
+**This is manual discipline, not a technical gate.** Nothing stops you appending without
+running the preflight; no hook, no CI check, nothing on the box enforces it. The repo's
+`TestNginxConfHasPairedLedgerguardMarkers` guards only the template in this repo, which
+is not the file any of this operates on. The live file cannot be checked from the repo
+at all, so these commands are the whole of the protection.
+
+**If the verdict and a later grep disagree, trust the grep and stop.** The marker match
+tolerates trailing whitespace (`[[:space:]]*$`), but a marker that has been reflowed,
+re-indented, or had a character changed stops matching entirely — and then the preflight
+says FIRST INSTALL while LedgerGuard's block is in fact still present. The first-install
+greps run against the unmodified live file and will hit on that stale block's body, which
+is the inconsistency to act on: a FIRST INSTALL verdict followed by grep hits means the
+markers are damaged, not that checkoutmate has a collision. Repair the markers by hand
+and re-run the preflight.
+
 **Back up the live file before any mutation below** — there is currently no way to
 undo the `cp` in either branch once it has run:
 ```bash
-cp /opt/checkoutmate/deploy/nginx.conf /opt/checkoutmate/deploy/nginx.conf.bak-$(date +%s)
+cp /opt/checkoutmate/deploy/nginx.conf /opt/checkoutmate/deploy/nginx.conf.bak-$(date +%s)-$$
 ```
-Restore with `cp /opt/checkoutmate/deploy/nginx.conf.bak-<timestamp> /opt/checkoutmate/deploy/nginx.conf && docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload`.
+The `$$` (shell PID) is there because `date +%s` has one-second resolution: two runs
+inside the same second would otherwise overwrite the same backup file, silently losing
+the earlier one — which is the state you most want to keep if the first attempt is what
+went wrong.
+Restore with `cp /opt/checkoutmate/deploy/nginx.conf.bak-<timestamp>-<pid> /opt/checkoutmate/deploy/nginx.conf && docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload`. List the backups with `ls -lt /opt/checkoutmate/deploy/nginx.conf.bak-*` and take the newest that predates the change you are undoing.
 
 **First install** (preflight said FIRST INSTALL): run the three greps
 directly against `/opt/checkoutmate/deploy/nginx.conf`, unmodified. Any hit here can only
@@ -226,7 +245,7 @@ and run the same three greps against the stripped copy instead:
 ```bash
 # Produces a copy of checkoutmate's real config with LedgerGuard's own previously
 # appended block removed, WITHOUT touching the real file yet.
-sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' \
+sed '/^# BEGIN ledgerguard[[:space:]]*$/,/^# END ledgerguard[[:space:]]*$/d' \
   /opt/checkoutmate/deploy/nginx.conf > /tmp/checkoutmate-nginx-stripped.conf
 
 grep -n 'resolver' /tmp/checkoutmate-nginx-stripped.conf
@@ -243,11 +262,18 @@ check that would have caught the Critical if that gate were ever wrong or skippe
 compares how many lines the strip actually removed against how many lines LedgerGuard's
 own block is supposed to be, so a strip that ate more than LedgerGuard's block is visible
 **before** the real file is overwritten, not after.
+`expected` is measured from **this repo's current** `nginx-ledgerguard.conf`, not from
+the version last deployed to the box. If the template has been edited since the last
+append — which a routine update is — a legitimate re-append reports a mismatch and
+stops. That is a false STOP, not a false pass, so it fails in the safe direction: read
+the two numbers, confirm the difference is the template edit you just made, and
+proceed deliberately rather than treating the check as broken.
+
 ```bash
 orig_lines=$(wc -l < /opt/checkoutmate/deploy/nginx.conf)
 stripped_lines=$(wc -l < /tmp/checkoutmate-nginx-stripped.conf)
 removed=$((orig_lines - stripped_lines))
-expected=$(sed -n '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/p' \
+expected=$(sed -n '/^# BEGIN ledgerguard[[:space:]]*$/,/^# END ledgerguard[[:space:]]*$/p' \
   /opt/ledgerguard/deploy/cohost/nginx-ledgerguard.conf | wc -l)
 echo "removed=$removed expected=$expected"
 if [ "$removed" -ne "$expected" ]; then

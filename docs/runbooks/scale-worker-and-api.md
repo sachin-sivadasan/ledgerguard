@@ -195,7 +195,7 @@ preflight first** (counts the live file's `BEGIN`/`END` markers and tells
 you which branch applies); it should report RE-APPEND here, and if it
 instead reports STOP, resolve that before doing anything else. Only then
 run §4d's marker-strip-then-grep procedure (`sed
-'/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' ... | grep ...`), including
+'/^# BEGIN ledgerguard[[:space:]]*$/,/^# END ledgerguard[[:space:]]*$/d' ... | grep ...`), including
 its backup step and its post-strip sanity check (removed-lines vs.
 expected-block-size) before the `cp` that overwrites the live file — not a
 plain grep against the live file: a plain grep would hit on LedgerGuard's

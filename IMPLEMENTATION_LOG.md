@@ -6501,3 +6501,72 @@ Files: `deploy/cohost/nginx-ledgerguard.conf`, `deploy/cohost/README.md`,
 
 Full report:
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix2-report.md`.
+
+## Task 12 fix 3 (2026-12-26) — unguarded live-file strip (Critical) + operator-memory branch selection (Important)
+
+**Critical.** `TestNginxConfHasPairedLedgerguardMarkers` only guards THIS repo's template
+(`nginx-ledgerguard.conf`), not the live file the re-append `sed` actually strips
+(`/opt/checkoutmate/deploy/nginx.conf`, not in this repo, unreachable from here). On BSD
+sed, an unbalanced live file (`BEGIN`, a real checkoutmate line, `BEGIN`, `END` —  the
+realistic "previous botched append" shape) makes `sed '/^# BEGIN ledgerguard$/,/^# END
+ledgerguard$/d'` delete from the first `BEGIN` through the only `END`, silently
+swallowing the real checkoutmate line in between. No error, no non-zero exit, nothing in
+the grep output; the stripped copy the collision greps run against never saw the lost
+line, and the subsequent `cp` commits the loss to checkoutmate's production config.
+Reproduced locally in fixtures (see task-12-fix3-report.md) — the real line vanishes with
+a clean exit code.
+
+**Important.** Which §4d branch to run (first-install vs. re-append) was operator memory,
+not a check — running first-install after the block was already appended restores the
+cry-wolf behaviour Task 12 fix 2 fixed; running re-append before first install is a
+harmless no-op but still relied on the operator remembering which case they were in.
+
+**Fix — one preflight, both findings.** Added a pasteable shell snippet to
+`deploy/cohost/README.md` §4d that counts `# BEGIN ledgerguard` / `# END ledgerguard` in
+the live file and prints one of three verdicts:
+- `0`/`0` → FIRST INSTALL (run the plain greps).
+- exactly one `BEGIN` strictly before exactly one `END` → RE-APPEND (the strip is safe).
+- anything else (including equal-but-wrong counts like 2/2, or an `END` before a `BEGIN`)
+  → STOP: do not strip, do not append; says what to inspect and that the live file needs
+  manual repair first, and warns explicitly that stripping in this state can delete
+  unrelated lines between the markers.
+
+Also added, both gated behind this preflight:
+- **Backup before any mutation**: `cp nginx.conf nginx.conf.bak-$(date +%s)` before 4a's
+  append and before the re-append `cp`, with the restore command spelled out. There was
+  previously no way to undo the `cp` that overwrites the live file.
+- **Post-strip sanity check**: compares `wc -l` of the live file before/after the strip
+  against the expected block size (computed from `nginx-ledgerguard.conf`'s own
+  `BEGIN`/`END` range via the same `sed` range, `| wc -l`); a mismatch stops before the
+  `cp` that would overwrite the real file. This is the check that would have caught the
+  Critical even if the preflight gate above were ever skipped or wrong — defense in depth,
+  not a replacement for the gate.
+
+`docs/runbooks/scale-worker-and-api.md`'s Step 3 (which reuses §4d) updated to say "run
+the preflight first" instead of asserting the branch outright, and to mention the backup
+and post-strip check before its `cp`.
+
+**What's guarded in code vs. not.** The live file is unreachable from this repo, so no
+test can cover it — `TestNginxConfHasPairedLedgerguardMarkers` already asserts exactly
+one BEGIN, exactly one END, BEGIN before END in the committed template, which is the only
+thing in scope here; no duplicate test added. No test pretends to check the live file.
+
+**Verification (local fixtures, not the repo, deleted after use).** Five throwaway nginx
+fixtures run through the preflight script exactly as committed in the README: (a) no
+markers → FIRST INSTALL; (b) one clean pair → RE-APPEND; (c) `BEGIN`, real line, `BEGIN`,
+`END` → STOP; (d) two complete pairs → STOP; (e) `END` before `BEGIN` → STOP. For (c), the
+OLD unguarded sed was also run directly and shown to silently delete the real checkoutmate
+line (`server_name checkoutmate-real-vhost.example.com;`) with exit code 0 and no grep
+output — the concrete evidence the fix targets. The post-strip sanity check was also
+exercised by forcing the old sed on case (c) despite the STOP verdict: removed=8 lines vs.
+expected=86 (the real block size), correctly flagged as a mismatch. Full transcript in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md`.
+
+**Verification (Go).** `go build ./... && go vet ./... && go test ./... -count=1` green
+from `backend/`. 1696 `=== RUN` invocations (unchanged from BASE `268739b` — no Go code
+touched by this task), 0 failures.
+
+Files: `deploy/cohost/README.md`, `docs/runbooks/scale-worker-and-api.md`,
+`prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md`.

@@ -1691,3 +1691,46 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
       CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing deferred.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Task 12 fix 3 (2026-12-26) — unguarded live-file strip (Critical) + operator-memory branch selection (Important)
+
+- [x] Critical: reproduced locally that `sed '/^# BEGIN ledgerguard$/,/^# END
+      ledgerguard$/d'` on an unbalanced fixture (`BEGIN`, real line, `BEGIN`, `END`)
+      silently deletes the real line, exit code 0, no grep output — matches the
+      reviewer's described BSD-sed failure.
+- [x] Single preflight added to `deploy/cohost/README.md` §4d: counts live-file
+      `BEGIN`/`END` markers separately, dispatches FIRST INSTALL (0/0) / RE-APPEND
+      (exactly one BEGIN strictly before exactly one END) / STOP (anything else,
+      including equal-but-wrong counts and END-before-BEGIN) and prints the verdict,
+      not just the two numbers.
+- [x] Ran the preflight verbatim (extracted from the committed README block) against
+      five local fixtures, not committed to the repo, deleted after use:
+      - (a) no markers → `FIRST INSTALL`
+      - (b) one clean pair → `RE-APPEND`
+      - (c) `BEGIN`, real line, `BEGIN`, `END` → `STOP` (BEGIN=2 END=1)
+      - (d) two complete pairs → `STOP` (BEGIN=2 END=2 — equal counts still stop)
+      - (e) `END` before `BEGIN` → `STOP` (BEGIN=1 END=1, order check catches it)
+- [x] Old unguarded sed run on case (c) fixture: real checkoutmate line
+      (`server_name checkoutmate-real-vhost.example.com;`) and the whole second
+      `server{}` block vanish; `$?` is 0; no output. This is the concrete evidence the
+      Critical fix targets.
+- [x] Backup step added before any live-file mutation (`cp ... nginx.conf.bak-$(date
+      +%s)`), with the restore command spelled out — there was none before.
+- [x] Post-strip sanity check added: compares lines removed by the strip against the
+      expected block size (derived from `nginx-ledgerguard.conf`'s own BEGIN/END range).
+      Exercised by forcing the old sed on case (c) despite its STOP verdict:
+      removed=8, expected=86 (real block size) → mismatch correctly flagged, would have
+      blocked the `cp` before it reached the live file.
+- [x] `docs/runbooks/scale-worker-and-api.md` Step 3 updated to point at the preflight
+      (not assert the branch) and mention the backup/sanity-check steps, kept consistent
+      with README §4d.
+- [x] Checked `TestNginxConfHasPairedLedgerguardMarkers` (existing, `deploy_guard_test.go`)
+      already asserts exactly one BEGIN, exactly one END, BEGIN before END in the
+      committed template — no duplicate test added. No test added that pretends to check
+      the live file (confirmed: it's unreachable from this repo, by design).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1696 `=== RUN` invocations (unchanged from BASE `268739b`), 0 failures. No Go code
+      touched by this task.
+- [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
+      CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new deferred.
+- [x] No attribution/session trailers added to any file or commit message.

@@ -2738,3 +2738,46 @@ and reverted, `git status --porcelain` clean throughout.
 See `IMPLEMENTATION_LOG.md` "Task 12 fix 2", `verification.md` "Task 12 fix 2", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix2-report.md` for the full
 report.
+
+## Task 12 fix 3 (2026-12-26)
+
+**Original prompt (from caller agent):** Fix one Critical and one Important finding
+against Task 12's multi-instance nginx work: (Critical) the §4d re-append pre-check only
+guards this repo's template, never the live checkoutmate file the `sed` range-delete
+actually strips, and on BSD sed an unbalanced live file (`BEGIN`, a real checkoutmate
+line, `BEGIN`, `END`) makes the strip silently swallow the real line with no error, which
+the subsequent `cp` commits to checkoutmate's production config; (Important) which §4d
+branch to run (first-install vs. re-append) is operator memory, not a check. Fix: one
+preflight that counts live-file markers and dispatches FIRST INSTALL / RE-APPEND / STOP,
+counting BEGIN and END separately so equal-but-wrong (e.g. 2/2) still stops; a backup step
+before any live-file mutation; a post-strip sanity check comparing removed lines against
+the expected block size; keep README §4d and the scaling runbook consistent. Verify by
+building local fixtures (not in the repo) for the five described marker shapes, running
+the preflight against each, and reproducing the old unguarded sed's data loss on the
+unbalanced case. Safety constraint: no SSH, no docker, nothing touching real infra; the
+live checkoutmate file is not in this repo and cannot be read from here.
+
+**Executed as:** added a single pasteable preflight shell snippet to
+`deploy/cohost/README.md` §4d — counts `# BEGIN ledgerguard`/`# END ledgerguard` in the
+live file, verdicts FIRST INSTALL (0/0) / RE-APPEND (exactly one BEGIN strictly before
+exactly one END) / STOP (anything else), with the STOP branch explaining why 2/2 still
+stops and what running the strip in that state can silently delete. Added a backup
+(`cp nginx.conf nginx.conf.bak-$(date +%s)`, with restore command) before both the 4a
+append and the re-append `cp`. Added a post-strip sanity check (removed-lines vs.
+expected-block-size, derived from `nginx-ledgerguard.conf`'s own marked range) before the
+re-append `cp`, as a second line of defense independent of the preflight gate.
+`docs/runbooks/scale-worker-and-api.md` Step 3 updated to point at the preflight and the
+new backup/sanity steps instead of asserting the branch outright. Verified by building
+five local fixtures (no markers; one clean pair; `BEGIN`/real-line/`BEGIN`/`END`; two
+complete pairs; `END` before `BEGIN`) in a scratch dir, running the committed preflight
+verbatim against each (FIRST INSTALL / RE-APPEND / STOP / STOP / STOP, matching
+expectations), and running the OLD unguarded sed on the unbalanced case to show the real
+checkoutmate line disappearing silently (exit 0, no output) — the evidence the Critical
+fix is aimed at. Fixtures deleted after use; nothing touched outside this repo.
+`TestNginxConfHasPairedLedgerguardMarkers` (existing) already covers the template's own
+marker pairing — no duplicate test added, and no test added that pretends to check the
+live file.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 fix 3", `verification.md` "Task 12 fix 3", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md` for the full
+report.

@@ -190,10 +190,16 @@ so it would never load-balance across replicas no matter how many you run).
 config for a collision** — a duplicate `resolver` directive, a `$lg_api`
 name clash, or a conflicting `server_name`. By this point LedgerGuard's
 block is already appended, so this is always the **re-append** case in
-§4d, not the first-install one — use §4d's marker-strip-then-grep
-procedure (`sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' ... | grep
-...`), not a plain grep against the live file: a plain grep would hit on
-LedgerGuard's own previous append every time, which is exactly the
+§4d, not the first-install one — but don't assume that, **run §4d's
+preflight first** (counts the live file's `BEGIN`/`END` markers and tells
+you which branch applies); it should report RE-APPEND here, and if it
+instead reports STOP, resolve that before doing anything else. Only then
+run §4d's marker-strip-then-grep procedure (`sed
+'/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' ... | grep ...`), including
+its backup step and its post-strip sanity check (removed-lines vs.
+expected-block-size) before the `cp` that overwrites the live file — not a
+plain grep against the live file: a plain grep would hit on LedgerGuard's
+own previous append every time, which is exactly the
 always-true-and-useless failure mode §4d was rewritten to avoid (Finding 1,
 2026-12-26). Run the pre-check, read the output, and resolve any hit before
 re-appending the block — do not skip this because the block was appended

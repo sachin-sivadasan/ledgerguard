@@ -123,7 +123,68 @@ correctly paired (exactly one BEGIN, exactly one END, BEGIN before END) in the c
 file, since a missing or unpaired marker makes the strip step below either a no-op or a
 deletion of the wrong range.
 
-**First install** (nothing of LedgerGuard's is in the real file yet): run the three greps
+**Which branch to run is NOT operator memory — run the preflight below first, every
+time (Finding 2, 2026-12-26).** First-install vs. re-append used to be a judgment call
+("has it already been appended?"); getting that call wrong either restores the
+always-hits-on-nothing cry-wolf behaviour the marker scheme above exists to prevent
+(running first-install's plain greps after the block was already appended), or is a
+harmless no-op (running re-append before first install, where there is nothing to
+strip). Worse: **the strip itself is only safe when the markers in the live file are
+exactly one well-paired `BEGIN`/`END` set.** If a previous append went wrong and left the
+live file with unbalanced markers — e.g. `BEGIN`, a real checkoutmate line, `BEGIN`,
+`END` — `sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d'` deletes from the **first**
+`BEGIN` through the **only** `END` it finds, silently swallowing the real checkoutmate
+line sitting between the two `BEGIN`s. No error, no non-zero exit, nothing visible in the
+grep output that follows — the stripped copy the collision greps run against never saw
+that line, so a genuine collision there is masked, and the subsequent `cp` commits the
+loss to the file serving checkoutmate's production. Two *complete, well-paired* marker
+sets delete cleanly and are benign; it is specifically an unbalanced live file that
+destroys data. The preflight below exists to catch that case before any mutation, not
+just to pick a branch.
+
+**Preflight — run this first, every time, before 4a/4c or the re-append procedure:**
+```bash
+LIVE=/opt/checkoutmate/deploy/nginx.conf
+begin_n=$(grep -c '^# BEGIN ledgerguard$' "$LIVE")
+end_n=$(grep -c '^# END ledgerguard$' "$LIVE")
+echo "BEGIN markers: $begin_n"
+echo "END markers:   $end_n"
+
+if [ "$begin_n" -eq 0 ] && [ "$end_n" -eq 0 ]; then
+  echo "VERDICT: FIRST INSTALL -- nothing of LedgerGuard's is in the live file yet."
+  echo "  -> run the 'First install' greps below (plain, directly against \$LIVE)."
+elif [ "$begin_n" -eq 1 ] && [ "$end_n" -eq 1 ] \
+  && [ "$(grep -n '^# BEGIN ledgerguard$' "$LIVE" | head -1 | cut -d: -f1)" \
+     -lt "$(grep -n '^# END ledgerguard$' "$LIVE" | head -1 | cut -d: -f1)" ]; then
+  echo "VERDICT: RE-APPEND -- exactly one well-paired marker set; the strip is safe."
+  echo "  -> run the 'Re-append / update' procedure below."
+else
+  echo "VERDICT: STOP -- do not strip, do not append."
+  echo "  BEGIN=$begin_n END=$end_n is not 0/0 (first install) or a single BEGIN"
+  echo "  strictly before a single END (re-append)."
+  echo "  A count that matches on both sides (e.g. 2 and 2) is NOT 'balanced' --"
+  echo "  interleaved or duplicated markers still stop here, because which BEGIN"
+  echo "  pairs with which END is exactly the ambiguity that makes the strip unsafe."
+  echo "  Blindly running the strip in this state can silently delete unrelated"
+  echo "  checkoutmate lines sitting between two stray markers -- no error, no"
+  echo "  non-zero exit, nothing visible in the grep output that follows -- and the"
+  echo "  subsequent cp commits that loss to checkoutmate's production file."
+  echo "  Inspect by hand first: grep -n '# BEGIN ledgerguard\\|# END ledgerguard' \$LIVE"
+  echo "  Repair \$LIVE to exactly one well-paired BEGIN/END set around LedgerGuard's"
+  echo "  own block, THEN re-run this preflight. Do not proceed on this result."
+fi
+```
+Read the verdict, not just the two numbers — the script's job is to tell you what to do
+next, not to make you interpret `begin_n`/`end_n` yourself.
+
+**Back up the live file before any mutation below** — there is currently no way to
+undo the `cp` in either branch once it has run:
+```bash
+cp /opt/checkoutmate/deploy/nginx.conf /opt/checkoutmate/deploy/nginx.conf.bak-$(date +%s)
+```
+Restore with `cp /opt/checkoutmate/deploy/nginx.conf.bak-<timestamp> /opt/checkoutmate/deploy/nginx.conf && docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload`.
+
+**First install** (preflight said FIRST INSTALL): run the three greps
 directly against `/opt/checkoutmate/deploy/nginx.conf`, unmodified. Any hit here can only
 mean a genuine checkoutmate collision, because there is nothing of LedgerGuard's to
 produce a false one.
@@ -158,11 +219,10 @@ proceed with 4a–4c above. **A clean result is not a general safety guarantee**
 out only these three named collisions, nothing else about the appended block. Any output
 means stop and resolve it first; do not append on top of a hit.
 
-**Re-append / update** (LedgerGuard's `listen 443 ssl` block is already appended and
-needs to pick up a change to `nginx-ledgerguard.conf`): grepping the real file directly
-would now always hit on LedgerGuard's own previous append, so strip that marked range
-first — into a *temporary* copy, not the real file — and run the same three greps against
-the stripped copy instead:
+**Re-append / update** (preflight said RE-APPEND — exactly one well-paired marker set):
+grepping the real file directly would now always hit on LedgerGuard's own previous
+append, so strip that marked range first — into a *temporary* copy, not the real file —
+and run the same three greps against the stripped copy instead:
 ```bash
 # Produces a copy of checkoutmate's real config with LedgerGuard's own previously
 # appended block removed, WITHOUT touching the real file yet.
@@ -175,14 +235,40 @@ grep -n 'server_name api.ledgerspear.com' /tmp/checkoutmate-nginx-stripped.conf
 ```
 A hit here means the same thing it would on first install — a genuine checkoutmate
 collision — because LedgerGuard's own block has already been excluded before the grep
-runs. **It still only rules out these three named collisions, not general safety.** No
-output on all three means it's safe to replace the real file's marked range and
-re-append the fresh block:
+runs. **It still only rules out these three named collisions, not general safety.**
+
+**Post-strip sanity check — run this BEFORE the `cp` below, every time.** The preflight
+above already gates this branch on exactly one well-paired marker set, but this is the
+check that would have caught the Critical if that gate were ever wrong or skipped: it
+compares how many lines the strip actually removed against how many lines LedgerGuard's
+own block is supposed to be, so a strip that ate more than LedgerGuard's block is visible
+**before** the real file is overwritten, not after.
+```bash
+orig_lines=$(wc -l < /opt/checkoutmate/deploy/nginx.conf)
+stripped_lines=$(wc -l < /tmp/checkoutmate-nginx-stripped.conf)
+removed=$((orig_lines - stripped_lines))
+expected=$(sed -n '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/p' \
+  /opt/ledgerguard/deploy/cohost/nginx-ledgerguard.conf | wc -l)
+echo "removed=$removed expected=$expected"
+if [ "$removed" -ne "$expected" ]; then
+  echo "STOP: strip removed $removed lines, expected exactly $expected (LedgerGuard's"
+  echo "own marked block). Do NOT cp /tmp/checkoutmate-nginx-stripped.conf over the"
+  echo "real file -- inspect it by hand against /opt/checkoutmate/deploy/nginx.conf"
+  echo "(e.g. diff) to see what else was removed, restore from the .bak- backup if"
+  echo "anything of checkoutmate's is missing, and repair the live file's markers"
+  echo "before trying again."
+fi
+```
+Only if that check passes AND all three greps above were clean is it safe to replace the
+real file's marked range and re-append the fresh block:
 ```bash
 cp /tmp/checkoutmate-nginx-stripped.conf /opt/checkoutmate/deploy/nginx.conf
 cat /opt/ledgerguard/deploy/cohost/nginx-ledgerguard.conf >> /opt/checkoutmate/deploy/nginx.conf
 docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload
 ```
+If `nginx -t` fails after this, restore from the `.bak-<timestamp>` copy made above
+before investigating further — don't leave the live file in a half-applied state while
+debugging.
 This is also the correct way to re-apply an edited vhost in general, independent of the
 collision check — it replaces the stale block rather than appending a second copy
 alongside it, which duplicating `server_name api.ledgerspear.com` (and everything else in

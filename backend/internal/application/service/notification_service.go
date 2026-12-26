@@ -5,12 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"go.uber.org/zap"
 )
+
+// DailySummaryKind identifies the daily-summary notification in
+// sent_notifications' (user_id, app_id, sent_date, hour, kind) claim key.
+const DailySummaryKind = "daily_summary"
+
+// SentNotificationClaimer dedupes a scheduled per-user notification so at
+// most one instance actually delivers it for a given (user, app, date,
+// hour, kind). Satisfied by *persistence.PostgresSentNotificationRepository.
+//
+// Optional, like pushProvider and slackNotifier: a nil claimer (the zero
+// value, and what every test in this package that doesn't call
+// WithSentNotificationClaimer gets) means no dedupe is attempted, the same
+// "nil means proceed" convention NotificationScheduler's leaseGate uses.
+// Production wiring in cmd/server/main.go always sets one.
+type SentNotificationClaimer interface {
+	ClaimSend(ctx context.Context, userID, appID uuid.UUID, sentDate time.Time, hour int, kind string) (claimed bool, err error)
+	ReleaseSend(ctx context.Context, userID, appID uuid.UUID, sentDate time.Time, hour int, kind string) error
+}
 
 // ErrDeviceTokenNotFound is returned when a device token is not found
 var ErrDeviceTokenNotFound = errors.New("device token not found")
@@ -42,10 +63,11 @@ const (
 
 // NotificationService handles sending notifications to users
 type NotificationService struct {
-	deviceTokenRepo repository.DeviceTokenRepository
-	prefsRepo       repository.NotificationPreferencesRepository
-	pushProvider    PushNotificationProvider
-	slackNotifier   SlackNotifier
+	deviceTokenRepo  repository.DeviceTokenRepository
+	prefsRepo        repository.NotificationPreferencesRepository
+	pushProvider     PushNotificationProvider
+	slackNotifier    SlackNotifier
+	sentNotifClaimer SentNotificationClaimer
 }
 
 // NewNotificationService creates a new notification service
@@ -64,6 +86,13 @@ func NewNotificationService(
 // WithSlackNotifier adds Slack notification support
 func (s *NotificationService) WithSlackNotifier(notifier SlackNotifier) *NotificationService {
 	s.slackNotifier = notifier
+	return s
+}
+
+// WithSentNotificationClaimer installs the restart-safe dedupe claim for
+// scheduled per-user notifications. See SentNotificationClaimer.
+func (s *NotificationService) WithSentNotificationClaimer(claimer SentNotificationClaimer) *NotificationService {
+	s.sentNotifClaimer = claimer
 	return s
 }
 
@@ -187,7 +216,7 @@ func (s *NotificationService) SendCriticalAlert(
 		return fmt.Errorf("failed to get device tokens: %w", err)
 	}
 
-	if pushErr := s.pushToTokens(ctx, tokens, title, body, data); pushErr != nil {
+	if _, pushErr := s.pushToTokens(ctx, tokens, title, body, data); pushErr != nil {
 		lastErr = pushErr
 	}
 
@@ -195,10 +224,11 @@ func (s *NotificationService) SendCriticalAlert(
 }
 
 // pushToTokens sends one notification to every token, pruning any token FCM reports
-// as unregistered (dead) instead of treating it as a send failure. Returns the last
-// genuine send error, or nil.
-func (s *NotificationService) pushToTokens(ctx context.Context, tokens []*entity.DeviceToken, title, body string, data map[string]string) error {
-	var lastErr error
+// as unregistered (dead) instead of treating it as a send failure. Returns how many
+// pushes actually succeeded and the last genuine send error (if any) — the count is
+// what lets SendDailySummary tell "fully failed" apart from "mostly worked", which
+// a bare error cannot.
+func (s *NotificationService) pushToTokens(ctx context.Context, tokens []*entity.DeviceToken, title, body string, data map[string]string) (sent int, lastErr error) {
 	for _, token := range tokens {
 		if err := s.pushProvider.SendPush(ctx, token.DeviceToken, token.Platform, title, body, data); err != nil {
 			if errors.Is(err, entity.ErrPushTokenUnregistered) {
@@ -206,27 +236,96 @@ func (s *NotificationService) pushToTokens(ctx context.Context, tokens []*entity
 				continue
 			}
 			lastErr = err
+			continue
 		}
+		sent++
 	}
-	return lastErr
+	return sent, lastErr
 }
 
-// SendDailySummary sends a daily summary notification
+// SendDailySummary sends a daily summary notification.
+//
+// hour is the scheduler hour this call belongs to (RunForHour's hour, or the
+// scheduler's currentHour) — it is the dedupe key's grain, hour-grained
+// because that is the scheduler's own unit of work, not day-grained. force
+// bypasses the dedupe claim entirely: it is what the admin re-send endpoint
+// (?force=true) uses, because that endpoint exists specifically to send
+// again, deliberately, after an operator asked for it.
 func (s *NotificationService) SendDailySummary(
 	ctx context.Context,
 	userID uuid.UUID,
 	appName string,
 	snapshot *entity.DailyMetricsSnapshot,
-) error {
+	hour int,
+	force bool,
+) (err error) {
 	// Check user preferences
-	prefs, err := s.prefsRepo.FindByUserID(ctx, userID)
-	if err != nil {
+	prefs, prefsErr := s.prefsRepo.FindByUserID(ctx, userID)
+	if prefsErr != nil {
 		// No preferences, use defaults (daily summary enabled)
 		prefs = entity.NewNotificationPreferences(userID)
 	}
 
 	if !prefs.ShouldSendDailySummary() {
 		return nil // User has disabled daily summaries
+	}
+
+	sentDate := time.Now().UTC().Truncate(24 * time.Hour)
+	claim := s.sentNotifClaimer != nil && !force
+	claimHeld := false
+
+	// Per-user panic containment. This is a one-user, one-send operation
+	// (the scheduler calls it once per user per app), and its claim is owned
+	// right here via s.sentNotifClaimer -- so recovering here is the only
+	// place that can release the claim without handing the claimer out to a
+	// caller that has no business holding it. A panic inside pushToTokens or
+	// SendSlack (after the claim above was taken) would otherwise strand
+	// that (user_id, app_id, sent_date, hour, kind) row forever: no release
+	// branch below ever runs, and the summary becomes unsendable except via
+	// ?force=true or a manual DELETE. Recovering AND logging at Error here
+	// also means the scheduler's per-tick recover (notification-scheduler-tick)
+	// never has to catch this panic at all, so it never aborts the remaining
+	// users in that hour's batch. ReleaseSend itself must not be able to
+	// panic the handler again, so its own error is merely logged, never
+	// re-raised.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		logging.FromContext(ctx).Error("panic recovered sending daily summary; claim released if held",
+			zap.String("user_id", userID.String()),
+			zap.String("app_id", snapshot.AppID.String()),
+			zap.Int("hour", hour),
+			zap.Any("panic", r))
+		if claim && claimHeld {
+			if relErr := s.sentNotifClaimer.ReleaseSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind); relErr != nil {
+				logging.FromContext(ctx).Warn("failed to release sent_notifications claim after a recovered panic",
+					zap.String("user_id", userID.String()), zap.String("app_id", snapshot.AppID.String()),
+					zap.Int("hour", hour), zap.Error(relErr))
+			}
+		}
+		err = fmt.Errorf("panic recovered sending daily summary for user %s: %v", userID, r)
+	}()
+
+	if claim {
+		// Claim BEFORE sending, not after: insert-after-send would let two
+		// instances both successfully deliver before either claims,
+		// deduping nothing. Insert-first is what makes this a race the
+		// database's own unique-constraint enforcement resolves, with no
+		// read-then-write window for a duplicate restart to land in.
+		claimed, claimErr := s.sentNotifClaimer.ClaimSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind)
+		if claimErr != nil {
+			return fmt.Errorf("claim daily summary send: %w", claimErr)
+		}
+		if !claimed {
+			// Already sent for this exact (user, app, date, hour) — by this
+			// process on an earlier tick, or by another instance entirely.
+			// This is the restart-resend bug's fix: not an error, the
+			// summary WAS sent, just not by this call.
+			return nil
+		}
+		claimHeld = true
 	}
 
 	// Build notification content
@@ -237,11 +336,14 @@ func (s *NotificationService) SendDailySummary(
 		mrrDollars, atRiskDollars, snapshot.RenewalSuccessRate*100)
 
 	var lastErr error
+	slackOK := false
 
 	// Send to Slack if configured
 	if s.slackNotifier != nil && prefs.SlackWebhookURL != "" {
 		if err := s.slackNotifier.SendSlack(ctx, prefs.SlackWebhookURL, title, body, SlackColorInfo); err != nil {
 			lastErr = err
+		} else {
+			slackOK = true
 		}
 	}
 
@@ -252,13 +354,32 @@ func (s *NotificationService) SendDailySummary(
 	}
 
 	// Get user's device tokens
+	pushSent := 0
 	tokens, err := s.deviceTokenRepo.FindByUserID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("failed to get device tokens: %w", err)
+		lastErr = fmt.Errorf("failed to get device tokens: %w", err)
+	} else {
+		var pushErr error
+		pushSent, pushErr = s.pushToTokens(ctx, tokens, title, body, data)
+		if pushErr != nil {
+			lastErr = pushErr
+		}
 	}
 
-	if pushErr := s.pushToTokens(ctx, tokens, title, body, data); pushErr != nil {
-		lastErr = pushErr
+	// Insert-first (above) means a send that then totally fails would
+	// otherwise hold the claim forever, silently losing this hour's summary
+	// for this user/app with no record it never went out. Release the claim
+	// ONLY when nothing was delivered through either channel — if Slack or
+	// at least one push actually succeeded, a retry would duplicate that
+	// part of the send, which is worse than leaving the claim in place and
+	// letting an operator force a resend if the user reports they saw
+	// nothing.
+	if claim && lastErr != nil && !slackOK && pushSent == 0 {
+		if relErr := s.sentNotifClaimer.ReleaseSend(ctx, userID, snapshot.AppID, sentDate, hour, DailySummaryKind); relErr != nil {
+			logging.FromContext(ctx).Warn("failed to release sent_notifications claim after a totally failed daily summary send",
+				zap.String("user_id", userID.String()), zap.String("app_id", snapshot.AppID.String()),
+				zap.Int("hour", hour), zap.Error(relErr))
+		}
 	}
 
 	return lastErr

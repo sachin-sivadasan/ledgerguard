@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -91,6 +92,10 @@ type FXRateScheduler struct {
 	stopOnce sync.Once
 	stopCh   chan struct{}
 	doneCh   chan struct{}
+
+	// started reports whether run() ever began (and will therefore ever
+	// close doneCh). See Stop.
+	started atomic.Bool
 }
 
 // NewFXRateScheduler builds a scheduler against the given fetcher and store.
@@ -112,13 +117,25 @@ func NewFXRateScheduler(client fxRateFetcher, repo fxRateStore) *FXRateScheduler
 	}
 }
 
+// Interval is the scheduler's work interval, for a LeasedScheduler wrapping it.
+func (s *FXRateScheduler) Interval() time.Duration { return s.checkInterval }
+
 // Start begins the scheduler loop in a goroutine.
 func (s *FXRateScheduler) Start(ctx context.Context) {
 	go s.run(ctx)
 }
 
-// Stop halts the loop and waits for it to exit. Safe to call more than once.
+// Stop gracefully stops the scheduler. It returns immediately if the loop was
+// never started: LeasedScheduler drives the pass itself and never calls
+// Start, so nothing listens on stopCh and nothing will ever close doneCh --
+// and the shutdown drain calls Stop on every scheduler it constructed, with
+// no timeout. Without this guard that is a hang to SIGKILL. Same reasoning
+// as SyncScheduler.Stop.
+// Safe to call more than once.
 func (s *FXRateScheduler) Stop() {
+	if !s.started.Load() {
+		return
+	}
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 	})
@@ -126,6 +143,7 @@ func (s *FXRateScheduler) Stop() {
 }
 
 func (s *FXRateScheduler) run(ctx context.Context) {
+	s.started.Store(true)
 	defer close(s.doneCh)
 
 	// Per-tick recovery, NOT one defer at the top of run(): a recover here

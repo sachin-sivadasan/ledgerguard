@@ -5,11 +5,48 @@
 #   - memory limits so a heavy sync can't starve checkoutmate production.
 # Deploy from /opt/ledgerguard:
 #   docker compose -f deploy/cohost/docker-compose.cohost.yml up -d --build
+#
+# Connection budget (Task 7). Postgres's max_connections is never set by the
+# postgres service below, so it runs on the Postgres 16 image default: 100.
+# superuser_reserved_connections defaults to 3 and is not available to these
+# pools, leaving 97 connections for app use.
+#   Planned replicas: api x2, worker x2, scheduler x1 (the scheduler lease
+#   means only one instance is ever active, but its pool still opens whether
+#   or not it holds the lease).
+#   DB_MAX_CONNS per role: api=15, worker=10, scheduler=5.
+#   Total = 2*15 (api) + 2*10 (worker) + 1*5 (scheduler) = 55, plus the
+#   one-shot migrate job's single transient connection (golang-migrate, not
+#   a pool) = 56.
+#   Headroom: 97 - 56 = 41 connections before another replica or a role's
+#   DB_MAX_CONNS needs re-deriving against this comment.
 services:
-  postgres:
-    container_name: ledgerguard-db
+  # Renamed from "postgres" (service name, not just container_name): api
+  # (and now worker/scheduler) also join checkoutmate_default, where a
+  # service named "postgres" already exists — plain service-name DNS would
+  # have routed LedgerGuard at checkoutmate's database. Making the service
+  # key itself unique keeps that collision impossible, independently of
+  # container_name (restored below on this singleton only — see its own
+  # comment; it is never scaled, so pinning it does not reopen the
+  # `--scale` problem that made container_name disappear from api/worker/
+  # scheduler).
+  ledgerguard-db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # container_name is restored here deliberately (Finding 1, 2026-12-26).
+    # scripts/backup/pg-backup.sh and scripts/backup/restore-check.sh both
+    # `docker exec`/`docker inspect` this exact literal name
+    # (BACKUP_DB_CONTAINER default "ledgerguard-db"), not the
+    # compose-project-derived name ("<project>-ledgerguard-db-1") that
+    # appears once container_name is absent. This singleton never scales
+    # (nothing ever runs `--scale ledgerguard-db=N`), so pinning its name
+    # costs nothing: it does not interact with --scale, does not affect the
+    # healthcheck below (which targets the container regardless of its
+    # name), and does NOT affect service-key DNS — "ledgerguard-db" as a
+    # hostname resolves via the compose service key either way, pinned or
+    # not. A future "remove container_name for scaling" sweep must not
+    # touch this one — see TestInfraSingletonsDeclareContainerName in
+    # deploy_guard_test.go, which guards it independently of this comment.
+    container_name: ledgerguard-db
     mem_limit: 512m
     # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
@@ -29,10 +66,21 @@ services:
       timeout: 5s
       retries: 5
 
-  redis:
-    container_name: ledgerguard-redis
+  # Renamed from "redis" for the same reason as ledgerguard-db above:
+  # checkoutmate_default already has a service named "redis".
+  ledgerguard-redis:
     image: redis:7-alpine
     restart: unless-stopped
+    # container_name is restored here for the same reason as
+    # ledgerguard-db above (Finding 1, 2026-12-26): nothing in this repo
+    # exec's into Redis by name today, but it is the same infra singleton
+    # shape — never scaled, so pinning it is free — and keeping both
+    # singletons consistent means a future scripts/backup/* addition that
+    # does need `docker exec ledgerguard-redis ...` (e.g. a Redis-side
+    # dump) does not silently break the day it is written. See
+    # pg-backup.sh / restore-check.sh for the sibling case that is already
+    # load-bearing on ledgerguard-db's pinned name.
+    container_name: ledgerguard-redis
     mem_limit: 256m
     # --appendonly yes: AOF persistence so queued/in-flight sync-job state
     # survives a container restart instead of vanishing with the in-memory
@@ -52,19 +100,107 @@ services:
     # cuts off a shutdown step before it has a chance to finish on its own.
     stop_grace_period: 120s
 
-  api:
-    container_name: ledgerguard-api
+  # One-shot migration job: applies migrations to completion and exits.
+  # Every service built from this app's source (api, worker, scheduler)
+  # depends_on this with condition: service_completed_successfully.
+  #
+  # Corrected 2026-12-26 (I2): this used to say migrations "run exactly once
+  # per deploy instead of N instances each racing migrator.Up() at boot" —
+  # false as written. depends_on: condition: service_completed_successfully
+  # only serialises the DEPLOY case: it orders this job's own completion
+  # before api/worker/scheduler's first boot in the SAME `up -d`. cmd/server/
+  # main.go still calls migrator.Up() on every normal boot, for every role,
+  # unconditionally — including a replica started afterwards by
+  # `docker compose --scale ledgerguard-api=2` (the exercise this branch
+  # exists to enable; see docs/runbooks/scale-worker-and-api.md), which
+  # calls Up() itself and is not ordered against this job or any other
+  # replica at all. Against a schema already at ExpectedSchemaVersion that
+  # call is a fast no-op (golang-migrate finds nothing to apply); against one
+  # a migration is actively being applied to, it blocks on the same
+  # Postgres pg_advisory_lock golang-migrate takes before applying anything
+  # — silently, unless the replica's own boot log says so (see the
+  # pg_advisory_lock log line immediately before migrator.Up() in
+  # cmd/server/main.go, I2).
+  # restart: "no" is deliberate — a one-shot job that restarted forever on
+  # a migration failure would never surface as failed; `up -d` would just
+  # loop it while every service waiting on service_completed_successfully
+  # never starts.
+  #
+  # migrate deliberately has NO container_name (Finding 1 migrate-scope
+  # decision, 2026-12-26): nothing ever `docker exec`/`docker logs`'s it by
+  # a fixed name — it is a one-shot job whose exit status matters, not an
+  # interactive target — so there is no backup-script-style consumer for a
+  # pinned name to serve, unlike ledgerguard-db/ledgerguard-redis above.
+  # It never scales either, so leaving it unpinned isn't forced by
+  # `--scale` — it is just that nothing needs the alternative. It is
+  # still covered by TestNoComposeServiceDeclaresContainerName (which
+  # scopes to discoverAppServices(), and migrate qualifies by build
+  # context) so an accidental container_name on it is still caught.
+  migrate:
     build:
       context: ../../backend
       dockerfile: Dockerfile
+    # image: pins the tag this build produces. It is the anchor
+    # discoverAppServices() (backend/internal/infrastructure/config/deploy_guard_test.go)
+    # cross-references: api builds the identical image from the identical
+    # context and tags it the same, so any future service that reuses this
+    # tag via `image:` alone (no build: of its own — the standard
+    # worker/scheduler shape) is still discovered as an app service and
+    # still required to wait for this job. Drop the tag here and that
+    # cross-reference set goes empty, silently re-opening the exemption
+    # hole for every service that references the image rather than
+    # building it.
+    image: ledgerguard-backend:latest
+    command: ["--migrate-only"]
+    restart: "no"
+    mem_limit: 256m
+    environment:
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+    networks:
+      - lg-internal
+    depends_on:
+      ledgerguard-db:
+        condition: service_healthy
+    # 120s: same rationale as every other service here — longer than any
+    # wave's own timeout except childWaitTimeout, so Docker's SIGTERM/
+    # SIGKILL grace window never cuts off a shutdown step before it has a
+    # chance to finish on its own. A migration mid-Up() is the one case
+    # where a short grace period is actively dangerous (a killed Up() can
+    # leave the schema_migrations table dirty).
+    stop_grace_period: 120s
+
+  # Renamed from "api" for the same DNS reason as ledgerguard-db/
+  # ledgerguard-redis: with container_name removed, the compose service key
+  # IS the hostname other containers resolve — and checkoutmate's nginx
+  # (nginx-ledgerguard.conf, outside this compose project) already
+  # proxy_passes to the literal host "ledgerguard-api". Keeping that name
+  # as the service key means nginx and deploy/cohost/README.md's health
+  # check need no change.
+  ledgerguard-api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    # image: same tag as migrate — see the comment on migrate's image: key.
+    # api and migrate build the identical image from the identical context;
+    # declaring the same explicit tag on both (rather than letting compose
+    # derive a default name) is what makes that build-context equivalence
+    # visible to discoverAppServices() as a resolvable image name.
+    image: ledgerguard-backend:latest
     restart: unless-stopped
     mem_limit: 768m
     # No host port publish — checkoutmate's nginx reaches it via the shared network.
     environment:
+      ROLE: "api"
       SERVER_PORT: "8080"
       INTERNAL_KEY: "${INTERNAL_KEY}"
       PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
-      # Use the UNIQUE container name, not "postgres" — the api also joins
+      # Use the UNIQUE service name, not "postgres" — api also joins
       # checkoutmate_default where a service named "postgres" already exists
       # (name collision would route us to checkoutmate's DB).
       DB_HOST: "ledgerguard-db"
@@ -74,6 +210,9 @@ services:
       DB_NAME: "${DB_NAME:-ledgerguard}"
       DB_SSLMODE: "disable"
       DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "15"
+      DB_MIN_CONNS: "3"
       REDIS_ADDR: "ledgerguard-redis:6379"   # unique name — avoids collision with checkoutmate's "redis"
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
       REDIS_DB: "0"
@@ -131,6 +270,14 @@ services:
       RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
       RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
       QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Explicit, not just the QUEUE_ENABLED alias above: api needs
+      # OwnsSync=true to refuse the legacy sync routes, and
+      # RunsWorkers=false so it never starts the queue worker pools (that
+      # is the worker service's job). main.go only constructs the queue
+      # wiring at all when (OwnsSync || RunsWorkers) — see
+      # TestEveryRoleServiceOwnsSync in deploy_guard_test.go.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
       QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
       QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
     volumes:
@@ -139,10 +286,12 @@ services:
       - lg-internal
       - checkoutmate_default   # so checkoutmate-nginx can proxy to ledgerguard-api:8080
     depends_on:
-      postgres:
+      ledgerguard-db:
         condition: service_healthy
-      redis:
+      ledgerguard-redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 15s
@@ -151,6 +300,145 @@ services:
     # 120s: longer than any wave's own timeout except childWaitTimeout. Not a
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
     # cuts off a shutdown step before it has a chance to finish on its own.
+    stop_grace_period: 120s
+
+  # Drains the Redis-backed sync queue (role.RunsWorkers() == true). Runs
+  # the same binary/image as api via `image:` alone (no build: of its own)
+  # — the standard shape discoverAppServices() exists to catch. Serves only
+  # /health (ServesOnlyHealth() == true for ROLE=worker), no
+  # checkoutmate_default network needed since nothing proxies to it.
+  worker:
+    image: ledgerguard-backend:latest
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      ROLE: "worker"
+      SERVER_PORT: "8080"
+      INTERNAL_KEY: "${INTERNAL_KEY}"
+      PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "10"
+      DB_MIN_CONNS: "2"
+      REDIS_ADDR: "ledgerguard-redis:6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      REDIS_DB: "0"
+      FIREBASE_CREDENTIALS_FILE: "/app/firebase-credentials.json"
+      AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
+      IDLE_TIMEOUT_MINUTES: "${IDLE_TIMEOUT_MINUTES:-30}"
+      IDLE_WARN_BEFORE_SECONDS: "${IDLE_WARN_BEFORE_SECONDS:-60}"
+      SHOPIFY_CLIENT_ID: "${SHOPIFY_CLIENT_ID}"
+      SHOPIFY_CLIENT_SECRET: "${SHOPIFY_CLIENT_SECRET}"
+      SHOPIFY_REDIRECT_URI: "${SHOPIFY_REDIRECT_URI:-https://api.ledgerspear.com/api/v1/integrations/shopify/callback}"
+      SHOPIFY_SCOPES: "${SHOPIFY_SCOPES:-read_analytics}"
+      SHOPIFY_PARTNER_API_URL: "${SHOPIFY_PARTNER_API_URL}"
+      ENCRYPTION_MASTER_KEY: "${ENCRYPTION_MASTER_KEY}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET}"
+      RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
+      RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
+      QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Hard requirement (Task 5b/7): QUEUE_OWNS_SYNC=true on every role
+      # service — see the comment on api's QUEUE_OWNS_SYNC above.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "true"
+      QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
+      QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
+    volumes:
+      - ../../firebase-credentials.json:/app/firebase-credentials.json:ro
+    networks:
+      - lg-internal
+    depends_on:
+      ledgerguard-db:
+        condition: service_healthy
+      ledgerguard-redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 120s
+
+  # Runs the background schedulers (sync, notifications, etc.) with exactly
+  # one instance active at a time via a Redis lease (role.RunsSchedulers()
+  # == true). requireSchedulerOwnsSync refuses to boot this role at all
+  # without QUEUE_OWNS_SYNC=true, which is why it is non-negotiable here —
+  # see that function's comment in cmd/server/roles.go.
+  scheduler:
+    image: ledgerguard-backend:latest
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      ROLE: "scheduler"
+      SERVER_PORT: "8080"
+      INTERNAL_KEY: "${INTERNAL_KEY}"
+      PLATFORM_ADMIN_EMAILS: "${PLATFORM_ADMIN_EMAILS:-}"
+      DB_HOST: "ledgerguard-db"
+      DB_PORT: "5432"
+      DB_USER: "${DB_USER:-ledgerguard}"
+      DB_PASSWORD: "${DB_PASSWORD}"
+      DB_NAME: "${DB_NAME:-ledgerguard}"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "5"
+      DB_MIN_CONNS: "1"
+      REDIS_ADDR: "ledgerguard-redis:6379"
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+      REDIS_DB: "0"
+      FIREBASE_CREDENTIALS_FILE: "/app/firebase-credentials.json"
+      AUDIT_RETENTION_DAYS: "${AUDIT_RETENTION_DAYS:-180}"
+      IDLE_TIMEOUT_MINUTES: "${IDLE_TIMEOUT_MINUTES:-30}"
+      IDLE_WARN_BEFORE_SECONDS: "${IDLE_WARN_BEFORE_SECONDS:-60}"
+      SHOPIFY_CLIENT_ID: "${SHOPIFY_CLIENT_ID}"
+      SHOPIFY_CLIENT_SECRET: "${SHOPIFY_CLIENT_SECRET}"
+      SHOPIFY_REDIRECT_URI: "${SHOPIFY_REDIRECT_URI:-https://api.ledgerspear.com/api/v1/integrations/shopify/callback}"
+      SHOPIFY_SCOPES: "${SHOPIFY_SCOPES:-read_analytics}"
+      SHOPIFY_PARTNER_API_URL: "${SHOPIFY_PARTNER_API_URL}"
+      ENCRYPTION_MASTER_KEY: "${ENCRYPTION_MASTER_KEY}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o}"
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET}"
+      RAZORPAY_STARTER_PLAN_ID: "${RAZORPAY_STARTER_PLAN_ID}"
+      RAZORPAY_PRO_PLAN_ID: "${RAZORPAY_PRO_PLAN_ID}"
+      QUEUE_ENABLED: "${QUEUE_ENABLED:-true}"
+      # Hard requirement (Task 5b/7): QUEUE_OWNS_SYNC=true on every role
+      # service. Without it, requireSchedulerOwnsSync refuses to boot this
+      # service at all — see cmd/server/roles.go.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
+      QUEUE_NUM_WORKERS: "${QUEUE_NUM_WORKERS:-3}"
+      QUEUE_FULL_SYNC_WORKERS: "${QUEUE_FULL_SYNC_WORKERS:-1}"
+    volumes:
+      - ../../firebase-credentials.json:/app/firebase-credentials.json:ro
+    networks:
+      - lg-internal
+    depends_on:
+      ledgerguard-db:
+        condition: service_healthy
+      ledgerguard-redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     stop_grace_period: 120s
 
 networks:

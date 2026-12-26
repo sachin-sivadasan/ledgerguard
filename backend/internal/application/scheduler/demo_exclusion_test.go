@@ -115,10 +115,16 @@ func TestDailyCatchupScheduler_SkipsDemoApps(t *testing.T) {
 
 type stubSummarySender struct {
 	appNames []string
+	hours    []int
+	forces   []bool
+	userIDs  []uuid.UUID
 }
 
-func (s *stubSummarySender) SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snap *entity.DailyMetricsSnapshot) error {
+func (s *stubSummarySender) SendDailySummary(ctx context.Context, userID uuid.UUID, appName string, snap *entity.DailyMetricsSnapshot, hour int, force bool) error {
 	s.appNames = append(s.appNames, appName)
+	s.hours = append(s.hours, hour)
+	s.forces = append(s.forces, force)
+	s.userIDs = append(s.userIDs, userID)
 	return nil
 }
 
@@ -201,6 +207,58 @@ func TestNotificationScheduler_SkipsDemoApps(t *testing.T) {
 		if name == demo.Name {
 			t.Errorf("a daily summary was sent for the demo app (sent for: %v)", sender.appNames)
 		}
+	}
+}
+
+// RunForHour (the admin trigger's entry point) must pass its own hour and
+// force through to SendDailySummary unchanged — that is the only way an
+// operator's ?force=true reaches the sent_notifications claim check inside
+// NotificationService.
+func TestNotificationScheduler_RunForHour_PassesHourAndForceThrough(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App"}
+
+	sender := &stubSummarySender{}
+	s := NewNotificationScheduler(
+		sender,
+		&stubPrefsRepo{userIDs: []uuid.UUID{account.UserID}},
+		&stubSnapshotRepo{},
+		&stubAppRepo{apps: []*entity.App{app}},
+		&stubPartnerRepo{account: account},
+	)
+
+	if n := s.RunForHour(context.Background(), 9, true); n != 1 {
+		t.Fatalf("RunForHour returned %d users notified, want 1", n)
+	}
+
+	if len(sender.hours) != 1 || sender.hours[0] != 9 {
+		t.Errorf("SendDailySummary's hour = %v, want [9]", sender.hours)
+	}
+	if len(sender.forces) != 1 || !sender.forces[0] {
+		t.Errorf("SendDailySummary's force = %v, want [true]", sender.forces)
+	}
+}
+
+// checkAndSend's own (ticker-driven) pass must never pass force=true — only
+// the admin trigger path may bypass the dedupe claim.
+func TestNotificationScheduler_CheckAndSend_NeverForces(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, Name: "Real App"}
+
+	sender := &stubSummarySender{}
+	s := NewNotificationScheduler(
+		sender,
+		&stubPrefsRepo{userIDs: []uuid.UUID{account.UserID}},
+		&stubSnapshotRepo{},
+		&stubAppRepo{apps: []*entity.App{app}},
+		&stubPartnerRepo{account: account},
+	)
+	s.lastCheckedHour = -1
+
+	s.checkAndSend(context.Background())
+
+	if len(sender.forces) != 1 || sender.forces[0] {
+		t.Errorf("SendDailySummary's force = %v, want [false]", sender.forces)
 	}
 }
 

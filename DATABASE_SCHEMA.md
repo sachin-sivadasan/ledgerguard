@@ -564,6 +564,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000059_currency_preference_native_default | `user_preferences.currency` DEFAULT `'USD'` → `''` (native), and backfill existing `'USD'` rows. Every existing user otherwise shipped with display_currency=USD, which 503'd mixed-currency and subscription-less apps and claimed "converted at the rate of…" over figures never converted | ✓ Implemented |
 | 000060_create_scheduler_runs | Create `scheduler_runs` — one row per named scheduler, holding the last date it completed. Gives `DailyCatchupScheduler` a durable watermark (`ClaimRun`) instead of an in-memory `lastRunDate`: a process down across the whole of the target hour used to skip the night with no catch-up at all, and a restart lost the field entirely (multi-instance phase 1, Task 7) | ✓ Implemented |
 | 000061_create_processed_webhooks | Create `processed_webhooks` — one row per `(provider, delivery_id)`, via `ClaimDelivery`'s `INSERT ... ON CONFLICT (provider, delivery_id) DO NOTHING`. A duplicate Razorpay delivery (at-least-once) could otherwise run `updateUserPlanTier` twice; wired into `BillingHandler.HandleWebhook` ahead of `HandleWebhookEvent`, and a missing `X-Razorpay-Event-Id` fails closed (not processed, still HTTP 200). `UpdatePlanTier` on `users` also changed from `FindByID`-then-`Update` (which rewrites email/role/plan_tier/onboarding_completed_at together) to a single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1`. Has a retention pruner (`NamedAuditPruner{Name: "processed_webhooks"}`) despite having no "audit" in its name (multi-instance phase 1, Task 9) | ✓ Implemented |
+| 000062_create_sent_notifications | Create `sent_notifications` — one row per `(user_id, app_id, sent_date, hour, kind)`, via `ClaimSend`'s `INSERT ... ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING`. `NotificationScheduler` used to track "already sent this hour" in an in-memory `lastCheckedHour`, true only for the process that set it — a redeploy mid-hour started a new process with `lastCheckedHour == -1`, resending every daily summary the dead process had already sent (multi-instance phase 2, Task 5). Hour-grained, not day-grained, because `RunForHour(hour)` is the scheduler's own unit of work. Has a retention pruner (`NamedAuditPruner{Name: "sent_notifications"}`) | ✓ Implemented |
 
 ---
 
@@ -1043,3 +1044,58 @@ RETURNING prev.plan_tier
 a second delivery to land inside, and the column list is exactly one. The returned `prev.plan_tier`
 is used only to populate `AuditActionBillingPlanChanged`'s `old_tier`/`new_tier` details (actor
 nil — Razorpay is not a person; details never include the webhook body).
+
+## sent_notifications (Migration 000062, 2026-12-26)
+
+Dedupe table for scheduled per-user notifications, starting with daily summaries
+(multi-instance phase 2, Task 5). `NotificationScheduler.checkAndSend` gated resends with a
+single in-memory `lastCheckedHour`, initialised to `-1` and true only for the process that set
+it. A redeploy mid-hour — instance A sends the hour's summary to every user, dies, instance B
+starts with `lastCheckedHour == -1` — saw the same hour as "not yet checked" and sent every
+summary a second time. `lastCheckedHour` was also assigned BEFORE the send loop ran, so a crash
+partway through left no record of how far the batch got.
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| user_id | UUID | NOT NULL, PK (with the rest) | The recipient |
+| app_id | UUID | NOT NULL, PK (with the rest) | Which app's summary — a user can have several |
+| sent_date | DATE | NOT NULL, PK (with the rest) | The UTC calendar date the send belongs to |
+| hour | INTEGER | NOT NULL, PK (with the rest) | The UTC hour — hour-grained, not day-grained, because `RunForHour(hour)` is the scheduler's own unit of work, same grain the old `lastCheckedHour` tried (and failed) to track |
+| kind | TEXT | NOT NULL, PK (with the rest) | `"daily_summary"` today (`DailySummaryKind`); the table is generic across future scheduled notification kinds |
+| sent_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | When this claim was inserted |
+
+`PRIMARY KEY (user_id, app_id, sent_date, hour, kind)`; `idx_sent_notifications_sent_at` exists
+only for the retention pruner's `DELETE ... WHERE sent_at < $1`, not for reads.
+
+### `ClaimSend` / `ReleaseSend`
+
+```sql
+-- ClaimSend
+INSERT INTO sent_notifications (user_id, app_id, sent_date, hour, kind)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING
+
+-- ReleaseSend
+DELETE FROM sent_notifications
+WHERE user_id = $1 AND app_id = $2 AND sent_date = $3 AND hour = $4 AND kind = $5
+```
+
+`claimed := RowsAffected() == 1`, same shape as `processed_webhooks.ClaimDelivery`: one
+statement, so two instances racing to send the same hour's summary resolve on the database's
+own unique-constraint enforcement rather than on a read-then-write window either process would
+otherwise own.
+
+`NotificationService.SendDailySummary` claims BEFORE sending (insert-first), not after:
+insert-after-send would let two instances both successfully deliver before either claims,
+deduping nothing. The cost of insert-first is that a send which then fails completely would
+hold the claim forever, silently losing that hour's summary with no record it never went out —
+`ReleaseSend` is the escape hatch, called only when NEITHER Slack NOR any push actually
+succeeded (ambiguous partial failures deliberately do NOT release, to avoid duplicating the
+channel that did go out). `?force=true` on `POST /admin/notifications/daily-summary` bypasses
+the claim entirely — that endpoint exists specifically to re-send deliberately, and the audit
+record's `details.force` is what distinguishes that from a routine, deduped trigger.
+
+### Retention
+
+Has a pruner (`DeleteOlderThan`, same signature as `processed_webhooks_repository.go`'s),
+registered as a `NamedAuditPruner{Name: "sent_notifications"}` in `main.go`.

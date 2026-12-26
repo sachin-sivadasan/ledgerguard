@@ -295,37 +295,77 @@ token := crypto.DecryptAES256GCM(encrypted, masterKey)
 
 ## 6. Deployment Environments
 
-### Production — Hetzner Cloud
-- Single VPS (CX31: 4 vCPU, 8GB RAM)
-- Self-hosted PostgreSQL 16 (local)
-- Caddy reverse proxy (auto-SSL)
-- systemd services, ~$15/month
-- Deploy: `main` branch → GitHub Actions → SSH
+### Production — Hetzner, co-hosted (ADR-043)
+- Shared VPS, running alongside checkoutmate — **not** a dedicated box
+- Docker Compose (`deploy/cohost/docker-compose.cohost.yml`), not systemd units
+- PostgreSQL 16 and Redis 7 as compose services (`ledgerguard-db`, `ledgerguard-redis`;
+  the names are deliberately unique — a service named `postgres` would collide with
+  checkoutmate's on the shared network)
+- **checkoutmate's existing nginx + certbot are reused.** No Caddy. nginx proxies
+  `location /` wholesale to the `ledgerguard-api` service, which is why `/metrics`
+  is gated on the internal key rather than on a path rule
+- Three process roles plus a one-shot migration job — see **Process Roles — Hetzner** below
+- Deploy: SSH to the box, `git pull`, `docker compose … up -d --build`, then
+  `docker builder prune -f && docker image prune -f`. Never `docker system prune -af`
+  on the shared box
 
-### Staging — GCP Cloud Run (Backend)
-- Serverless containers (scale 0-2)
-- Cloud SQL PostgreSQL 14 (db-f1-micro, private IP)
-- Artifact Registry for Docker images
-- Secret Manager for credentials
-- VPC Connector for private networking
-- Deploy: `staging` branch → GitHub Actions → Docker build → Cloud Run
-- Cost: $0 (free credits)
+> **Corrected 2026-12-26.** This section described a dedicated CX31 running Caddy and
+> systemd services, deployed by GitHub Actions over SSH. That was the pre-ADR-043
+> arrangement; the co-host migration (2026-07-26) replaced every line of it and this
+> section was never updated. It sat directly above the new Process Roles subsection,
+> so §6 asserted two contradictory deployment models at once. Found by the Task 9
+> documentation review.
+
+### Staging — decommissioned (was GCP Cloud Run)
+
+GCP (`ledgerspear`: Cloud Run + Cloud SQL + VPC connector, ~₹2000/mo) was shut down
+on 2026-07-26 with the move to Hetzner; `scripts/gcp-deploy.sh` is retired. There is
+no separate staging backend — `app.ledgerspear.com` points at the same
+`api.ledgerspear.com` as production. Treat any remaining Cloud Run reference in the
+docs as historical.
 
 ### Frontend — Firebase Hosting
 - Static Flutter web builds served via Firebase CDN
-- Entry points: `main_dev.dart` (localhost), `main_staging.dart` (Cloud Run), `main_prod.dart` (Hetzner)
+- Entry point: a single `frontend-flutter/lib/main.dart`; the API URL comes from
+  `--dart-define=API_BASE_URL=…` at build time (`lib/core/config/app_config.dart`), not
+  from per-environment mains. The `main_dev.dart` / `main_staging.dart` /
+  `main_prod.dart` trio belongs to `frontend/app/` — the stale Bloc app, which is not
+  deployed (corrected 2026-12-26; the staging one pointed at the decommissioned Cloud Run)
 - SPA routing with rewrites to `index.html`
 - Deploy: GitHub Actions → `flutter build web` → Firebase Hosting deploy
 - Project: `ledgerguard-c7557`
 - Cost: $0 (free tier: 10GB bandwidth/month)
 - CORS: Backend allowlists `ledgerguard-c7557.web.app` and `ledgerguard-c7557.firebaseapp.com`
 
+### Process Roles — Hetzner (multi-instance phase 2, 2026-12-26)
+
+One Go binary, ROLE-gated at boot into three process roles plus a one-shot
+migration job (`backend/cmd/server/roles.go`):
+
+| Role | `ROLE=` | Serves | Starts |
+|---|---|---|---|
+| api | `api` | Authenticated HTTP surface + `/metrics` (internal-key gated) | Nothing from the queue or schedulers; `OwnsSync=true`, refuses the legacy direct-sync route |
+| worker | `worker` | `/health` only | Queue worker pools + `RecoveryService` (`role.RunsWorkers()`) |
+| scheduler | `scheduler` | `/health` only | Every scheduler behind a Redis lease — exactly one active instance per deployment — plus the admin-trigger queue consumer; refuses to boot without `QUEUE_OWNS_SYNC=true` |
+| migrate | `--migrate-only` flag, no `ROLE` | Nothing — runs once and exits | Migrations to completion; every other role `depends_on` it with `condition: service_completed_successfully` |
+
+All four build and run the identical image (`ledgerguard-backend:latest`,
+`deploy/cohost/docker-compose.cohost.yml`) — this is a deployment split of one
+codebase, not separate binaries. Planned replicas: api×2, worker×2,
+scheduler×1 (the lease means only one scheduler instance is ever active, but
+every replica's DB pool still opens), sized against Postgres's
+`max_connections=100` default (`DB_MAX_CONNS` 15/10/5 per role,
+docker-compose.cohost.yml:9-20). Full derivation, including why only the
+scheduler role needed a distributed lock: `docs/derivations/process-topology.md`.
+
 ---
 
 ## 7. Scalability Strategy
 
-### Current (MVP)
-- Single instance
+### Current
+- Three process roles (api / worker / scheduler), N replicas of api and
+  worker, exactly one active scheduler instance via a Redis lease — see
+  "Process Roles" above and `docs/derivations/process-topology.md`
 - PostgreSQL for all data
 - Full rebuild each sync
 
@@ -365,11 +405,14 @@ Phase 2: Incremental for recent transactions + periodic full rebuild
 Phase 3: Event-driven updates via webhooks
 ```
 
-### Horizontal Scaling (Future)
-- Stateless backend → multiple instances
-- PostgreSQL read replicas
-- Redis for caching/sessions
-- Background jobs via task queue
+### Horizontal Scaling
+- **Built (multi-instance phase 2, 2026-12-26):** role-split backend →
+  N api/worker replicas, one active scheduler via lease (see "Process
+  Roles" above)
+- **Still future:** PostgreSQL read replicas; a second backend host behind a
+  load balancer (phase 3 — see `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/`)
+- Redis already used for the job queue, progress tracking, and the scheduler
+  lease — not yet for sessions/caching
 
 ---
 
@@ -589,10 +632,16 @@ retrier := retry.New(
 - **Fields:** request_id, workspace_id, user_id, duration
 
 ### Metrics
-- Request latency (p50, p95, p99)
-- Sync duration
-- Error rates by type
-- Active workspaces
+- **Built (phase 2 Task 8):** Prometheus `/metrics`, internal-key gated,
+  reachable only on the `api` role (ADR-078) — rate-limit wait seconds
+  (by `partner_org_id`), full-sync duration histogram (by `app_id` and
+  success/failure), live Redis queue depth per queue
+  (`backend/internal/infrastructure/metrics/metrics.go`).
+  **Known gap:** full-sync duration is observed inside the `worker`
+  role's own process, which has no `/metrics` route — see `future.md`,
+  "FullSyncDuration is write-only on worker and permanently empty on api".
+- Request latency (p50, p95, p99), error rates by type, active
+  workspaces — not yet instrumented (aspirational)
 
 ### Alerting
 - Sync failures > 3 consecutive

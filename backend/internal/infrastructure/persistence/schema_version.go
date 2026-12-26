@@ -7,10 +7,11 @@ import (
 
 // ExpectedSchemaVersion is the migration head this binary was built against.
 // Bump it in the SAME commit as the migration that adds it — Task 7 bumps it
-// to 60, Task 9 to 61, and so on. Leaving it stale between commits makes the
-// guard test (TestExpectedSchemaVersionMatchesTheMigrationsOnDisk) red, and a
-// red suite between tasks is indistinguishable from a broken one.
-const ExpectedSchemaVersion int64 = 61
+// to 60, Task 9 to 61, Task 5 of the multi-instance phase 2 plan to 62, and so
+// on. Leaving it stale between commits makes the guard test
+// (TestExpectedSchemaVersionMatchesTheMigrationsOnDisk) red, and a red suite
+// between tasks is indistinguishable from a broken one.
+const ExpectedSchemaVersion int64 = 62
 
 // SchemaBehindError means the applied schema version is lower than the
 // version this binary expects. The binary must refuse to serve: it may rely

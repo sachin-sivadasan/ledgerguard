@@ -24,7 +24,7 @@ see [[no-ssh-to-servers]]).
 - **Deploy:** `deploy/cohost/docker-compose.cohost.yml` — `ledgerguard-api` (Go), `ledgerguard-db` (pg16), `ledgerguard-redis`, nginx front; networks `lg-internal` + `checkoutmate_default`. **FACT.**
 - **Logging (at inventory time, pre-migration):** Go **stdlib `log`** — ~376 `log.Printf`/`Println` (approx., grep-counted), **no structured logger**. *(Now migrated to zap/ecszap — Phase 4 below; only ~2 deliberate stdlib `log` calls remain.)* **FACT.**
 - **Correlation:** chi `RequestID` middleware + `lgmw.ResponseLogger` are wired in `router.go`, but the request ID is **not** in the `log.Printf` lines. **FACT** — this is the highest-leverage gap (Phase 4).
-- **Logs today:** default `json-file` driver → `docker logs ledgerguard-api`. No ES/Loki/Datadog. **FACT.**
+- **Logs today:** default `json-file` driver → `docker compose -f deploy/cohost/docker-compose.cohost.yml logs ledgerguard-api` (ledgerguard-api has no fixed `container_name` as of the Task 7 multi-instance compose, so `docker logs <name>` by itself no longer resolves — see deploy/cohost/README.md). No ES/Loki/Datadog. **FACT.**
 - **Tenant fields available:** every request has an org (`X-Org-Id`, `OrgContextMW`) and most an `appID` — these become the keyword fields that make "one org's / one app's story" queryable.
 
 ---
@@ -95,7 +95,27 @@ the Docker socket read-only + a config:
 # vector.toml
 [sources.docker]
 type = "docker_logs"
-include_containers = ["ledgerguard-api"]     # label-filtered — not the whole box
+include_containers = ["ledgerguard-api"]     # ⚠ AS WRITTEN THIS LIKELY MATCHES NOTHING.
+                                              # ledgerguard-api has no container_name
+                                              # (it must stay scalable), so its real
+                                              # name is compose-project-derived:
+                                              # "cohost-ledgerguard-api-1". Review
+                                              # reports Vector's docker_logs
+                                              # include_containers is a PREFIX match,
+                                              # and "ledgerguard-api" is not a prefix of
+                                              # "cohost-ledgerguard-api-1" — it starts
+                                              # with "cohost-". An earlier comment here
+                                              # claimed substring matching and concluded
+                                              # it "still matches"; that premise is the
+                                              # thing in doubt, so treat the reassurance
+                                              # as withdrawn.
+                                              # UNVERIFIED: nobody has yet confirmed
+                                              # prefix-vs-substring against an installed
+                                              # Vector. Before building this phase,
+                                              # check the docs for the pinned version,
+                                              # then anchor to "cohost-" or switch to
+                                              # include_labels (a compose label survives
+                                              # any container-name scheme).
 
 [transforms.parse]
 type = "remap"

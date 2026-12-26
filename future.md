@@ -1132,6 +1132,19 @@ un-claim on partial failure (so one app's `DuplicateActiveJobError` or a mid-loo
 doesn't strand the rest of that night unretried) — out of scope for phase 1. Revisit if
 N-instance exactness (not just a tolerated duplicate) becomes a real requirement.
 
+**Updated 2026-12-25 (phase 2 task 4, ADR-076).** The scheduler lease closes this **in
+practice** — of N scheduler instances only one runs the pass at all — but not **in
+principle**: the lease can change hands between the watermark read and the claim, which is
+exactly why `enqueueAll` now aborts mid-pass at every unit of work. The downstream
+absorption above still applies to whatever slips through, so this stays a tolerated
+duplicate rather than corruption.
+
+*(This entry was briefly duplicated. Task 4's brief said the race was already parked here;
+a case-sensitive grep for "catchup" missed this heading's "DailyCatchupScheduler", so a
+second entry was written claiming nothing was parked. Merged back into this one, which is
+the original. The lesson is the grep, not the race: searching for a snake_case identifier
+will not find its CamelCase spelling.)*
+
 ### DemoService.Enable can leave two demo apps for one partner account (found tracing Task 12)
 
 `Enable` calls `Disable` (list apps, delete the `IsDemo` ones) and then creates a fresh demo
@@ -1153,3 +1166,221 @@ syncing at all, rather than falling back to an unlocked rebuild.
 
 If a future deployment needs to run without Redis, this is the decision to
 revisit — not a bug to fix at the call site.
+
+### A flaky guard on mutual exclusion, and the flake is the test being wrong
+
+`TestOnlyOneOrphanedPendingSweepRunsAtATime`
+(`backend/internal/infrastructure/queue/recovery_lease_test.go`) launches two
+`recoverOrphanedPending` goroutines and asserts `sweeps == 1` after both have finished.
+
+**The lease does not promise that.** `AcquireSweepLease` is `SET NX` plus a compare-and-delete
+release, so it guarantees mutual exclusion **while held** — not a cap on how many sweeps occur
+in a window. If goroutine 1 acquires, runs (fast, against an empty repo) and releases before
+goroutine 2 reaches its `SET NX`, then goroutine 2 legitimately acquires and sweeps. Two
+sequential sweeps is **correct behaviour** and the test reports it as a failure.
+
+So the occasional red under parallel load is the assertion meeting reality, not a defect in
+the lease. Observed once during phase 2 work; passes 3/3 alone and 6×3 in parallel when
+re-run, which is exactly the signature that teaches people to re-run it.
+
+**Why this matters more than a normal flake.** It is a guard on mutual exclusion. A flaky
+guard in that position gets re-run until green as a habit, and then a real mutual-exclusion
+regression gets re-run away with it.
+
+**The fix is to assert what the lease actually guarantees:** that the two sweeps never
+*overlap*. Have the fake sweep signal entry, block until both goroutines have attempted
+acquisition, and assert the second attempt was refused while the first still held — or count
+concurrent entries rather than total runs.
+
+Not fixed during the phase-2 plan: it is a test-only defect in already-merged phase-1 code,
+and changing it from a phase-2 branch mixes concerns. The diagnosis above is the whole job;
+the edit is a few lines.
+
+## The notification lease does not survive a handover (phase 2 task 4, ADR-076)
+
+The scheduler lease makes exactly one instance the active one, which closes the
+**concurrent** N-copies hazard for `NotificationScheduler`. It does **not** close the
+**handover** case, and ADR-076 originally read as though it closed both.
+
+`lastCheckedHour` is per-process and a freshly-constructed scheduler starts at `-1`, while
+`renewOrAcquire` pushes `runNow` so a new holder runs a pass the moment it acquires — on
+purpose, because the work tickers are boot-relative and a standby would otherwise be up to
+a work interval late. Put together:
+
+> A user's daily summary hour is 09:00. Holder A sends at 09:00. The scheduler service is
+> rolled at 09:02 — which is how N instances get deployed in the first place. A releases
+> its lease on shutdown, B acquires within one renewal interval and runs immediately, B's
+> `lastCheckedHour == -1 != 9`, and **every user in that hour gets a second real email and
+> push.**
+
+Not a regression: the pre-lease `run()` also ticked immediately on start, so a restart
+always did this. What changed is that the lease is now the thing being pointed at as the
+fix, and it is the wrong shape for this half of the problem — no lease can help, because
+the two passes never overlap.
+
+**The closer is task 5 of this plan, not new code here.** `sent_notifications`, keyed
+`(user_id, app_id, sent_date, hour, kind)`, is exactly the durable per-user-per-hour marker
+this needs: the gate stops being "did *this process* already handle hour 9" and becomes
+"was this user's hour-9 summary already sent, by anyone". Deliberately not built in task 4
+— task 5 owns the table, and a second in-memory workaround would be a third place to get
+this wrong.
+
+## Backup/ops scripts assume a literal container name that container_name no longer provides (multi-instance phase 2, task 7)
+
+`scripts/backup/pg-backup.sh` and `scripts/backup/restore-check.sh` default
+`BACKUP_DB_CONTAINER` to `ledgerguard-db`, and `docs/DISASTER_RECOVERY.md` / 
+`docs/LOGS_MCP_SETUP.md` instruct `docker exec ledgerguard-db ...` / `docker logs
+ledgerguard-api`. All of these relied on `container_name` pinning the real Docker container
+name to that literal string. Task 7 removed `container_name` from every service in
+`deploy/cohost/docker-compose.cohost.yml` (it blocks `docker compose --scale`), so the real
+container name is now compose-project-derived (observed: `cohost-ledgerguard-db-1`,
+`cohost-ledgerguard-api-1` — project name `cohost` comes from the compose file's directory).
+The service name (`ledgerguard-db`, `ledgerguard-api`, …) still works for container-to-
+container DNS inside the compose networks, which is what the role services need — but
+`docker exec <name>` / `docker logs <name>` need the actual container, not the DNS alias.
+Not fixed in Task 7 (out of its file scope, and these are operational scripts the user runs
+directly on the Hetzner box). Fix options for later: resolve the container via `docker
+compose -f deploy/cohost/docker-compose.cohost.yml ps -q <service>` instead of a hardcoded
+name, or pin `COMPOSE_PROJECT_NAME` and hardcode the resulting name, or re-add
+`container_name` on a non-scaled service only (postgres/redis/migrate never scale; only
+api/worker/scheduler need it gone).
+
+## ~~FullSyncDuration is write-only on worker and permanently empty on api~~ — FIXED 2026-12-26
+
+**Fixed** (multi-instance phase 2, task 8 fix1). This entry described `/metrics` being
+reachable only on the `api` role while `FullSyncDuration` and `RateLimitWaitSeconds` are
+produced inside the `worker` process, so the operator-visible registry never received an
+observation. `router.NewHealthOnly` (`backend/internal/interfaces/http/router/health_only.go`)
+now takes a `prometheusHandler http.Handler` and `internalMW func(http.Handler) http.Handler`
+and mounts `/metrics` behind the same internal-key gate `router.New` uses — both must be
+non-nil or the route does not exist, matching `router.New`'s own fail-safe contract.
+`cmd/server/main.go`'s `NewHealthOnly` call site now passes `metricsRegistry.Handler()` and
+`internalMW`, the same values `router.New`'s `Config` gets. Each non-`api` role now scrapes
+its own process's instruments directly, rather than needing a cross-process aggregator.
+See `cmd/server/metrics_reachability_test.go` (`TestMetricsReachableFromTheRoleThatProducesEachInstrument`)
+for the regression guard, and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md` for the full
+writeup. The `RateLimitWaitSeconds`/queue-depth aside above was also correct as written and
+is unaffected.
+
+## Partner API rate limiter: request-count accounting, no per-org rate override (2026-12-26, task 10)
+
+ADR-079 moved the Shopify Partner API rate limiter to a fleet-wide Redis bucket (decision 8:
+request count, not Shopify's GraphQL "cost" points — nothing in this codebase reads or
+tracks that today). Real cost-based accounting, and a per-org rate override table (decision
+7 made this cheap to add later — rate/burst are already passed per-call, not baked into
+Redis state at bucket creation — but no such table exists yet), are both out of scope and
+deferred here.
+
+## `childWaitTimeout` is a hand-derived constant, not config-driven (2026-12-26, task 11)
+
+ADR-080 re-derived `childWaitTimeout` to 6h from five named constants
+(`fullSyncWorkersPerInstance`, `plannedInstances`, `maxConcurrentWavesPerOrg`,
+`singleAppWaveDurationAtN1`, `waitMarginFactor`) baked into
+`full_sync_processor.go`. It does not read `SHOPIFY_RATE_LIMIT_RPS`, `FULL_SYNC_WORKERS`, or
+the actual deployed instance count at runtime — if any of those change, the constant goes
+stale exactly the way the OLD 2h value did (its own comment named the same risk). Making it
+a value computed from config at startup (threaded through `NewFullSyncProcessor`) would
+close that gap but is a larger change than task 11's scope; deferred here.
+
+## nginx DNS round-robin has no health check — a bad replica keeps taking traffic (2026-12-26, task 12)
+
+Task 12 fixed `deploy/cohost/nginx-ledgerguard.conf` so `proxy_pass` re-resolves
+`ledgerguard-api` through Docker's embedded DNS (`resolver 127.0.0.11 valid=10s;` + a
+variable target) instead of caching the first IP forever. That buys load distribution
+across however many replicas Compose scales up, nothing more.
+
+**Named limitation: open-source nginx has no `health_check` directive** — that exists only
+in NGINX Plus. DNS round-robin alone cannot remove an individual replica from rotation
+based on its actual health; it only reflects which container names currently resolve.
+Concretely this means:
+- A replica that is up (container running, DNS entry present) but **broken** —
+  deadlocked, out of DB connections, panicking on every request — keeps receiving
+  roughly `1/N` of all requests (N = replica count) until something removes its DNS
+  record entirely (the container stops or is killed), not until it starts failing.
+- During a rolling deploy, a container the orchestrator has started replacing but not yet
+  torn down can still appear in DNS and take its share of traffic mid-replacement.
+- `/health`-polling from outside this nginx (e.g. Compose's own `healthcheck:` blocks)
+  does nothing for this: the *proxy* layer has no mechanism to act on that signal, Plus
+  or not, with this config.
+
+**Alternatives, not implemented, for whoever scales this beyond two co-hosted instances:**
+1. **Upgrade to NGINX Plus** for its `health_check` directive — simplest if cost is
+   acceptable, since the config shape barely changes.
+2. **Put a real load balancer in front** (HAProxy, Traefik, or a cloud LB) that does
+   active health checks and owns the upstream pool; nginx here would then proxy to one
+   fixed healthy address instead of doing service discovery itself. Bigger change — moves
+   the "who's healthy" decision out of this shared-VPS nginx entirely.
+3. **Lean on Compose's own healthcheck + restart policy** to pull a broken container down
+   fast (shrinking the window a bad replica is reachable) rather than trying to make nginx
+   detect it — cheaper than (1)/(2) but still probabilistic, not a real fix.
+Deferred because it is out of scope for task 12 (make DNS round-robin work at all) and
+because the co-hosted POC's current scale (N=2-3) makes the exposure window small; revisit
+before scaling further or before this ever serves traffic nginx Plus-less and unattended.
+
+## nginx failure mode moved from config-load to request-time (2026-12-26, task 12 review)
+
+The resolver/variable `proxy_pass` fix above trades one failure mode for another; this is
+not a drawback of the fix alone, the old form's failure mode was worse, and the comparison
+is the point.
+
+**Old (bare literal `proxy_pass http://ledgerguard-api:8080;`):** an unresolvable name was
+a **config-load** failure. nginx refuses to start (or refuses the reload) and says so —
+loud, immediate, and `nginx -t`/`-s reload` would have already caught it before this
+section's own README checklist moves on. The actual danger with the old form was never a
+loud failure; it was the opposite — nginx starting fine, caching the first resolved IP, and
+silently serving that one IP forever even as Compose scaled or replaced containers, with no
+error at any point.
+
+**New (variable target through `resolver 127.0.0.11 valid=10s;`):** an unresolvable name, or
+a resolved IP for a replica that has since been torn down, is a **request-time 502** instead
+— there is no `proxy_next_upstream` here, a single upstream name, and nothing to fail over
+to. During a rolling replace, a client's request can land in that 502 window for up to
+roughly `valid=10s` after the old replica disappears, until the next per-request DNS
+resolution picks up the replacement. This is bounded and self-healing (unlike the old
+form's silent-forever staleness) and loud (a 502 is visible to the client and to logs,
+where the old form produced no error signal at all) — strictly better, but it is a new
+failure shape an operator watching error rates during a deploy should expect to see, not
+mistake for an unrelated regression.
+
+Not actioned beyond documenting it: `proxy_next_upstream` has nothing to fail over to with
+a single upstream name, and widening the window further (health-checked pool, multiple
+named upstreams) is the same scope as the "no health_check directive" limitation above —
+deferred with it.
+
+## Redis-backed rate limiter fail-closed now covers the interactive api surface, not just sync (2026-12-26, I3)
+
+Known operational characteristic, not a bug to fix: ADR-079 (task 10) moved the Shopify
+Partner API rate limiter to a Redis-shared bucket per org, selected once at boot
+(`main.go:376-386`) and fail-closed on any Redis error (`partner_rate_limiter.go:267`,
+`shopify_partner_client.go:326`). Before that change, the `api` role's `AppHandler` flows
+(connecting a Shopify store, listing apps) used the in-process limiter, which has no Redis
+dependency — a Redis outage only paused syncing. Now those same interactive flows share the
+Redis-backed limiter and fail closed with it, because the choice of limiter is made once at
+boot and does not fall back mid-flight on a later Redis blip.
+
+**What an operator would observe during a Redis outage:** syncing stalls (expected, already
+true before task 10) AND "connect a Shopify store" / "list apps" in the live app starts
+returning errors (new — these previously degraded gracefully through the in-process
+bucket). Not actioned: this is decision 1 of ADR-079 (fail closed) working as chosen: Redis
+is already a hard dependency for syncing (locks, queue, heartbeats), so a per-call fallback
+to the in-process bucket would need its own design (how does it resync with the shared
+bucket when Redis comes back?) and was not part of task 10's scope. Revisit if interactive
+api availability during a Redis outage becomes a real incident rather than a documented
+characteristic.
+
+## M6: `verifyVersion` returns nil on a dirty schema — safe only because of what gates it (2026-12-26)
+
+`schema_version.go:41`'s `verifyVersion` returns `nil` (not a `SchemaBehindError`) when
+`dirty` is true, even though a dirty schema is not actually verified against anything. This
+is safe only as a consequence of two things happening to be true elsewhere, not because the
+function itself is safe in isolation: `migrate` (golang-migrate) exits non-zero on a dirty
+schema, and every role gates its own boot on a successful migration path (either its own
+`migrator.Up()` on normal boot, or the one-shot `migrate` compose job's exit code the
+deploy-time `depends_on: condition: service_completed_successfully` waits on). If a role is
+ever started standalone against an already-dirty schema — outside either of those gates, e.g.
+a manual `go run ./cmd/server` against a database some other process left dirty — it boots
+and serves on that schema, `verifyVersion` having said nothing. Not actioned: no code path in
+this repo currently reaches `VerifyVersion` with `dirty=true` and keeps running past it, so
+there is no live defect to point at, only a latent one. Revisit if a deployment shape is ever
+introduced where a role's boot is not gated on a migration step's own exit status.

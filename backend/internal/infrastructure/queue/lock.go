@@ -13,6 +13,21 @@ import (
 )
 
 const (
+	// lockTTL bounds how long a CRASHED worker's lock survives before the
+	// crash-recovery sweep (ReleaseLockIfJobDead) may reclaim it. A live
+	// worker never lets it get that stale: heartbeatLoop (worker.go) renews
+	// the lock every lockExtensionInterval for the whole life of the job,
+	// independent of how long the job's own work takes — so lockTTL does not
+	// bound how long a legitimately-running sync may take.
+	//
+	// lockTTL used to equal processors.childWaitTimeout at 2h each, by
+	// coincidence rather than by any dependency between them. Task 11
+	// (ADR-080) re-derived childWaitTimeout to 6h for the fleet-wide Partner
+	// API rate limiter (task 10) and deliberately did NOT raise lockTTL to
+	// match: lockTTL answers "how stale can a dead worker's lock get before
+	// recovery reclaims it", which has nothing to do with the shared rate
+	// limiter's contention — raising it to 6h would only make every crashed
+	// job, of every sync type, sit unreclaimed for up to 6h instead of 2h.
 	lockTTL               = 2 * time.Hour
 	heartbeatTTL          = 20 * time.Minute
 	heartbeatInterval     = 10 * time.Minute
@@ -316,4 +331,37 @@ func (lm *LockManager) LockExtensionInterval() time.Duration {
 func (lm *LockManager) SetIntervalsForTest(heartbeat, lockExtension time.Duration) {
 	lm.heartbeatOverride = heartbeat
 	lm.lockExtendOverride = lockExtension
+}
+
+// RenewSweepLease extends the named sweep lease's TTL only if the current
+// value matches holder (Lua atomic compare-and-PEXPIRE), the same pattern as
+// ExtendLockIfOwner. It reports whether the lease was still ours to extend:
+// false means we no longer hold it and must stop doing the work it guards.
+//
+// This exists because AcquireSweepLease and ReleaseSweepLease cannot renew
+// between them. Acquire is SET NX, so a holder calling it on its own live
+// lease always declines, and a false return cannot be distinguished from
+// "someone else took it". The only composition of the two that extends a TTL
+// is release-then-reacquire, which deliberately deletes the key the lease is
+// made of: in that window a standby's NX succeeds and TWO instances believe
+// they are the active one, which is the entire failure this lease exists to
+// prevent. Phase 1's sweep never needed renewal (a sweep either finishes
+// inside sweepLeaseTTL or is presumed dead), so it was never written; a
+// long-lived scheduler lease does.
+//
+// A missing key returns false, not an error: PEXPIRE on a vanished key is the
+// normal way a holder learns its lease lapsed while it was idle.
+func (lm *LockManager) RenewSweepLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+	key := sweepLeaseKey(name)
+	script := redis.NewScript(`
+		if redis.call("GET", KEYS[1]) == ARGV[1] then
+			return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+		end
+		return 0
+	`)
+	result, err := script.Run(ctx, lm.client, []string{key}, holder, int(ttl.Milliseconds())).Int()
+	if err != nil {
+		return false, fmt.Errorf("failed to renew sweep lease %s: %w", key, err)
+	}
+	return result == 1, nil
 }

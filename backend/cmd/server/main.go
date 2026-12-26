@@ -29,6 +29,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/config"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/metrics"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/queue/processors"
@@ -58,6 +59,7 @@ func run() error {
 
 	// Parse command line flags
 	configPath := flag.String("config", "", "Path to config file (yaml)")
+	migrateOnly := flag.Bool("migrate-only", false, "Run database migrations to completion, log the resulting schema version, and exit. Used by the dedicated one-shot \"migrate\" compose service; app services wait on it via depends_on: condition: service_completed_successfully instead of each racing Up() at boot.")
 	flag.Parse()
 
 	// Allow CONFIG_PATH env var as fallback
@@ -70,6 +72,36 @@ func run() error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
+	// --migrate-only short-circuits everything below: no role parsing, no
+	// HTTP server, no queue wiring — just the migration job this flag exists
+	// to run, then exit. Kept as a call into a separate function (not inlined
+	// here) so the AST boot guard in
+	// internal/infrastructure/persistence/schema_boot_guard_test.go, which
+	// expects exactly one call to migrator.Up() inside run(), is unaffected.
+	if *migrateOnly {
+		_, logCleanup := logging.Init(cfg.Log.Level, version)
+		defer logCleanup()
+		return runMigrateOnly(cfg)
+	}
+
+	// Parse and validate the role early. An unrecognised role is an error,
+	// not a default, so the process refuses to boot on a typo.
+	role, err := parseRole(cfg.Role)
+	if err != nil {
+		return fmt.Errorf("failed to parse role: %w", err)
+	}
+
+	// A dedicated scheduler process that never constructs the daily catch-up
+	// scheduler would otherwise boot healthy, pass its health probe and
+	// acquire the scheduler lease, while the nightly catch-up silently never
+	// fires; a dedicated worker with neither queue flag set would otherwise
+	// boot healthy and drain nothing — see requireBootableRoleConfig's own
+	// comment for why the predicates are the literal role values and must
+	// stay that way.
+	if err := requireBootableRoleConfig(role, cfg.Queue.OwnsSync, cfg.Queue.RunsWorkers); err != nil {
+		return err
+	}
+
 	// Structured logging: install zap globally + redirect the stdlib log into it, so
 	// every existing log.Printf becomes structured JSON (ECS fields) immediately.
 	_, logCleanup := logging.Init(cfg.Log.Level, version)
@@ -79,9 +111,11 @@ func run() error {
 		zap.L().Info("loaded config", zap.String("path", *configPath))
 	}
 
+	zap.L().Info("process role", zap.String("role", string(role)))
+
 	// Initialize database connection
 	var db *persistence.PostgresDB
-	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN())
+	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN(), int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns))
 	if err != nil {
 		zap.L().Warn("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")
@@ -119,6 +153,25 @@ func run() error {
 				// never checked its own schema.
 				return fmt.Errorf("failed to initialize migrator: %w", migratorErr)
 			} else {
+				// I2 (2026-12-26): logged before Up() is invoked, not
+				// after, for the same reason runMigrateOnly logs this —
+				// golang-migrate's Up() takes a Postgres advisory lock
+				// (pg_advisory_lock) before applying anything and blocks on
+				// it INDEFINITELY if another migrator process already holds
+				// it. EVERY role calls Up() here on every normal boot, not
+				// only the one-shot "migrate" compose job: depends_on:
+				// condition: service_completed_successfully only serialises
+				// the DEPLOY case, where every role service waits on that
+				// job's own Up() to finish first. It does nothing for a
+				// replica started afterwards — `docker compose --scale
+				// ledgerguard-api=2`, the exact exercise multi-instance
+				// phase 2 exists to enable — whose new instance calls this
+				// Up() itself, racing whatever else might be migrating.
+				// Against a schema already at ExpectedSchemaVersion this is
+				// a fast no-op; against one a migration is actively
+				// applying to, it blocks on this same lock, silently, like
+				// a hung boot, unless this line says so first.
+				zap.L().Info(migrationLockWaitLogMsg)
 				migrateErr := migrator.Up()
 				var verifyErr error
 				if migrateErr == nil {
@@ -198,6 +251,68 @@ func run() error {
 		}
 	}
 
+	// Metrics registry (Task 8). Built unconditionally — the two instruments
+	// that don't depend on redis (RateLimitWaitSeconds, FullSyncDuration)
+	// always exist, so partnerClient and the full-sync processor always have
+	// something to report to, whether or not /metrics ends up reachable
+	// (that depends on InternalMW, decided far below at router wiring).
+	metricsRegistry := metrics.NewRegistry()
+	if redisClient != nil {
+		metricsRegistry.RegisterQueueDepth(redisClient, map[string]string{
+			queue.RegularQueueKey:  "regular",
+			queue.FullSyncQueueKey: "full_sync",
+		})
+	}
+
+	// schedulerLocks is the lease store that makes MORE THAN ONE scheduler-role
+	// instance safe: Role.RunsSchedulers() decides whether this process is in
+	// the running at all, and the lease decides which of those instances is the
+	// active one. Constructed here, before any scheduler, because the
+	// notification scheduler is wired several hundred lines before the queue's
+	// own lock manager exists.
+	//
+	// nil when Redis is absent (queue disabled). The schedulers then fall back
+	// to their own unleased loops, which is correct for the single-instance
+	// deployment that configuration describes -- there is nothing to exclude.
+	// Running N instances with Redis off is the one unsafe combination, and it
+	// is logged as such at every scheduler start.
+	var schedulerLocks *queue.LockManager
+	if redisClient != nil {
+		schedulerLocks = queue.NewLockManager(redisClient)
+	}
+
+	// leasedSchedulers collects every LeasedScheduler for the shutdown drain.
+	var leasedSchedulers []*scheduler.LeasedScheduler
+
+	// startLeased starts work behind the named lease when Redis is available,
+	// and falls back to fallback() (the scheduler's own loop) when it is not.
+	// installGate, when non-nil, receives the predicate the wrapped scheduler
+	// must consult BETWEEN units of work inside a pass. It is installed before
+	// Start, and deliberately not in the unleased fallback: with no lease there
+	// is nothing to lose mid-pass.
+	startLeased := func(name string, interval time.Duration, work func(context.Context), installGate func(func() bool), fallback func()) {
+		if schedulerLocks == nil {
+			zap.L().Warn("scheduler started WITHOUT a lease (Redis unavailable): safe for one instance only",
+				zap.String("scheduler", name))
+			fallback()
+			return
+		}
+		ls := scheduler.NewLeasedScheduler(name, schedulerLocks, interval, work)
+		if installGate != nil {
+			installGate(ls.HoldsLease)
+		}
+		if err := ls.Start(ctx); err != nil {
+			// A refusal here means the wiring is wrong, not that the lease is
+			// contended (standing by is a silent, normal outcome). Falling back
+			// to the unleased loop would start on every instance, so this
+			// starts nothing at all.
+			zap.L().Error("refusing to start scheduler: leased wrapper rejected the wiring",
+				zap.String("scheduler", name), zap.Error(err))
+			return
+		}
+		leasedSchedulers = append(leasedSchedulers, ls)
+	}
+
 	// Initialize repositories
 	var userRepo *persistence.PostgresUserRepository
 	var partnerRepo *persistence.PostgresPartnerAccountRepository
@@ -267,9 +382,28 @@ func run() error {
 	// Initialize Shopify Partner client for fetching apps with rate limiting
 	partnerClientOpts := []external.ShopifyPartnerClientOption{
 		external.WithRequestsPerSecond(cfg.Shopify.RateLimitRPS),
+		external.WithRateLimitWaitMetric(metricsRegistry.RateLimitWaitSeconds),
 	}
 	if cfg.Shopify.PartnerAPIURL != "" {
 		partnerClientOpts = append(partnerClientOpts, external.WithBaseURL(cfg.Shopify.PartnerAPIURL))
+	}
+	// A fleet-wide (Redis-backed) limiter replaces the legacy in-process one
+	// whenever Redis is available. Two apps belonging to the same partner
+	// org sync concurrently by design (the sync lock is keyed by app, the
+	// rate limiter by org — see PartnerRateLimiter's doc comment), so with
+	// more than one process the in-process bucket alone is no longer
+	// correct. redisClient == nil (ROLE=all / local dev / no Redis
+	// configured) keeps the legacy behavior.
+	if redisClient != nil {
+		burst := int(cfg.Shopify.RateLimitRPS)
+		if burst < 1 {
+			burst = 1
+		}
+		partnerClientOpts = append(partnerClientOpts, external.WithPartnerRateLimiter(
+			external.NewRedisRateLimiter(redisClient, cfg.Shopify.RateLimitRPS, burst,
+				external.WithRedisRateLimiterMetric(metricsRegistry.RateLimitWaitSeconds),
+			),
+		))
 	}
 	partnerClient := external.NewShopifyPartnerClient(partnerClientOpts...)
 
@@ -353,11 +487,20 @@ func run() error {
 		// queue's locked path for the same app. QueueOwnsSync is a required
 		// argument precisely so this cannot be forgotten.
 		syncHandler = handler.NewSyncHandler(syncService, partnerRepo, appRepo,
-			handler.QueueOwnsSync(cfg.Queue.Enabled))
+			handler.QueueOwnsSync(cfg.Queue.OwnsSync))
 		zap.L().Info("Sync handler initialized")
 
-		// Initialize and start scheduler (skip if queue-based sync is enabled)
-		if !cfg.Queue.Enabled {
+		// Initialize and start scheduler (skip if queue-based sync owns
+		// syncing for this deployment, or if this process runs the queue's
+		// worker pools itself). SyncScheduler.Start always errors (ADR-073 —
+		// SyncService has no lock manager), so reaching the call below is
+		// fatal at boot: this condition must therefore be true (skip) for
+		// EVERY config where something else already handles sync, including
+		// a future ROLE=api process with OwnsSync=true, RunsWorkers=false —
+		// keying this on RunsWorkers alone would call Start() for exactly
+		// that config and crash it at boot, which is the defect this task
+		// exists to remove.
+		if !cfg.Queue.OwnsSync && !cfg.Queue.RunsWorkers {
 			syncScheduler = scheduler.NewSyncScheduler(syncService, partnerRepo)
 			if err := syncScheduler.Start(ctx); err != nil {
 				return err
@@ -736,10 +879,26 @@ func run() error {
 		slackProvider := external.NewSlackNotificationProvider()
 		notificationService = notificationService.WithSlackNotifier(slackProvider)
 
+		// Restart-safe dedupe for scheduled per-user notifications (Task 5,
+		// multi-instance phase 2): a redeploy mid-hour used to resend every
+		// daily summary, because lastCheckedHour lived only in the dead
+		// process's memory. The claim lives in Postgres instead, so it
+		// survives the restart that defeated the in-memory version.
+		sentNotificationRepo := persistence.NewPostgresSentNotificationRepository(db.Pool)
+		notificationService = notificationService.WithSentNotificationClaimer(sentNotificationRepo)
+		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+			Name: "sent_notifications", Prune: sentNotificationRepo.DeleteOlderThan})
+
 		deviceHandler = handler.NewDeviceHandler(notificationService)
 		zap.L().Info("Notification service and device handler initialized")
 
-		// Initialize notification scheduler for daily summaries
+		// Initialize notification scheduler for daily summaries.
+		//
+		// CONSTRUCTED on any role, STARTED only on the scheduler role: the
+		// scheduler role's admin-trigger consumer needs the handle to answer a
+		// manual trigger, and constructing it starts nothing. The ticker is
+		// what must not run on N api instances — it sends a push per user per
+		// day, so N instances send N copies.
 		if snapshotRepo != nil && appRepo != nil && partnerRepo != nil {
 			notificationScheduler = scheduler.NewNotificationScheduler(
 				notificationService,
@@ -748,8 +907,19 @@ func run() error {
 				appRepo,
 				partnerRepo,
 			)
-			notificationScheduler.Start(ctx)
-			zap.L().Info("Notification scheduler started (15-minute check interval)")
+			if role.RunsSchedulers() {
+				// The one scheduler that is genuinely unsafe at N instances:
+				// lastCheckedHour is per-process, so N instances send N copies
+				// of every daily summary. CheckOnce (not RunOnce, which forces
+				// a resend) is one pass; the lease gate also stops a pass
+				// part-way through the user list if the lease is lost.
+				startLeased(scheduler.LeaseNameNotification,
+					notificationScheduler.Interval(),
+					func(c context.Context) { notificationScheduler.CheckOnce(c) },
+					func(gate func() bool) { notificationScheduler.WithLeaseGate(gate) },
+					func() { notificationScheduler.Start(ctx) })
+				zap.L().Info("Notification scheduler started (15-minute check interval)")
+			}
 		}
 	}
 
@@ -921,8 +1091,13 @@ func run() error {
 		if platformAuditService != nil {
 			adminHandler.WithAuditor(platformAuditService)
 		}
-		if notificationScheduler != nil {
-			adminHandler.WithNotificationScheduler(notificationScheduler)
+		// The admin trigger endpoints publish to the scheduler role rather
+		// than calling the schedulers in-process; on ROLE=api those handles do
+		// not exist. See admin_triggers.go.
+		if redisClient != nil {
+			adminHandler.WithTriggerPublisher(redisAdminTriggerPublisher{rdb: redisClient})
+		} else {
+			zap.L().Warn("admin scheduler triggers disabled: no redis client (they answer 503)")
 		}
 		if readModelBuilder != nil {
 			adminHandler.SetReadModelBuilder(readModelBuilder)
@@ -939,8 +1114,25 @@ func run() error {
 	var dailyCatchupScheduler *scheduler.DailyCatchupScheduler
 	var fxRateScheduler *scheduler.FXRateScheduler
 	var auditRetentionScheduler *scheduler.AuditRetentionScheduler
+	var adminTriggerConsumer *adminTriggerConsumer
 
-	if cfg.Queue.Enabled && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
+	// CONSTRUCTION vs STARTUP, stated once for the whole block below.
+	//
+	// This outer condition decides CONSTRUCTION: does this deployment use the
+	// queue at all, for anything — enqueueing (OwnsSync) or draining
+	// (RunsWorkers)? It must be an OR. Keying it on RunsWorkers alone (the
+	// defect this task exists to fix) made it a deployment-wide "do workers
+	// run anywhere" switch, so a ROLE=api process (OwnsSync=true,
+	// RunsWorkers=false — queue_flags_test.go pins this exact pairing) built
+	// NONE of queueSyncService, queueSyncHandler or dailyCatchupScheduler:
+	// the router then mounted none of /enqueue, /jobs, /jobs/{id},
+	// /jobs/{id}/progress, /jobs/{id}/cancel (router.go's queueSyncHandler
+	// nil-check) with the legacy route already refusing on OwnsSync — no sync
+	// surface at all, while the live Flutter app calls /enqueue and /jobs.
+	// Each construction inside this block is commented with which side of
+	// the construction/startup line it sits on; `role.RunsWorkers()` and
+	// `role.RunsSchedulers()` below gate STARTUP only, never construction.
+	if (cfg.Queue.OwnsSync || cfg.Queue.RunsWorkers) && redisClient != nil && syncJobRepo != nil && appRepo != nil && partnerRepo != nil && encryptor != nil {
 		lockManager := queue.NewLockManager(redisClient)
 		progressTracker := queue.NewProgressTracker(redisClient, syncJobRepo, 2*time.Second, 30*time.Second)
 		processorRegistry := queue.NewProcessorRegistry()
@@ -996,9 +1188,11 @@ func run() error {
 			))
 		}
 
-		processorRegistry.Register(processors.NewFullSyncProcessor(
+		fullSyncProcessor := processors.NewFullSyncProcessor(
 			syncJobRepo, redisClient, lockManager, progressTracker,
-		))
+		)
+		fullSyncProcessor.SetMetrics(metricsRegistry.FullSyncDuration)
+		processorRegistry.Register(fullSyncProcessor)
 
 		// Recovery runs before THIS instance starts its workers, but with the
 		// multi-instance sweep lease (queue.sweepLeaseName) the invariant is
@@ -1013,39 +1207,73 @@ func run() error {
 		// entirely, and run with stale locks until the 10-minute periodic
 		// sweep picks them up. Deliberately not retried or waited on here —
 		// that would trade a rare degraded boot for a guaranteed slow one.
-		recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
-		recoveryService.RecoverOnStartup(ctx)
-		recoveryService.StartPeriodicRecovery(ctx)
+		//
+		// STARTUP side of the line. Recovery and both worker pools are the
+		// one thing in this block that only a draining process may run: a
+		// second instance recovering stale locks or draining the same queue
+		// races the one already doing it. role.RunsWorkers() says THIS
+		// process is the drainer; the enclosing if (CONSTRUCTION, see the
+		// comment above it) only says the deployment uses the queue at all.
+		// An api instance still needs everything constructed above it — the
+		// lock manager, the progress tracker — and queueSyncService/
+		// queueSyncHandler below, to ENQUEUE.
+		if role.RunsWorkers() {
+			recoveryService = queue.NewRecoveryService(syncJobRepo, redisClient, lockManager, 10*time.Minute)
+			recoveryService.RecoverOnStartup(ctx)
+			recoveryService.StartPeriodicRecovery(ctx)
 
-		// Start worker pools (after recovery clears stale locks)
-		regularWorkerPool = queue.NewWorkerPool(
-			"regular", queue.RegularQueueKey, cfg.Queue.NumWorkers,
-			redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
-		)
-		regularWorkerPool.Start(ctx)
+			// Start worker pools (after recovery clears stale locks)
+			regularWorkerPool = queue.NewWorkerPool(
+				"regular", queue.RegularQueueKey, cfg.Queue.NumWorkers,
+				redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
+			)
+			regularWorkerPool.Start(ctx)
 
-		fullSyncWorkerPool = queue.NewWorkerPool(
-			"full", queue.FullSyncQueueKey, cfg.Queue.FullSyncWorkers,
-			redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
-		)
-		fullSyncWorkerPool.Start(ctx)
+			fullSyncWorkerPool = queue.NewWorkerPool(
+				"full", queue.FullSyncQueueKey, cfg.Queue.FullSyncWorkers,
+				redisClient, syncJobRepo, lockManager, progressTracker, processorRegistry,
+			)
+			fullSyncWorkerPool.Start(ctx)
+		}
 
-		// Create queue sync service and handler
+		// CONSTRUCTION side of the line, deliberately NOT inside
+		// `if role.RunsWorkers()` above. An api instance (OwnsSync=true,
+		// RunsWorkers=false) must SERVE /enqueue and /jobs — it never drains
+		// a queue, but it is the thing that puts work on one — so
+		// queueSyncHandler must exist whenever this outer block's
+		// dependencies exist, independent of which role is doing the
+		// draining. This is the exact pair the task-5b review found still
+		// nested one level too deep, under the role gate meant only for
+		// worker pools/recovery.
 		queueSyncService = appservice.NewQueueSyncService(
 			syncJobRepo, appRepo, partnerRepo, redisClient, lockManager, progressTracker,
 		)
 		queueSyncService.SetTracker(tracker)
 		queueSyncHandler = handler.NewQueueSyncHandler(queueSyncService, partnerRepo, appRepo)
 
-		// Start daily catchup scheduler, driven by a durable watermark
-		// (scheduler_runs) rather than an in-memory lastRunDate — a process
-		// down across the whole of the target hour used to skip the night
-		// with no catch-up at all (Task 7). db is guaranteed non-nil here:
-		// syncJobRepo (checked above) is only constructed from db.Pool.
+		// CONSTRUCTION side of the line, same reasoning: the admin-trigger
+		// consumer and, on the scheduler role, the nightly ticker both need
+		// this handle, so it is built on every role that reaches this outer
+		// block. driven by a durable watermark (scheduler_runs) rather than
+		// an in-memory lastRunDate — a process down across the whole of the
+		// target hour used to skip the night with no catch-up at all (Task
+		// 7). db is guaranteed non-nil here: syncJobRepo (checked above) is
+		// only constructed from db.Pool.
+		//
+		// STARTUP side of the line is the `if role.RunsSchedulers()` just
+		// below: only the scheduler role runs the nightly ticker itself — N
+		// instances behind a load balancer would otherwise each enqueue the
+		// whole catch-up at 3 AM.
 		schedulerRunRepo := persistence.NewPostgresSchedulerRunRepository(db.Pool)
 		dailyCatchupScheduler = scheduler.NewDailyCatchupScheduler(queueSyncService, appRepo, partnerRepo, schedulerRunRepo)
-		dailyCatchupScheduler.Start(ctx)
-		zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
+		if role.RunsSchedulers() {
+			startLeased(scheduler.LeaseNameDailyCatchup,
+				dailyCatchupScheduler.Interval(),
+				func(c context.Context) { dailyCatchupScheduler.CheckOnce(c) },
+				func(gate func() bool) { dailyCatchupScheduler.WithLeaseGate(gate) },
+				func() { dailyCatchupScheduler.Start(ctx) })
+			zap.L().Info("Daily catchup scheduler started (3 AM UTC earliest, durable watermark)")
+		}
 
 		zap.L().Info("Queue-based sync system initialized")
 	}
@@ -1057,10 +1285,18 @@ func run() error {
 	// audit_log was missing from both the list and the wiring, and the list made the
 	// omission read as intentional. The registrations are the enumeration; a prose
 	// copy of them only goes stale.
-	if cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
+	// Scheduler role only: a daily prune is one job, and N instances running it
+	// concurrently is N concurrent DELETEs over the same rows.
+	if role.RunsSchedulers() && cfg.Audit.RetentionDays > 0 && len(auditPruners) > 0 {
 		auditRetentionSvc := appservice.NewAuditRetentionService(cfg.Audit.RetentionDays, auditPruners...)
 		auditRetentionScheduler = scheduler.NewAuditRetentionScheduler(auditRetentionSvc)
-		auditRetentionScheduler.Start(ctx)
+		// No mid-pass gate to install: a prune is a single DELETE per table,
+		// not a walk over per-tenant units of work.
+		startLeased(scheduler.LeaseNameAuditRetention,
+			auditRetentionScheduler.Interval(),
+			func(c context.Context) { auditRetentionScheduler.PruneOnce(c) },
+			nil,
+			func() { auditRetentionScheduler.Start(ctx) })
 		zap.L().Info("audit retention enabled", zap.Int("stores", len(auditPruners)), zap.Int("retention_days", cfg.Audit.RetentionDays))
 	}
 
@@ -1072,8 +1308,20 @@ func run() error {
 		frankfurterClient := external.NewFrankfurterClient("https://api.frankfurter.dev", &http.Client{Timeout: 30 * time.Second})
 		fxRateRepo := persistence.NewPostgresFXRateRepository(db.Pool)
 		fxRateScheduler = scheduler.NewFXRateScheduler(frankfurterClient, fxRateRepo)
-		fxRateScheduler.Start(ctx)
-		zap.L().Info("fx rate scheduler started")
+		// Scheduler role only. The currencyConverter wired below is a READ of
+		// fx_rates and stays on every role; it is the fetch-and-write loop
+		// that must have exactly one owner.
+		if role.RunsSchedulers() {
+			// NOT "safe -- append-only": fx_rates' primary key includes
+			// observed_at DEFAULT NOW(), so two instances inserting the same
+			// ECB rate write two rows and ON CONFLICT DO NOTHING never fires.
+			startLeased(scheduler.LeaseNameFXRate,
+				fxRateScheduler.Interval(),
+				func(c context.Context) { fxRateScheduler.RunOnce(c) },
+				nil,
+				func() { fxRateScheduler.Start(ctx) })
+			zap.L().Info("fx rate scheduler started")
+		}
 
 		// Task 4e: wire the converter into the three response-assembly points
 		// that can answer ?display_currency= (ADR-067) -- the dashboard
@@ -1093,9 +1341,26 @@ func run() error {
 		}
 	}
 
-	// Wire daily catchup scheduler into admin handler (after queue init)
-	if adminHandler != nil && dailyCatchupScheduler != nil {
-		adminHandler.WithDailyCatchupScheduler(dailyCatchupScheduler)
+	// The scheduler role consumes operator-initiated trigger requests published
+	// by whichever process serves /admin. Wired here, after the queue block,
+	// because dailyCatchupScheduler is constructed in it.
+	//
+	// Each handle is nil-checked as a CONCRETE pointer before being boxed into
+	// the consumer's interface field — a nil *DailyCatchupScheduler inside a
+	// non-nil interface would pass the consumer's own nil check and panic. Same
+	// trap as appendDrain below.
+	if role.RunsSchedulers() && redisClient != nil {
+		adminTriggerConsumer = newAdminTriggerConsumer(redisClient)
+		if notificationScheduler != nil {
+			adminTriggerConsumer.WithDailySummary(notificationScheduler)
+		}
+		if dailyCatchupScheduler != nil {
+			adminTriggerConsumer.WithDailyCatchup(dailyCatchupScheduler)
+		}
+		adminTriggerConsumer.Start(ctx)
+		zap.L().Info("admin trigger consumer started",
+			zap.Bool("daily_summary", notificationScheduler != nil),
+			zap.Bool("daily_catchup", dailyCatchupScheduler != nil))
 	}
 
 	// Initialize chat GraphQL handler and chat handler
@@ -1285,6 +1550,7 @@ func run() error {
 		AdminMW:                       adminMW,
 		OrgAdminMW:                    orgAdminMW,
 		InternalMW:                    internalMW,
+		PrometheusHandler:             metricsRegistry.Handler(),
 	}
 
 	// Wire Revenue API middleware (API key auth, rate limiting, audit logging)
@@ -1304,7 +1570,22 @@ func run() error {
 		routerCfg.ChatModulesHandler = chatHandler.HandleListModules
 	}
 
-	r := router.New(routerCfg)
+	// A non-api role still needs a listener. compose probes
+	// `wget http://localhost:8080/health` on every service under
+	// restart: unless-stopped, so a process with no listener is permanently
+	// unhealthy and restarts forever — see router.NewHealthOnly.
+	var r http.Handler
+	if role.ServesOnlyHealth() {
+		// Same PrometheusHandler and InternalMW the api role gets (routerCfg
+		// above) — two of the three instruments (FullSyncDuration,
+		// RateLimitWaitSeconds) are produced inside THIS process for
+		// worker/scheduler, and the only way to scrape them is here. See
+		// router.NewHealthOnly's comment.
+		r = router.NewHealthOnly(healthHandler, string(role), metricsRegistry.Handler(), internalMW)
+		zap.L().Info("serving /health only", zap.String("role", string(role)))
+	} else {
+		r = router.New(routerCfg)
+	}
 
 	server := &http.Server{
 		Addr:         ":" + cfg.Server.Port,
@@ -1378,8 +1659,14 @@ func run() error {
 	if fxRateScheduler != nil {
 		appendDrain(fxRateScheduler.Stop, "FX rate scheduler")
 	}
+	for _, ls := range leasedSchedulers {
+		appendDrain(ls.Stop, "Leased scheduler")
+	}
 	if auditRetentionScheduler != nil {
 		appendDrain(auditRetentionScheduler.Stop, "Audit retention scheduler")
+	}
+	if adminTriggerConsumer != nil {
+		appendDrain(adminTriggerConsumer.Stop, "Admin trigger consumer")
 	}
 
 	// flushTimeout (20s) deliberately exceeds auditWriteTimeout (15s,

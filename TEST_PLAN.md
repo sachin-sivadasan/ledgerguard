@@ -1825,3 +1825,326 @@ only living in `future.md`:
 None of these are proposed test IDs yet — they need a plan, not a slot in this table — but
 leaving them undocumented here would repeat the exact gap the review found in the derivation
 itself: a guard that covers the common path and omits the other writers.
+
+## §29 `sent_notifications` dedupe for daily summaries (multi-instance phase 2, task 5) — 2026-12-26
+
+New scenarios, all green:
+
+- **Duplicate send for the identical key is deduped.**
+  `TestNotificationService_SendDailySummary_DedupesSameKey` — two `SendDailySummary` calls for
+  one `(user, app, date, hour, kind)` deliver exactly once (asserted on
+  `pushProvider.sentNotifications`, the real delivery, never on the fake claimer's own call
+  counters).
+- **Different hour is a legitimate second send (negative control).**
+  `TestNotificationService_SendDailySummary_DifferentHourSendsAgain` — same user/app/date,
+  hours 9 and 10, must deliver twice.
+- **`force=true` bypasses the claim.**
+  `TestNotificationService_SendDailySummary_ForceBypassesClaim` — an ordinary send followed by
+  a forced send for the identical key delivers twice.
+- **A totally failed send releases its claim; a partially successful one does not.**
+  `TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure` — a send where no
+  Slack is configured and every push fails errors out, then a retry with a working push
+  provider for the identical key proves the claim was released (real second delivery, not a
+  claimed=false no-op). `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure` —
+  one of two tokens fails (`mockPushNotificationProvider.errForToken`), one succeeds; a retry
+  for the identical key must NOT deliver a second time, because releasing on a partial
+  failure would duplicate the channel that already succeeded.
+- **SQL shape, no DB harness** (mirrors `processed_webhook_repository_test.go`'s pattern):
+  `TestClaimSendUsesOnConflictDoNothing`, `TestReleaseSendDeletesByFullKey`,
+  `TestDeleteOlderThanDeletesFromSentNotificationsBySentAt`.
+- **Admin `?force=true` endpoint.** `TestAdminTriggers_DailySummaryForceParam` (omitted →
+  false, explicit false, explicit true — all three checked against both the published
+  trigger params AND the audit record's `details`, since the audit row is what must
+  distinguish a forced re-send from a routine one); `TestAdminTriggers_RejectsBadForceParam`
+  (unparseable value → 400 before publish).
+- **Redis round-trip and scheduler plumbing.** `TestAdminTriggerConsumer_PassesForceThrough` /
+  `TestAdminTriggerConsumer_ForceDefaultsFalse` (`cmd/server`);
+  `TestNotificationScheduler_RunForHour_PassesHourAndForceThrough` /
+  `TestNotificationScheduler_CheckAndSend_NeverForces` (the ticker-driven pass must never
+  force, only the admin trigger path may).
+- **Retention.** `TestEveryTableIsEitherPrunedOrExemptWithAReason` (phase 1 Task 11's
+  discover-every-table guard) covers `sent_notifications` via its registered
+  `NamedAuditPruner` — no new test needed, the existing guard is what Task 5's brief required
+  satisfying.
+
+### Panic containment + lastCheckedHour retry (2026-12-26, two findings on d846b73)
+
+- **A panic mid-send releases its claim and does not stop the batch.**
+  `TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` — a push provider
+  that panics for one device token: `SendDailySummary` returns a non-nil error, zero
+  deliveries happened, and a retry for the identical key with a working provider delivers
+  (proves the claim was released, not stranded).
+  `TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` —
+  end-to-end with the real `*service.NotificationService` wired into the scheduler: userA's
+  push panics, userB (the next user in the batch) must still be delivered to, and a direct
+  retry for userA afterwards must deliver. Asserts on real recorded deliveries
+  (`panicPushProvider.sent`), never on the local fake claimer's own call counts.
+- **An aborted batch (lost lease, query error, panic) is retried on the next tick, not
+  skipped.** `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` — a lease lost
+  between two users on tick 1 must result in the second user being sent on tick 2 of the same
+  hour, proving `lastCheckedHour` was not advanced before the loop finished.
+- **Negative controls (must stay green through all of the above):**
+  `TestNotificationService_SendDailySummary_DedupesSameKey`,
+  `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure` — the recover must not
+  turn a partial success into a release, and must not affect ordinary dedupe behaviour.
+
+
+### Task 8: Metrics (2026-12-26)
+
+- **Rate-limit wait counter.** `TestTokenBucketWait_RecordsBlockedTimeOnlyWhenBlocked` —
+  fast path (token available) records 0; a forced block (burst exhausted, slow refill) records
+  a plausible, non-zero value. `TestShopifyPartnerClient_RateLimitWaitLabeledByOrg` — blocking
+  org-a's limiter must not move org-b's `partner_org_id` series.
+- **Full-sync duration histogram.** `TestFullSyncProcessor_ObservesDurationPerApp` — exactly 0
+  samples before `Process` runs, exactly 1 after, under the real `app_id` from the payload
+  (discovered, not assumed); `status=failure` must stay at 0 for a clean run.
+  `TestFullSyncProcessor_ObservesDurationOnPartialFailure` — a partial-failure run lands on
+  `status=failure`, never `status=success`.
+- **Queue depth collector.** `TestQueueDepthCollector_ReportsLiveLengthPerQueue` — depth
+  tracks redis live across two `Collect()` calls, not a value captured at construction.
+  `TestQueueDepthCollector_ReportsZeroForEmptyQueue` — an empty, reachable queue reports 0,
+  it is not omitted (omission would look like "no data", a different and worse signal on a
+  dashboard). `TestRegistry_RegisterQueueDepthWithNilReaderIsNoop` — a nil reader (no redis)
+  must not panic and must leave `Registry.QueueDepth` nil.
+- **`/metrics` route protection.** `TestMetricsRouteRequiresInternalKey` (3 subtests:
+  unauthenticated → 401, wrong key → 401, correct key → 200 with body) — built on the real
+  `router.New` + real `middleware.InternalKeyMiddleware`, exercised through `httptest`, not the
+  handler called directly, since the question under test is whether the middleware sits in the
+  actual request path. `TestMetricsNotMountedWithoutInternalMW` — no `InternalMW` configured ⇒
+  no route at all (fail-safe direction). `TestMetricsNotServedByHealthOnlyRouter` — the
+  `worker`/`scheduler` mux (`router.NewHealthOnly`) has no `/metrics` route; this is the
+  regression test for "metrics mounted on a non-api role".
+- **Mutations run and reverted** (see `IMPLEMENTATION_LOG.md` for verbatim failure messages):
+  (a) stop incrementing the limiter counter; (b) drop the auth middleware from `/metrics`;
+  (c) register `/metrics` directly on the health-only (non-api-role) router.
+
+
+### Task 9: Phase-2 documentation (2026-12-26)
+
+Documentation-only task — no Go code changed, so no new test scenarios. Verification was
+instead: `plantuml -tsvg` rendering both edited `.puml` files (not just `-checkonly`) to
+confirm they still parse after the edits; `scripts/verify-citations.sh` resolving every
+`file:line` citation in the new derivation to real code (0 MISSING, 0 SUSPECT on the final
+run); and `go build ./... && go vet ./... && go test ./... -count=1` staying green at the
+same count as BASE `67e9d08`, confirming the task touched no source the existing suite
+exercises.
+
+### Task 8 (fix1): `/metrics` reachable from `worker`/`scheduler` (2026-12-26)
+
+Fixes the defect Task 9 recorded (`future.md`, ADR-078 "Consequence" section):
+`FullSyncDuration` and `RateLimitWaitSeconds` are produced inside the `worker` process,
+but only the `api` role previously had a `/metrics` route at all.
+
+- **`router.NewHealthOnly` now serves `/metrics`, gated like `router.New`'s.**
+  `TestHealthOnlyMetricsRequiresInternalKey` — unauthenticated `GET /metrics` against the
+  REAL `NewHealthOnly` + REAL `InternalKeyMiddleware` via `httptest` (not the handler
+  called directly) → 401. `TestHealthOnlyMetricsReachableWithCorrectKey` — correct
+  `X-Internal-Key` → 200, non-empty body (proves test 1 isn't trivially green because the
+  route is simply absent). `TestHealthOnlyHealthStaysUnauthenticated` — `/health` on the
+  SAME mux, with `/metrics` wired behind the key, stays unauthenticated — this is the
+  compose healthcheck probe (`wget http://localhost:8080/health`, every service
+  `restart: unless-stopped`); breaking it restarts every worker/scheduler forever.
+- **`TestMetricsNotServedByHealthOnlyRouter` updated, not deleted.** Its old assertion
+  ("NewHealthOnly never serves `/metrics`, full stop") is now the wrong claim — the whole
+  point of this fix is that it does, when wired. Updated to assert the fail-safe direction
+  instead: with `prometheusHandler, internalMW` both `nil` (what a caller passes when,
+  e.g., `INTERNAL_KEY` is unset), the route is absent — mirroring
+  `TestMetricsNotMountedWithoutInternalMW`'s assertion about `router.New`, on the other
+  mux. Not a weakened guard: it is the SAME "both non-nil or absent" property, restated
+  for the new parameters instead of the removed ones.
+- **`TestMetricsReachableFromTheRoleThatProducesEachInstrument`
+  (`cmd/server/metrics_reachability_test.go`) — the regression guard for the actual
+  defect.** For each of the three instruments and each role `allRoles()` returns whose
+  process produces it (a `produces func(Role) bool` predicate per instrument, cited
+  against the real producing call site — e.g. `FullSyncProcessor.Process` only runs under
+  a started `WorkerPool`, gated on `Role.RunsWorkers()`), builds the mux that role
+  actually gets via `buildRouterForRole` (mirrors `main.go`'s own
+  `role.ServesOnlyHealth()` branch) and asserts `GET /metrics` with the correct key
+  returns 200 with the instrument's metric name present in the body. 8 `(instrument,
+  role)` pairs are discovered and checked; `t.Fatalf`s on an empty set rather than passing
+  vacuously. This predicate mapping is NOT purely structural/AST-discoverable the way
+  `roles_test.go`'s bool-predicate discovery is — "which role's goroutines call
+  `Observe()`" is a dataflow fact through queue-processor construction and
+  `WorkerPool.Start()`, not a method shape a parser can recover — so the roles are
+  discovered (`allRoles()`) and the router-selection logic is discovered (mirrors
+  `main.go`'s real branch), but the instrument→role mapping itself is asserted as a cited
+  static fact, not derived.
+- **Mutations run and reverted** (verbatim failure messages, `diff`-confirmed reverts, in
+  `IMPLEMENTATION_LOG.md`): (1) drop the internal-key middleware from the health-only
+  `/metrics` mount → `TestHealthOnlyMetricsRequiresInternalKey` fails; (2) remove the
+  `/metrics` route from `NewHealthOnly` entirely (the pre-fix shape) →
+  `TestHealthOnlyMetricsReachableWithCorrectKey` fails AND
+  `TestMetricsReachableFromTheRoleThatProducesEachInstrument` fails on every
+  `worker`/`scheduler` subtest — confirming this static mapping is exactly what BASE
+  (`c78c9ac`) would have failed, since BASE's `NewHealthOnly` had no metrics parameters at
+  all; (3) apply the internal-key middleware to `/health` too →
+  `TestHealthOnlyHealthStaysUnauthenticated` fails (and three unrelated pre-existing
+  `nil, nil` tests panic on a nil-middleware call, an even louder failure).
+- Negative controls `TestMetricsRouteRequiresInternalKey` and
+  `TestMetricsNotMountedWithoutInternalMW` (both about `router.New`, untouched by this
+  fix) stayed green throughout every mutation above.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
+  passing subtests (BASE `c78c9ac`: 1671; +12 new).
+
+### Task 8 (fix2): close the exhaustiveness gap in the metrics-reachability guard (2026-12-26)
+
+`TestMetricsReachableFromTheRoleThatProducesEachInstrument` (fix1, above) works, but its
+instrument list was a hand-written 3-entry `cases` table matching `metrics.Registry`'s 3
+exported instrument fields only by coincidence — nothing forced the table to track the
+struct. A fourth instrument added later with no `cases` entry would compile, run, and
+pass silently, the guard quietly covering only the original three forever. This is the
+repo's single most repeated defect class (a guard that enumerates its subjects instead of
+discovering them).
+
+- **`discoverInstrumentFieldNames(t)`** (`cmd/server/metrics_reachability_test.go`) uses
+  `reflect` to enumerate `metrics.Registry`'s exported fields and keep the ones whose type
+  implements `prometheus.Collector` — the property that actually distinguishes an
+  instrument field (`RateLimitWaitSeconds *prometheus.CounterVec`, `FullSyncDuration
+  *prometheus.HistogramVec`, `QueueDepth *QueueDepthCollector`, all three `Collector`s)
+  from a non-instrument field (`reg *prometheus.Registry`, excluded automatically by being
+  unexported — `PkgPath != ""` — not by a name list). Today all 3 exported fields qualify.
+  `t.Fatalf`s if it discovers zero fields, so the guard cannot pass vacuously on an empty
+  subject set.
+- The main test now cross-checks: every name `discoverInstrumentFieldNames` returns must
+  appear as a `cases[i].label`; a discovered field missing from the table is `t.Errorf`'d
+  **by name**, saying a new instrument needs a producing-role entry. The hand-written
+  `produces` mapping itself is NOT derived — "which role's process calls the thing that
+  observes this instrument" is a dataflow fact (queue-processor registration,
+  `WorkerPool.Start`), not something reflection or AST can recover — so the mapping stays
+  hand-written, cited against the real call sites, exactly as fix1 left it. This change is
+  about completeness of the subject list, not about deriving the mapping.
+- **Mutation 1 (the one that matters):** added a fourth exported instrument field,
+  `TestMutationCounter prometheus.Counter`, to `metrics.Registry` (registered like its
+  neighbours via `reg.MustRegister`), with no `cases` entry. Failed:
+  `metrics.Registry has an exported instrument field "TestMutationCounter" with no entry
+  in this test's \`cases\` (produces) table — a new instrument was added with no
+  producing-role mapping, so its reachability from the role that produces it is never
+  checked. Add a \`cases\` entry for "TestMutationCounter" naming the role whose process
+  produces it.` Added a `cases` entry (`produces: func(r Role) bool { return
+  r.RunsWorkers() }`) → passed, with 2 new discovered subtests
+  (`TestMutationCounter/worker`, `TestMutationCounter/all`). Both the field and the table
+  entry were reverted afterward; `git diff` on `metrics.go` confirmed byte-identical to
+  BASE.
+- **Mutation 2:** removed the `QueueDepth` entry from the `cases` table. Failed:
+  `metrics.Registry has an exported instrument field "QueueDepth" with no entry in this
+  test's \`cases\` (produces) table — ...`. Reverted; byte-identical.
+- **Negative controls stayed green throughout both mutations:**
+  `RateLimitWaitSeconds/worker`, `FullSyncDuration/worker`, `QueueDepth/worker`,
+  `QueueDepth/scheduler`, `TestHealthOnlyMetricsRequiresInternalKey`,
+  `TestHealthOnlyHealthStaysUnauthenticated`.
+- `git status --porcelain` clean before committing — only
+  `cmd/server/metrics_reachability_test.go` changed; no production code.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1683
+  passing subtests (unchanged from fix1 — the completeness check runs inline inside the
+  existing test function and adds no new `t.Run` subtests).
+
+### Task 10: Redis Partner API rate limiter, fleet-wide per org (2026-12-26)
+
+See ADR-079 (`DECISIONS.md`) for the eight decisions and
+`internal/infrastructure/external/partner_rate_limiter.go` /
+`partner_rate_limiter_test.go`.
+
+- **Shared budget across instances.** `TestRedisRateLimiter_SharesBudgetAcrossInstances`:
+  two `RedisRateLimiter` values built from two separate `*redis.Client` connections to one
+  `miniredis` server (two "instances" sharing one Redis, same convention this repo's queue
+  tests already use). Instance A exhausts a burst of 2 for one org; instance B must then
+  find the budget exhausted, proven by a short `context.WithTimeout` actually expiring
+  (`context.DeadlineExceeded`) rather than returning a free token immediately.
+- **Fail closed on a Redis error.** `TestRedisRateLimiter_FailsClosedOnRedisError`: kills the
+  backing `miniredis`, asserts `Wait` returns a non-nil error rather than letting the
+  request through unlimited.
+- **Fleet-wide 429 penalty.** `TestRedisRateLimiter_PenaltyBlocksFleet`: instance A calls
+  `Penalize`; instance B, which never called it, must still be blocked for roughly the
+  penalty duration on the SAME org, and must NOT be blocked on a different org.
+  `TestRedisRateLimiter_PenalizeZeroIsNoop` covers the zero/negative-duration no-op case.
+- **Metric continuity.** `TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`:
+  the Redis-backed limiter must report blocked time to the SAME
+  `partner_api_rate_limit_wait_seconds_total` CounterVec (labeled `partner_org_id`, with the
+  same `"unknown"` fallback for an empty org) that the in-process `tokenBucket` already used
+  (task 8) — proves the series stays continuous rather than resetting under a new name.
+- **Empty org id (decision 6) and 429→Penalize wiring (decision 5) at the
+  `executeWithRetry` call site**, not just inside `RedisRateLimiter` itself:
+  `TestExecuteWithRetry_PassesOrgIDThroughToLimiter` (asserts `Wait` is called with `""`
+  for the no-context-org path — `AppHandler`'s — and with the real org ID when
+  `WithOrganizationID` is set) and `TestExecuteWithRetry_429PenalizesTheInstalledLimiter`
+  (asserts exactly one `Penalize` call, for the right org, after one 429), both using a
+  `fakeRateLimiter` that records every call's `orgID`.
+- **Mutations run and reverted:**
+  1. `RedisRateLimiter.Wait` made to fail open on a Redis error (`return nil` instead of the
+     wrapped error) → `TestRedisRateLimiter_FailsClosedOnRedisError` failed:
+     `GUARD FAILED TO DISCOVER ITS SUBJECT: Wait returned nil after the backing Redis was
+     closed — a Redis failure must fail closed (return an error), not let the request
+     through unlimited`.
+  2. The Lua bucket keyed by a random per-`RedisRateLimiter`-instance id in addition to org
+     (`redisBucketKeyPrefix + instanceID + ":" + orgID`) → `TestRedisRateLimiter_SharesBudgetAcrossInstances`
+     failed: `GUARD FAILED TO DISCOVER ITS SUBJECT: instance B's Wait returned nil (a free
+     token) after instance A exhausted the shared burst of 2 — the two instances are not
+     sharing one budget (elapsed 770.917µs)`.
+  3. `executeWithRetry`'s 429 branch's `Penalize` call dropped →
+     `TestExecuteWithRetry_429PenalizesTheInstalledLimiter` failed: `GUARD FAILED TO
+     DISCOVER ITS SUBJECT: expected exactly 1 Penalize call after one 429, got 0`.
+  All three reverted via backup-file `diff`; confirmed byte-identical to pre-mutation.
+- `git status --porcelain` clean before committing — only the two new files and
+  `cmd/server/main.go` + `shopify_partner_client.go` changed.
+- Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1690
+  passing subtests (BASE `2a4aa0f`: 1683; +7 new top-level tests in
+  `partner_rate_limiter_test.go`, none with `t.Run` subtests).
+
+## Task 11: Re-derive `childWaitTimeout` for the fleet-wide rate limiter (multi-instance phase 2/3)
+
+- `internal/infrastructure/queue/processors/full_sync_timeout_test.go` (new):
+  - `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` — scales the REAL,
+    current `childWaitTimeout` (read directly from the source, same package; not a
+    hand-copied number) and a fixed "realistic worst-case contention" duration (3h — above
+    the old 2h deadline, below the new 6h one) through the same fixed ratio, then drives
+    `FullSyncProcessor.Process` with children that only complete after the scaled delay.
+    Exercises the real `waitForChildren` control flow (abandon-on-deadline), not a constant
+    comparison — reading `childWaitTimeout` is what lets mutating it back to `2 * time.Hour`
+    change this test's verdict without touching the test file.
+  - `TestFullSyncProcessor_TimeoutTooShortAbandonsChildren` — in-file negative control: an
+    explicit too-short timeout with children that never complete, asserting the error names
+    the abandonment (`"timed out"` + `"waiting for children"`), proving the harness itself
+    can produce a failure before relying on an external source mutation to prove it.
+  - Mutation (a): `childWaitTimeout` reverted to `2 * time.Hour` →
+    `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed:
+    `Process returned timed out after 120ms waiting for children [transaction_sync(pending)];
+    a wave that legitimately takes 180ms under fleet contention must not be abandoned by a
+    childWaitTimeout of 120ms`. Reverted; test green again.
+  - Mutation (b): `queue.lockTTL` re-equalised to `6 * time.Hour` (matching the new
+    `childWaitTimeout`) → `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob` (pre-existing,
+    `internal/infrastructure/queue/recovery_release_test.go`) failed: `expected a genuinely
+    dead job's lock to be released, still held by "dead-worker"` — the test's fixture sets
+    `StartedAt` 3h in the past specifically to clear the OLD 2h `lockTTL`; at 6h it no longer
+    does. Reverted; test green again.
+- `internal/infrastructure/config/config_test.go`:
+  - `TestLoad_RefusesNonPositiveRateLimitRPS` — a YAML file with `rate_limit_rps: 0`, `-1`,
+    `-3.5` must make `config.Load` return an error (the Redis rate limiter's Lua divides by
+    the refill rate on its unmet-wait branch; 0 is a division by zero). Mutation (c): the new
+    validation removed from `Load` → this test failed for all three values, e.g.
+    `shopify.rate_limit_rps: 0 in the config file: want Load to refuse it with an error ...,
+    got nil error`. Reverted; test green again.
+  - `TestLoad_Defaults_RateLimitRPSPositive` — the untouched default path (no file, no env)
+    must still load with `RateLimitRPS > 0`, so the new check does not reject the common case
+    every other test in the file relies on.
+
+Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1694 passing
+subtests (BASE `fb6281e`: 1690; +4 new top-level tests, no new `t.Run` subtests).
+
+## Task 13: Scale, and read the numbers — documentation only (multi-instance phase 2/3)
+
+No Go code changed; no new tests. Verification for this task is the existing suite staying
+green plus the derivation's own citation check:
+
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green, 1695
+  `=== RUN` invocations, 0 failures, matching BASE `201b20f` exactly.
+- `./scripts/verify-citations.sh docs/derivations/rate-limit-budget.md` — every citation
+  resolves (no MISSING); three flagged SUSPECT (citing a decision comment rather than a bare
+  statement) were read by eye against the cited source and confirmed to land correctly.
+- `plantuml -checkonly docs/C4_current.puml` — parses with no errors after the Redis
+  relationship-text edits.
+
+The actual measurement this task's own steps 1-3 would produce (single-instance baseline,
+then worker=2 reading, for `partner_api_rate_limit_wait_seconds_total` and
+`full_sync_duration_seconds`) is NOT run here — see
+`docs/runbooks/scale-worker-and-api.md`'s baseline table, left intentionally blank for the
+operator to fill in on the real fleet.

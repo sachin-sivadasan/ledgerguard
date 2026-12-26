@@ -15,6 +15,19 @@ import (
 const (
 	RegularQueueKey  = "lg:sync:queue"
 	FullSyncQueueKey = "lg:sync:queue:full"
+	// AdminTriggerQueueKey carries operator-initiated scheduler runs from the
+	// process serving /admin to the process running the scheduler role. It
+	// lives here with the other queue keys rather than in cmd/server so the
+	// "lg:" namespace has one home; a second key scheme is how two processes
+	// end up agreeing on a key by coincidence.
+	AdminTriggerQueueKey = "lg:admin:trigger:queue"
+	// AdminTriggerQueueMaxDepth bounds that list. Publishing never blocks on a
+	// consumer (LPUSH returns whether or not one is listening), so a
+	// deployment with no scheduler role running would otherwise grow the list
+	// once per operator click forever. At the cap a publish is REFUSED, not
+	// made room for: the caller is told 503 at the time rather than 202
+	// followed by a silent drop.
+	AdminTriggerQueueMaxDepth = 100
 )
 
 // SyncJobPayload is the JSON payload pushed into Redis queues

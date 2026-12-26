@@ -3,13 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/sachin-sivadasan/ledgerguard/internal/application/scheduler"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
@@ -37,10 +37,124 @@ type AdminAuditor interface {
 // AdminHandler serves admin dashboard endpoints.
 type AdminHandler struct {
 	adminRepo        repository.AdminRepository
-	notifSched       *scheduler.NotificationScheduler
-	catchupSched     *scheduler.DailyCatchupScheduler
+	triggers         AdminTriggerPublisher
 	readModelBuilder ReadModelRebuilder
 	auditor          AdminAuditor
+}
+
+// Admin trigger kinds. These are the wire values carried through Redis, so the
+// publisher (this package) and the consumer (the scheduler role) name the same
+// constants rather than two copies of the same string literal.
+const (
+	AdminTriggerKindDailySummary = "daily_summary"
+	AdminTriggerKindDailyCatchup = "daily_catchup"
+)
+
+// AdminTriggerPublisher hands an operator-initiated scheduler run to whichever
+// process runs the scheduler role, and returns the id it can be followed by.
+//
+// The handler used to hold *scheduler.NotificationScheduler and
+// *scheduler.DailyCatchupScheduler directly and call them synchronously. Under
+// the role split those handles are nil on an api instance — the schedulers run
+// in a different process — so the admin trigger would have answered 503 on
+// every instance that serves the admin UI. Publishing is what makes the
+// trigger work across the split, and it also stops the HTTP request owning a
+// platform-wide job: RunForHour and RunOnce iterate every user and every app
+// against a 15s WriteTimeout.
+type AdminTriggerPublisher interface {
+	PublishAdminTrigger(ctx context.Context, kind string, params map[string]any) (jobID string, err error)
+}
+
+// ErrAdminTriggerQueueFull is returned by a publisher that refused the trigger
+// because the queue is at its cap — nothing was enqueued and nothing was
+// dropped.
+//
+// Declared here, in the package that must MAP it, rather than next to the
+// publisher: the handler is what turns it into a status code, and it owes the
+// caller a different answer from "the publish broke". A full queue means the
+// scheduler role is not draining, which is a 503 the operator can act on.
+var ErrAdminTriggerQueueFull = errors.New("admin trigger queue is full")
+
+// WithTriggerPublisher supplies the sink for operator-initiated scheduler runs.
+func (h *AdminHandler) WithTriggerPublisher(p AdminTriggerPublisher) *AdminHandler {
+	h.triggers = p
+	return h
+}
+
+// publishTrigger records the action, publishes it, and writes the 202. It
+// returns having written a response in every case.
+//
+// 202 and not 200: the count the old synchronous handlers returned
+// ("users_notified", "jobs_enqueued") was the one thing a published trigger
+// cannot report, and inventing a zero for it would have been a fabricated
+// value rendered as a fact. The job id is what the caller actually gets.
+func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
+	kind string, action entity.AuditAction, params map[string]any) {
+
+	if h.triggers == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "admin trigger publisher not configured")
+		return
+	}
+
+	if !h.auditOrRefuse(w, r, action, entity.AuditResourcePlatform, nil, params) {
+		return
+	}
+
+	jobID, err := h.triggers.PublishAdminTrigger(r.Context(), kind, params)
+	if err != nil {
+		logging.FromContext(r.Context()).Error("admin trigger publish failed",
+			zap.String("kind", kind), zap.Error(err))
+
+		// The authorizing record above was written for an action that did not
+		// happen. Record the outcome too rather than leaving a trail that says
+		// an operator triggered a job which never existed. Best-effort: this is
+		// a correction to an already-written row, so failing it must not turn a
+		// publish failure into a second, different error for the caller.
+		h.recordTriggerFailure(r, action, kind, params, err)
+
+		if errors.Is(err, ErrAdminTriggerQueueFull) {
+			// 503, not 202: "accepted" would be a lie, and not 502 either —
+			// nothing is broken, the scheduler role is simply not draining.
+			writeJSONError(w, http.StatusServiceUnavailable,
+				"the admin trigger queue is full; no scheduler is consuming it")
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, "failed to publish the trigger")
+		return
+	}
+
+	logging.FromContext(r.Context()).Info("admin trigger published",
+		zap.String("kind", kind), zap.String("job_id", jobID), zap.Any("params", params))
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	body := map[string]interface{}{"job_id": jobID, "kind": kind, "status": "accepted"}
+	for k, v := range params {
+		body[k] = v
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// recordTriggerFailure appends an audit row saying the published action did not
+// publish. Best-effort by design — see its caller.
+func (h *AdminHandler) recordTriggerFailure(r *http.Request, action entity.AuditAction,
+	kind string, params map[string]any, cause error) {
+
+	user := middleware.UserFromContext(r.Context())
+	if user == nil || h.auditor == nil {
+		return // unreachable past auditOrRefuse; not worth depending on that
+	}
+
+	details := map[string]any{"kind": kind, "published": false, "error": cause.Error()}
+	for k, v := range params {
+		details[k] = v
+	}
+	if err := h.auditor.LogSync(r.Context(), &user.ID, action,
+		entity.AuditResourcePlatform, nil, details, r.RemoteAddr, r.UserAgent()); err != nil {
+		logging.FromContext(r.Context()).Error(
+			"admin trigger failure not recorded — the audit log says it was triggered",
+			zap.String("kind", kind), zap.Error(err))
+	}
 }
 
 // WithAuditor supplies the audit sink for the admin surface.
@@ -118,12 +232,6 @@ func (h *AdminHandler) auditRead(r *http.Request, endpoint string, resultCount i
 
 func NewAdminHandler(adminRepo repository.AdminRepository) *AdminHandler {
 	return &AdminHandler{adminRepo: adminRepo}
-}
-
-// WithNotificationScheduler adds the notification scheduler for admin triggers.
-func (h *AdminHandler) WithNotificationScheduler(s *scheduler.NotificationScheduler) *AdminHandler {
-	h.notifSched = s
-	return h
 }
 
 // ListUsers returns all users with onboarding status, plan tier, and app count.
@@ -281,14 +389,17 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 }
 
 // TriggerDailySummary triggers daily summary notifications for a given hour.
-// POST /api/v1/admin/notifications/daily-summary?hour=8
+// POST /api/v1/admin/notifications/daily-summary?hour=8&force=true
 // Defaults to current UTC hour if not specified.
+//
+// force=true bypasses the sent_notifications dedupe claim added for the
+// restart-resend bug. This endpoint exists specifically to re-send
+// deliberately, so bypassing the claim is the feature, not something to
+// guard against — but the audit record below must say whether a given call
+// was an ordinary (deduped) trigger or an operator deliberately forcing a
+// duplicate, which is why "force" rides in the same params map auditOrRefuse
+// persists rather than being a second, undifferentiated action.
 func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Request) {
-	if h.notifSched == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "notification scheduler not configured")
-		return
-	}
-
 	hour := time.Now().UTC().Hour()
 	if v := r.URL.Query().Get("hour"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 23 {
@@ -299,24 +410,18 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerSummary,
-		entity.AuditResourcePlatform, nil, map[string]any{"hour": hour}) {
-		return
+	force := false
+	if v := r.URL.Query().Get("force"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "force must be a boolean")
+			return
+		}
+		force = b
 	}
 
-	usersNotified := h.notifSched.RunForHour(r.Context(), hour)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"hour":           hour,
-		"users_notified": usersNotified,
-	})
-}
-
-// WithDailyCatchupScheduler adds the daily catchup scheduler for admin triggers.
-func (h *AdminHandler) WithDailyCatchupScheduler(s *scheduler.DailyCatchupScheduler) *AdminHandler {
-	h.catchupSched = s
-	return h
+	h.publishTrigger(w, r, AdminTriggerKindDailySummary,
+		entity.AuditActionAdminTriggerSummary, map[string]any{"hour": hour, "force": force})
 }
 
 // SetReadModelBuilder adds the read model builder for admin rebuild triggers.
@@ -359,11 +464,6 @@ func (h *AdminHandler) RebuildReadModel(w http.ResponseWriter, r *http.Request) 
 // TriggerDailyCatchup triggers the daily catchup sync for all apps.
 // POST /api/v1/admin/sync/daily-catchup?lookback_days=2
 func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Request) {
-	if h.catchupSched == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "daily catchup scheduler not configured")
-		return
-	}
-
 	lookbackDays := 2
 	if v := r.URL.Query().Get("lookback_days"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 30 {
@@ -374,16 +474,6 @@ func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if !h.auditOrRefuse(w, r, entity.AuditActionAdminTriggerCatchup,
-		entity.AuditResourcePlatform, nil, map[string]any{"lookback_days": lookbackDays}) {
-		return
-	}
-
-	jobCount := h.catchupSched.RunOnce(r.Context(), lookbackDays)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"lookback_days": lookbackDays,
-		"jobs_enqueued": jobCount,
-	})
+	h.publishTrigger(w, r, AdminTriggerKindDailyCatchup,
+		entity.AuditActionAdminTriggerCatchup, map[string]any{"lookback_days": lookbackDays})
 }

@@ -26,6 +26,7 @@ type Config struct {
 	Session    SessionConfig    `yaml:"session"`
 	Log        LogConfig        `yaml:"log"`
 	Webhook    WebhookConfig    `yaml:"webhook"`
+	Role       string           `yaml:"role"` // "api", "worker", "scheduler", "all" (default "all")
 }
 
 type LogConfig struct {
@@ -80,7 +81,24 @@ type RedisConfig struct {
 }
 
 type QueueConfig struct {
-	Enabled               bool   `yaml:"enabled"`
+	// Enabled is a deprecated alias: QUEUE_ENABLED keeps setting both OwnsSync
+	// and RunsWorkers below for backward compatibility (there is a live .env
+	// on Hetzner that sets it), and this field itself is still read by the
+	// two call sites that do not yet need the role split. Prefer OwnsSync /
+	// RunsWorkers in new code.
+	Enabled bool `yaml:"enabled"`
+
+	// OwnsSync says whether the queue — not the legacy in-process
+	// SyncScheduler/SyncHandler path — owns syncing for this deployment.
+	// A process can have OwnsSync=true while RunsWorkers=false (e.g. a
+	// future ROLE=api instance): it must refuse the legacy sync routes
+	// without itself running worker pools.
+	OwnsSync bool `yaml:"owns_sync"`
+
+	// RunsWorkers says whether this process should start the queue's worker
+	// pools and recovery service. Independent of OwnsSync so a non-worker
+	// process can still defer to the queue for sync ownership.
+	RunsWorkers           bool   `yaml:"runs_workers"`
 	NumWorkers            int    `yaml:"num_workers"`
 	FullSyncWorkers       int    `yaml:"full_sync_workers"`
 	RecoveryInterval      string `yaml:"recovery_interval"`       // e.g. "10m"
@@ -120,6 +138,14 @@ type DatabaseConfig struct {
 	DBName         string `yaml:"name"`
 	SSLMode        string `yaml:"sslmode"`
 	MigrationsPath string `yaml:"migrations_path"`
+	// MaxConns/MinConns size this process's pgxpool. Defaults (25/5) keep a
+	// single ROLE=all instance's behaviour unchanged from before these
+	// existed. A multi-instance deployment (Task 7) sets them per role via
+	// DB_MAX_CONNS/DB_MIN_CONNS so N replicas' pools sum to less than
+	// Postgres's max_connections — see the compose file's connection-budget
+	// comment for the arithmetic.
+	MaxConns int `yaml:"max_conns"`
+	MinConns int `yaml:"min_conns"`
 }
 
 type FirebaseConfig struct {
@@ -170,6 +196,8 @@ func Load(configPath string) (*Config, error) {
 			DBName:         "ledgerguard",
 			SSLMode:        "disable",
 			MigrationsPath: "migrations",
+			MaxConns:       25,
+			MinConns:       5,
 		},
 		Shopify: ShopifyConfig{
 			RateLimitRPS: 3.0, // Default 3 requests per second for Partner API
@@ -179,6 +207,8 @@ func Load(configPath string) (*Config, error) {
 		},
 		Queue: QueueConfig{
 			Enabled:               false,
+			OwnsSync:              false,
+			RunsWorkers:           false,
 			NumWorkers:            3,
 			FullSyncWorkers:       1,
 			RecoveryInterval:      "10m",
@@ -191,6 +221,7 @@ func Load(configPath string) (*Config, error) {
 		Log: LogConfig{
 			Level: "info",
 		},
+		Role: "all", // Default role is "all" for backward compatibility
 	}
 
 	// Load from file if provided
@@ -202,6 +233,23 @@ func Load(configPath string) (*Config, error) {
 
 	// Override with environment variables
 	applyEnvOverrides(cfg)
+
+	// RateLimitRPS must be strictly positive. applyEnvOverrides already guards
+	// the env var path (SHOPIFY_RATE_LIMIT_RPS is ignored unless > 0), but a
+	// YAML config file is unmarshalled straight into cfg.Shopify.RateLimitRPS
+	// with no such guard, so `rate_limit_rps: 0` (or a negative value) sails
+	// through silently. That is not a merely-missing value like the fields
+	// Validate() below warns about — it is a value that makes the Partner API
+	// rate limiter's math undefined: the Redis Lua bucket's unmet-wait branch
+	// computes (1 - tokens) / refill_rate, so refill_rate == 0 divides by
+	// zero (Lua's +inf), and the legacy in-process limiter's token bucket
+	// would stop refilling entirely. Refuse it here, at the same place that
+	// already turns a load failure into a hard error, rather than let a
+	// config typo surface as an unbounded wait or a +Inf Duration conversion
+	// deep inside the rate limiter.
+	if cfg.Shopify.RateLimitRPS <= 0 {
+		return nil, fmt.Errorf("shopify.rate_limit_rps must be greater than 0, got %v", cfg.Shopify.RateLimitRPS)
+	}
 
 	return cfg, nil
 }
@@ -264,6 +312,16 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("DB_MIGRATIONS_PATH"); v != "" {
 		cfg.Database.MigrationsPath = v
+	}
+	if v := os.Getenv("DB_MAX_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Database.MaxConns = n
+		}
+	}
+	if v := os.Getenv("DB_MIN_CONNS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			cfg.Database.MinConns = n
+		}
 	}
 
 	// Firebase
@@ -376,15 +434,35 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Log.Level = v
 	}
 
+	// Role (process role: api, worker, scheduler, all). Set via ROLE.
+	if v := os.Getenv("ROLE"); v != "" {
+		cfg.Role = v
+	}
+
 	// Shopify webhook ingestion (F74). Its own function because, unlike every
 	// override above, an UNSET variable is meaningful here: it must produce
 	// "off" explicitly rather than leave whatever the YAML or the zero value
 	// happened to hold.
 	applyWebhookEnv(cfg)
 
-	// Queue
+	// Queue. QUEUE_ENABLED is the existing operator-facing switch and keeps
+	// setting all three fields, so a deployment that only ever set this var
+	// (there is a live one on Hetzner) does not change behaviour from this
+	// split alone. QUEUE_OWNS_SYNC / QUEUE_RUNS_WORKERS let a process set the
+	// two meanings independently — applied after, so they can override the
+	// alias — which one boolean could not express (ROLE=api needs
+	// OwnsSync=true, RunsWorkers=false).
 	if v := os.Getenv("QUEUE_ENABLED"); v != "" {
-		cfg.Queue.Enabled = v == "true" || v == "1"
+		b := v == "true" || v == "1"
+		cfg.Queue.Enabled = b
+		cfg.Queue.OwnsSync = b
+		cfg.Queue.RunsWorkers = b
+	}
+	if v := os.Getenv("QUEUE_OWNS_SYNC"); v != "" {
+		cfg.Queue.OwnsSync = v == "true" || v == "1"
+	}
+	if v := os.Getenv("QUEUE_RUNS_WORKERS"); v != "" {
+		cfg.Queue.RunsWorkers = v == "true" || v == "1"
 	}
 	if v := os.Getenv("QUEUE_NUM_WORKERS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {

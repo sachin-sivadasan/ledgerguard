@@ -152,6 +152,24 @@ entity "processed_webhooks" as processed_webhooks <<reference>> {
   processed_at : TIMESTAMPTZ
 }
 
+' Dedupe table for scheduled per-user notifications, starting with daily
+' summaries (multi-instance phase 2, Task 5). NotificationScheduler used to
+' track "already sent this hour" in an in-memory lastCheckedHour that forgets
+' everything on restart -- a redeploy mid-hour resent every summary. Keyed
+' hour-grained (RunForHour(hour) is the scheduler's own unit of work).
+' ClaimSend's INSERT ... ON CONFLICT (...) DO NOTHING is the only write that
+' matters for dedupe; ReleaseSend undoes it only on a totally failed send.
+' Has a retention pruner despite no "audit" in its name.
+entity "sent_notifications" as sent_notifications <<reference>> {
+  *user_id : UUID <<PK>>
+  *app_id : UUID <<PK>>
+  *sent_date : DATE <<PK>>
+  *hour : INTEGER <<PK>>
+  *kind : TEXT <<PK>>
+  --
+  sent_at : TIMESTAMPTZ
+}
+
 entity "daily_metrics_snapshot" as daily_metrics_snapshot {
   *id : UUID <<PK>>
   --
@@ -440,6 +458,8 @@ users ||--o{ organizations : "created_by"
 ' Core Relationships
 users ||--o{ partner_accounts : "has"
 users ||--o{ device_tokens : "registers"
+users ||--o{ sent_notifications : "claims"
+apps ||--o{ sent_notifications : "claims"
 users ||--o| notification_preferences : "configures"
 users ||--o| user_preferences : "customizes"
 users ||--o{ api_keys : "manages"

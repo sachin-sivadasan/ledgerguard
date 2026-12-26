@@ -83,7 +83,13 @@ dev-marketing:
 	cd marketing/site && npm run dev
 
 test:
-	cd backend && go test ./...
+	# -count=1 disables Go's test cache. Without it, `go test` can replay a
+	# stale PASS for backend/internal/infrastructure/config's deploy guards
+	# after deploy/cohost/nginx-ledgerguard.conf or docker-compose.cohost.yml
+	# change on disk — confirmed 2026-12-26 (Finding 3): editing the nginx
+	# conf to break TestNginxConfHasResolverForDynamicProxyPass and re-running
+	# `go test` without -count=1 still printed `ok ... (cached)` / PASS.
+	cd backend && go test -count=1 ./...
 	cd frontend/app && flutter test
 
 # Build binaries locally

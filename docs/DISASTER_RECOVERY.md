@@ -216,7 +216,7 @@ successful restore and an unreadable-token restore look identical until the firs
 ```bash
 curl -s -X POST https://api.ledgerspear.com/api/v1/sync/enqueue/<appID>?type=full \
   -H "Authorization: Bearer <token>"
-docker logs ledgerguard-api 2>&1 | grep -i "ENCRYPTION_MASTER_KEY"
+docker compose -f deploy/cohost/docker-compose.cohost.yml logs ledgerguard-api 2>&1 | grep -i "ENCRYPTION_MASTER_KEY"
 # any hit here means the key is wrong and every token must be re-entered
 ```
 

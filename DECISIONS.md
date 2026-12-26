@@ -2738,3 +2738,678 @@ it acts only on jobs with no heartbeat.
 **Not an unbounded wait, by construction.** `TestStartupSweepRetryIsBounded` holds
 the lease forever and requires the give-up log line; `TestStartupSweepRetriesWhenTheLeaseIsUnavailable`
 releases a stale lease and requires the sweep to run.
+
+---
+
+## ADR-075: Admin scheduler triggers publish to the scheduler role
+
+**Date:** 2026-12-25
+**Status:** Accepted
+**Context:** `POST /api/v1/admin/notifications/daily-summary` and
+`POST /api/v1/admin/sync/daily-catchup` held `*scheduler.NotificationScheduler` and
+`*scheduler.DailyCatchupScheduler` directly and called `RunForHour` / `RunOnce`
+synchronously, returning their counts. That works only while one process runs both the
+admin API and the schedulers. Under the role split (ADR-074 / ROLE=api|worker|scheduler)
+those handles are nil in the process serving `/admin`, so both endpoints would have
+answered 503 on every instance an operator can reach.
+
+| Option | Why not |
+|---|---|
+| Keep calling in-process | Only ever works on `ROLE=all`; a split deployment loses the trigger entirely. |
+| HTTP call from api to scheduler | Needs service discovery and an internal auth hop for two buttons, and has no answer for "the scheduler is down". |
+| **Publish over Redis (chosen)** | The trigger is already a job; the `lg:` queue conventions already exist. |
+
+**Decision.** The handler publishes `{job_id, kind, params, enqueued_at}` to
+`queue.AdminTriggerQueueKey` (`lg:admin:trigger:queue`) and answers **202** with the job
+id. The scheduler role runs `adminTriggerConsumer`, which BRPOPs and calls the named
+scheduler. `AdminTriggerPublisher` is a one-method interface on the handler, so the
+handler keeps no dependency on `application/scheduler`.
+
+**202 and a job id, not 200 and a count.** The count is the one thing a published trigger
+cannot report, and a zero rendered as `users_notified` would be an invented value
+presented as a result.
+
+**Publishing never waits for a consumer.** `LPUSH` returns whether or not a scheduler
+role is running, which is what lets the request answer promptly on a deployment whose
+scheduler is down — and is also why the list is capped at
+`queue.AdminTriggerQueueMaxDepth` (100), since otherwise every click on a consumer-less
+deployment would grow it forever. The Redis write is additionally bounded at 3s so a
+wedged Redis cannot hold the request to the server's 15s `WriteTimeout`.
+
+**At the cap a publish is refused with 503, not trimmed to make room.** *(Corrected in
+review, 2026-12-25.)* The first implementation was `LPUSH` + `LTRIM 0 max-1`, which was
+wrong twice: `LTRIM` returns OK rather than a count and nothing read `LLEN` first, so a
+drop was entirely silent; and because `LPUSH` prepends while the consumer `BRPOP`s the
+tail, the entry it discarded was the **oldest — the next one due to execute**. The
+operator had already been told `202` with a job id. Enqueueing is now one Lua script
+(`adminTriggerPushScript`) that pushes only below the cap and reports the depth
+otherwise, so nothing is ever dropped and the caller is told at the time.
+`ErrAdminTriggerQueueFull` → **503**, not 502: nothing is broken, the scheduler role is
+simply not draining, which is a different thing for an operator to act on. 202 would be
+a claim that something was accepted when it was not.
+
+**A failed publish is recorded too.** `auditOrRefuse` runs *before* the publish — it is
+the authorization record, and keeping that order is what preserves the rule that an
+unrecordable action does not run. But it then describes an action that may not have
+happened, so a publish failure appends a second row under the same action with
+`published: false` and the cause. Best-effort: a failed correction is logged loudly and
+does not change the caller's answer.
+
+**Unchanged:** the trigger is still a cross-tenant mutating action and still goes through
+`auditOrRefuse` — an unrecordable trigger does not publish. `TestEveryAdminHandlerAudits`
+now closes over one level of helper indirection by *discovering* which `*AdminHandler`
+methods reach an audit call, rather than naming `publishTrigger`.
+
+---
+
+## ADR-076: One active scheduler per deployment, with a renewal timer of its own
+
+**Status:** Accepted (2026-12-25) — multi-instance phase 2, task 4
+
+**Context.** Phase 2 split the process into `api` / `worker` / `scheduler` roles, and
+task 3 gated every scheduler's startup on `Role.RunsSchedulers()`. That makes one
+scheduler instance safe. It does nothing for **two**: both answer true to the predicate
+and both start the same nightly tickers.
+
+The design note for this work said "renew each tick, TTL = 3× renewal". That rule is
+borrowed from cron-like scheduling and is wrong here, because these are boot-phase
+`time.NewTicker`s with work intervals of 24h (audit retention), 12h (sync), 6h (fx
+rates) and 15m (catch-up, notifications). Under it, audit retention would hold a
+**72-hour lease** — failover measured in days, which is strictly worse than the
+`restart: unless-stopped` the compose file already provides.
+
+**Decision.** `scheduler.LeasedScheduler` wraps one pass of work behind a named Redis
+lease, **inside** the role gate rather than instead of it: the role decides whether this
+process is in the running at all; the lease decides which of the N scheduler instances is
+the active one. It runs **two independent timers**:
+
+- a **renewal** ticker on the lease's own cadence (`defaultLeaseTTL` 90s ÷ 3), which both
+  renews a held lease and attempts to acquire one it does not hold. Failover is therefore
+  bounded by the TTL, never by the work interval;
+- a **work** ticker on the wrapped scheduler's interval, gated on holding the lease.
+  Standbys tick too — the gate is what keeps them silent — so the gate inside the work
+  loop is load-bearing, not decorative.
+
+Three further properties:
+
+1. **On acquiring, run once immediately.** The work tickers are boot-relative, so a
+   standby that takes over at 03:05 would otherwise wait out its own next tick — up to 24
+   hours after the failover it just absorbed.
+2. **A pass aborts mid-way when the lease is lost.** The catch-up sweep walks every
+   partner and every app, and the notification pass walks every user; losing the lease at
+   item 4 of 7 means the new holder has already started its own pass. Both consult a lease
+   gate **between units of work**, not only at entry.
+3. **A refused renewal is a loss; an errored renewal is not.** `ok=false` is evidence
+   another instance holds the lease, so the holder stands down. An error says nothing about
+   who holds the key — and if Redis is genuinely down, nobody else can acquire it either —
+   so the lease is kept and the next renewal (several, before the TTL) retries.
+
+**Which schedulers actually need this** (recorded in `AllLeaseNeeds()` in
+`internal/application/scheduler/lease.go`, not only here):
+
+| Scheduler | Unsafe at N? | Why |
+|---|---|---|
+| notification | **yes** | `lastCheckedHour` is per-process, so N instances send N copies of every daily summary — N real emails to a real user. **The lease closes the concurrent case only** — see the correction below |
+| daily_catchup | **yes** | `LastRunDate`/`ClaimRun` is a read-then-write with no lock between; parked in `future.md` under "DailyCatchupScheduler's watermark race at N instances (ADR-071)", and `DuplicateActiveJobError` absorbs the duplicate downstream |
+| fx_rate | **yes** | **not** "safe — append-only", as the earlier spec text claimed: `fx_rates` PK is `(base, quote, rate_date, observed_at)` with `observed_at DEFAULT NOW()`, so two instances inserting the same ECB rate write two rows and `ON CONFLICT DO NOTHING` never fires |
+| audit_retention | no | idempotent `DELETE WHERE`; wrapped for uniformity, though N passes are N concurrent large DELETEs |
+| sync | — | **not wrapped.** `SyncScheduler.Start` unconditionally returns an error and `run()` has no callers (ADR-073), so there is no loop to gate; wrapping it would read as coverage it does not have |
+
+**`RenewSweepLease` was added to `LockManager`.** Phase 1's `AcquireSweepLease` /
+`ReleaseSweepLease` cannot renew between them: Acquire is `SET NX`, so a live holder
+calling it on its own lease always declines and a false return is indistinguishable from
+"someone else took it". The only composition of the two that extends a TTL is
+release-then-reacquire, which **deletes the key the lease is made of** — and in that
+window a standby's `NX` succeeds and two instances both believe they are active. The new
+method is compare-and-`PEXPIRE`, mirroring the existing `ExtendLockIfOwner`.
+
+**Consequences.**
+- With Redis absent (queue disabled) there is no lease; each scheduler falls back to its
+  own unleased loop and logs a Warn naming the limitation. That is correct for the
+  single-instance deployment that configuration describes. **Running N instances with
+  Redis off is the one unsafe combination.**
+- The wrapped schedulers' own `Start()` is no longer called on the leased path, so
+  `NotificationScheduler`, `DailyCatchupScheduler` and `FXRateScheduler` gained the
+  `started` guard `SyncScheduler.Stop` already had: `Stop()` on a never-started loop would
+  otherwise `close(stopCh)` and block forever on a `doneCh` nothing will close — a hang to
+  SIGKILL from the shutdown drain, which calls `Stop` on every scheduler it constructed.
+- `TestNoSchedulerStartsOutsideItsLease` pins the mistake that actually matters:
+  re-adding a bare `notificationScheduler.Start(ctx)` next to the leased start compiles,
+  boots, passes every scheduler test, and is invisible until a second replica exists.
+
+**Corrected in review, 2026-12-25 — the lease bounds concurrency, and this ADR claimed
+more than that.** The table above recorded `notification` as the one scheduler unsafe at N
+and presented the lease as its fix. The lease closes the **concurrent** case; it does
+nothing for the **handover** case, and no lease can, because the two passes never overlap:
+
+> `lastCheckedHour` is per-process and a new holder starts at `-1`, while `renewOrAcquire`
+> pushes `runNow` so it runs a pass immediately on acquiring. A user's summary hour is
+> 09:00, holder A sends at 09:00, the scheduler service is rolled at 09:02 — which is how N
+> instances get deployed — A releases, B acquires within a renewal interval, runs
+> immediately, `lastCheckedHour == -1 != 9`, and **every user in that hour gets a second
+> real email and push.**
+
+Not a regression (the pre-lease `run()` also ticked immediately on start), and not fixable
+by anything in this ADR. The closer is **task 5's `sent_notifications` table**, keyed
+`(user_id, app_id, sent_date, hour, kind)` — a durable per-user-per-hour marker turns the
+gate from "did *this process* already handle hour 9" into "was this user's hour-9 summary
+already sent, by anyone". Recorded in `future.md` under "The notification lease does not
+survive a handover"; deliberately not built here, because task 5 owns that table and a
+second in-memory workaround would be a third place to get this wrong.
+
+**Also corrected: the two lease gates in `LeasedScheduler` are equivalent mutants.** The
+ticker gate in `workLoop` and `runPass`'s own `held` check are both kept — `runPass` has
+two callers and the `runNow` path is ungated, so that check is the only thing standing
+between a future second producer of `runNow` and a pass run without the lease. But while
+`runNow` has exactly one producer the two are behaviourally identical: **removing either
+one alone leaves the whole suite green**, and only removing both is detected. A refactor
+deleting just one is invisible to the tests, which is now stated in `verification.md`
+rather than implied by a row reading as though each site were pinned.
+
+---
+
+## ADR-077: `QueueConfig.Enabled` splits into `OwnsSync` and `RunsWorkers`
+
+**Status:** Accepted (2026-12-25, commit `c8a2e57`) — multi-instance phase 2, documented
+retroactively as part of the phase-2 documentation task (task 9), because it shipped as a
+`refactor:` commit with no ADR at the time.
+
+**Context.** `cfg.Queue.Enabled` meant three different things at three different call
+sites before the role split existed:
+
+- whether `SyncHandler`/`SyncAllApps` must refuse the legacy HTTP sync route (ADR-073's
+  `QueueOwnsSync` argument);
+- whether this process should start the queue's worker pools and `RecoveryService`
+  (`role.RunsWorkers()`-gated construction, `main.go:1096`, `:1181`);
+- whether `SyncScheduler` — which always errors on `Start()` (ADR-073: `SyncService` has
+  no lock manager) — must be skipped rather than started (`main.go:464`, the
+  `!cfg.Queue.OwnsSync && !cfg.Queue.RunsWorkers` gate).
+
+One boolean cannot express all three once a dedicated `ROLE=api` process exists: that
+process must own sync (refuse the legacy route) while never starting worker pools —
+`OwnsSync=true, RunsWorkers=false`, a pairing a single `Enabled` flag has no way to write.
+
+| Option | Why not |
+|---|---|
+| Keep one boolean, add a second env var read elsewhere | Does not change what the struct itself can represent; the three call sites would still disagree about what "enabled" means. |
+| Replace `Enabled` outright | `QUEUE_ENABLED` is a live operator-facing switch (a Hetzner `.env` sets it); removing it breaks that deployment on upgrade with no transition. |
+| **Split into two fields, keep the alias (chosen)** | Preserves the existing operator-facing switch exactly, while giving new code (the role split) the two independent meanings it needs. |
+
+**Decision.** `QueueConfig` gains `OwnsSync` and `RunsWorkers`. `Enabled` stays as a
+documented deprecated alias: setting `QUEUE_ENABLED` still sets all three fields
+(`config.go:437-443`), so an existing deployment's behaviour is unchanged by this split
+alone. `QUEUE_OWNS_SYNC` / `QUEUE_RUNS_WORKERS` set the two meanings independently, applied
+AFTER the alias so they can override it — which is what lets `ledgerguard-api`'s Compose
+environment set `QUEUE_OWNS_SYNC: "true"` and `QUEUE_RUNS_WORKERS: "false"` explicitly
+(`deploy/cohost/docker-compose.cohost.yml:220-226`) rather than relying on the alias to
+produce that pairing, which it structurally cannot.
+
+**The scheduler-refusal gate is keyed on `!OwnsSync && !RunsWorkers`, not on
+`RunsWorkers` alone, and this is not an oversight.** `SyncScheduler.Start` is
+unconditionally fatal at boot (ADR-073), so the gate that decides whether to call it must
+stay `true` (skip) for every configuration where something else already owns syncing —
+including `OwnsSync=true, RunsWorkers=false`, the exact pairing this split exists to allow.
+Keying the gate on `RunsWorkers` alone, as an earlier draft of this change specified
+literally, would call `Start()` for that configuration and crash the process at boot — the
+opposite of what the split was for. Recorded in the commit message as "flagged for
+reviewer sign-off" at the time; restated here as settled, since no review reopened it.
+
+**Residual test gap, recorded rather than silently left.** Mutation testing at the time
+found that deleting the `QUEUE_RUNS_WORKERS` env-override block compiles and leaves
+`go test ./...` green, because the existing test's expected `RunsWorkers` value happened
+to equal its zero-value default. `TestOwnsSyncAndRunsWorkersAreIndependentlySettable`
+(`internal/infrastructure/config/queue_flags_test.go`) catches the symmetric mutation on
+`QUEUE_OWNS_SYNC`; the `RunsWorkers` side of that same test does not, because of the
+coincidental default. Not closed by this ADR — recorded so it is not mistaken for a gap
+this document resolved.
+
+---
+
+## ADR-078: `/metrics` is reachable only on the `api` role, behind the existing internal-key middleware
+
+**Status:** Accepted (2026-12-26, commit `67e9d08`) — multi-instance phase 2 Task 8,
+documented retroactively as part of the phase-2 documentation task (task 9).
+
+**Context.** Phase 2's role split (ADR-074) gave `worker` and `scheduler` instances a
+separate, minimal router — `router.NewHealthOnly`, serving `/health` and nothing else
+(ADR-074's listener requirement). Task 8 added three Prometheus instruments
+(rate-limit wait time, full-sync duration, live queue depth) and had to decide where the
+scrape endpoint lives relative to that split, and relative to the existing authenticated
+surface.
+
+| Option | Why not |
+|---|---|
+| Mount `/metrics` on every role | `worker`/`scheduler` have no `router.New()` call at all under the health-only path — mounting it there means giving those roles a second router, undoing the reason `NewHealthOnly` exists (ADR-074: the surface must not be able to grow by accident). |
+| Mount it unauthenticated, like `/health` | `/health` is already unauthenticated and reachable through nginx's `location /`; an unauthenticated `/metrics` would expose queue depth and per-org rate-limit figures to the same public surface. |
+| **Mount it on `api` only, behind `InternalMW` (chosen)** | Reuses the existing internal-key middleware (already used for other operator-only endpoints) rather than inventing a second auth scheme for one route. |
+
+**Decision.** `GET /metrics` is registered in `router.New` only when BOTH
+`cfg.PrometheusHandler != nil` AND `cfg.InternalMW != nil`
+(`internal/interfaces/http/router/router.go:166-167`); a deployment with no `INTERNAL_KEY`
+configured gets no `/metrics` route at all, not an unguarded one — the fail-safe direction.
+`router.NewHealthOnly`, the mux `worker` and `scheduler` actually run under
+(`role.ServesOnlyHealth()`, `main.go:1539-1543`), defines no `/metrics` route at either
+level: not because it is gated off, but because that mux has exactly one registered route
+by construction (ADR-074). So "api role only" holds twice over — the route itself requires
+the internal key, and the other two roles' router never has the route to begin with.
+
+**Consequence, worse than "per-instance figures are simply unreachable" — checked against
+the construction code, not assumed.** `FullSyncProcessor` is constructed, and
+`SetMetrics(metricsRegistry.FullSyncDuration)` wired, inside the block gated on
+`cfg.Queue.OwnsSync || cfg.Queue.RunsWorkers` (`main.go:1096`, `:1155`) — which is true on
+BOTH `api` (`OwnsSync=true`) and `worker` (`RunsWorkers=true`). But `Process()` is only ever
+called by a `WorkerPool.Start()`, which runs only `if role.RunsWorkers()` (`main.go:1181`)
+— true on `worker`, false on `api`. So the `api` role's own `FullSyncDuration` histogram —
+the one `/metrics` actually exposes, since that is the only role serving the route — never
+receives an observation: it is constructed, wired, and permanently empty on the process
+that can be scraped. The real observations happen inside the `worker` role's own
+process-local Prometheus registry (`metricsRegistry` is a plain local variable in `run()`,
+one instance per process, never shared), which has no `/metrics` route to read it from at
+all. The metric is effectively write-only on `worker` and present-but-empty on `api` — not
+"not visible," but visible and silently misleading if read as "zero full syncs have run."
+`RateLimitWaitSeconds` and the Redis-backed queue-depth collector do not have this problem:
+the partner-API rate limiter is constructed and used on `api` as well (it is what enqueues),
+and queue depth is read live from Redis at scrape time rather than accumulated in-process,
+so both report correctly from the `api` role. This ADR does not change any of this; it only
+places the one endpoint that exists. Moving `FullSyncDuration` onto a Redis-backed
+collector (the same shape `metrics.RegisterQueueDepth` already uses) or exposing `/metrics`
+on `worker` as well would both fix it; neither is done here, and this gap is not yet
+recorded elsewhere — see `future.md`.
+
+**Superseded 2026-12-26 (multi-instance phase 2, task 8 fix1).** The option table above
+rejected "mount `/metrics` on every role" on the grounds that `worker`/`scheduler` have no
+`router.New()` call to mount it on. That reasoning was correct about `router.New`, but the
+consequence this ADR itself documents — `FullSyncDuration` and `RateLimitWaitSeconds` are
+genuinely produced inside the `worker` process and permanently unreadable from the only
+role that could be scraped — made the rejected option the only one that actually closes
+the gap; a Redis-backed collector (the other option this ADR floated) is explicitly out of
+scope for a one-process-per-replica Prometheus model.
+
+`router.NewHealthOnly` (`internal/interfaces/http/router/health_only.go`) now takes
+`prometheusHandler http.Handler` and `internalMW func(http.Handler) http.Handler` and
+mounts `/metrics` under the IDENTICAL gate `router.New` uses — both must be non-nil, or
+the route does not exist at all — so ADR-074's "the surface cannot grow by accident"
+property is preserved (there is still exactly one conditional route, not an open-ended
+one), it just now includes `/metrics`. `cmd/server/main.go`'s `NewHealthOnly` call site
+passes `metricsRegistry.Handler()` and `internalMW`, the same values `router.New`'s
+`Config` receives. Each role now scrapes its OWN process's registry directly; this is
+still one registry per process, scraped per-replica — it does not aggregate across
+processes, which remains out of scope (Prometheus's own model is to scrape each replica).
+See `future.md` ("~~FullSyncDuration is write-only on worker and permanently empty on
+api~~ — FIXED 2026-12-26") and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-fix1-report.md`.
+
+## ADR-079: The Shopify Partner API rate limiter moves to Redis, fleet-wide per org
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the correctness prerequisite for
+a second `worker` instance (multi-instance phase 2/3, task 10)
+
+**Context.** The rate limiter is keyed by partner **org**
+(`shopify_partner_client.go`'s `getLimiterForPartner`); the sync lock is keyed by **app**
+(`queue.LockManager`, `lock.go:36-38`). Two apps belonging to one org are therefore allowed
+to sync concurrently by design — that is how the locking is meant to work, not a bug. With
+one process, both apps' syncs share `c.limiters[orgID]` and respect one real budget. With two
+processes, they are two private in-memory token buckets each granting a full budget against
+one real Shopify quota, and nothing notices until Shopify starts returning 429s. **A second
+worker is illegal until this is fixed** — this is the framing the brief insists on, and it is
+correct: this ADR is a correctness fix, not a throughput one.
+
+**Decision: eight sub-decisions, each made explicitly.**
+
+| # | Decision | Chosen | Why |
+|---|---|---|---|
+| 1 | Redis error → fail open/closed | **Closed** | Took the brief's default. Phase 1 already made Redis a hard dependency for syncing (locks, queue, heartbeats); letting requests through unlimited on a Redis hiccup risks the Partner API access the whole product depends on. `RedisRateLimiter.Wait` returns the Redis error verbatim (wrapped), and `executeWithRetry` already aborts the whole request on any non-nil `Wait` error — no new plumbing needed. |
+| 2 | Burst: fleet-global or per-instance | **Fleet-global** | Took the default — it is the entire point of the change. One Redis hash per org (`lg:ratelimit:partner:<orgID>`) holds `tokens`/`ts`/`penalty_until`; every instance's `Wait` reads and writes the same key via one atomic Lua script. |
+| 3 | Initial fill on key creation | **Full** | Took the default, stated explicitly: a bucket born now (no existing Redis hash) starts at `burst` tokens, matching the pre-existing in-process `newTokenBucket`'s behavior (`tokens: float64(burst)`) so switching backing stores does not change an org's very first burst. |
+| 4 | Wait strategy | **Lua returns a precise wait-until; the caller sleeps once** | Took the default. `waitScript` computes `(1 - tokens) / refill_rate` and returns it as a string; `RedisRateLimiter.Wait` sleeps exactly that long (respecting `ctx.Done()`) and then re-evaluates once, rather than polling Redis every ~333ms like the in-process poll interval would cost here. A second round trip only recurs under genuine cross-instance contention for the token that just became available — that is the shared budget working, not a design flaw. |
+| 5 | 429 feedback | **Fleet-wide penalty** | Took the default. `RateLimitPenalizer.Penalize` (implemented by `RedisRateLimiter`, no-op on the legacy in-process adapter — a single process already IS the whole fleet) runs `penalizeScript`, which monotonically extends `penalty_until` on the shared bucket. `waitScript` checks `penalty_until` before granting a token even when ordinary refill would otherwise allow one through, so the penalty actually withholds requests fleet-wide rather than just resetting the bucket. `executeWithRetry`'s 429 branch calls `Penalize` with the `Retry-After` value when Shopify sends one, else `c.config.BaseBackoff`. |
+| 6 | Empty org id | **Falls back to one shared bucket, same as before** | Took the default, covered for both limiter kinds: `legacyInProcessLimiter.Wait` and `RedisRateLimiter.Wait` both accept `orgID == ""` and route it to one shared bucket (the Redis-backed analogue of the legacy process-global `rateLimiter`) rather than skipping rate limiting — this is `AppHandler`'s path, which never calls `WithOrganizationID`. Covered by `TestExecuteWithRetry_PassesOrgIDThroughToLimiter`. |
+| 7 | Rate source | **Per-call** | Took the default. `RedisRateLimiter` holds one fleet-wide `requestsPerSecond`/`burstSize` today, but `Wait` passes them to `waitScript` as `ARGV` on every invocation rather than baking them into the Redis hash at bucket creation — a future per-org override table is a lookup before the call, no interface or script change, and no migration of already-created buckets. |
+| 8 | Cost vs request count | **Request count** | Took the default, stated explicitly: the bucket decrements by 1 per HTTP request, not by Shopify's GraphQL "cost" points — the same unit the pre-existing in-process `tokenBucket` used. Nothing in this codebase reads or tracks Shopify's returned cost today; adopting real cost-based accounting is future work (see `future.md`) and was out of scope here. |
+
+**What was built.** `internal/infrastructure/external/partner_rate_limiter.go`:
+- `PartnerRateLimiter` interface (`Wait(ctx, orgID) error`) and the optional
+  `RateLimitPenalizer` interface (`Penalize(ctx, orgID, d) error`) — separate from
+  `PartnerRateLimiter` because the legacy in-process limiter has nothing fleet-wide to do
+  and should not be forced to implement a no-op method to satisfy a required interface.
+- `RedisRateLimiter`, backed by `waitScript` and `penalizeScript` (both `redis.NewScript`,
+  atomic, keyed by `lg:ratelimit:partner:<orgID>`, using Redis's own `TIME` command so
+  refill math is correct even if instances' wall clocks are skewed).
+- `legacyInProcessLimiter`, a zero-behavior-change adapter of the pre-existing
+  `ShopifyPartnerClient.limiters` map / `rateLimiter` field to the same interface, so
+  `executeWithRetry` has exactly one call site (`limiter.Wait(ctx, orgID)`) regardless of
+  which backing store is active. **The in-process tokenBucket is not deleted** — ROLE=all,
+  local dev, and any deployment with no Redis still work exactly as before.
+- `ShopifyPartnerClient.partnerLimiter` (set via the new `WithPartnerRateLimiter` option)
+  selects which implementation `executeWithRetry` uses; nil (no option passed) falls back
+  to `legacyInProcessLimiter`.
+- `cmd/server/main.go` installs `RedisRateLimiter` via `WithPartnerRateLimiter` whenever
+  `redisClient != nil`, passing `metricsRegistry.RateLimitWaitSeconds` to
+  `WithRedisRateLimiterMetric` — **the same `*prometheus.CounterVec`** the in-process path
+  already reported to via `WithRateLimitWaitMetric`, so the
+  `partner_api_rate_limit_wait_seconds_total` series (labeled `partner_org_id`, task 8) is
+  continuous across this change rather than resetting under a new name.
+  `redisClient == nil` (no Redis configured) keeps the legacy in-process limiter.
+
+**Tests** (`partner_rate_limiter_test.go`), using `miniredis` per this repo's existing
+convention (`internal/infrastructure/queue`'s tests): two "instances" are two separate
+`*redis.Client` connections to ONE `miniredis` server, not two `miniredis` servers.
+- `TestRedisRateLimiter_SharesBudgetAcrossInstances` — instance A exhausts a burst of 2 on
+  one org; instance B (a different connection) must then block, proven by a short
+  `context.WithTimeout` expiring (`context.DeadlineExceeded`), not by returning free.
+- `TestRedisRateLimiter_FailsClosedOnRedisError` — kills the backing `miniredis`, asserts
+  `Wait` returns a non-nil error.
+- `TestRedisRateLimiter_PenaltyBlocksFleet` — instance A calls `Penalize`; instance B (never
+  called it) must still block for roughly the penalty duration on the same org, and must
+  NOT block on a different org.
+- `TestRedisRateLimiter_PenalizeZeroIsNoop`, `TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`
+  (asserts the `"unknown"` label fallback matches `ShopifyPartnerClient.waitCounterFor`'s).
+- `TestExecuteWithRetry_PassesOrgIDThroughToLimiter` and
+  `TestExecuteWithRetry_429PenalizesTheInstalledLimiter` — cover decision 6 (empty org) and
+  decision 5 (429 → `Penalize`) at the `executeWithRetry` call site, using a `fakeRateLimiter`
+  that records every `Wait`/`Penalize` call's `orgID`.
+
+**Mutations run and reverted** (see task-10-report.md for verbatim failure output):
+(a) `Wait` made to fail open on a Redis error → `TestRedisRateLimiter_FailsClosedOnRedisError`
+failed, naming the defect. (b) the Lua bucket keyed by a per-`RedisRateLimiter`-instance ID
+rather than org alone → `TestRedisRateLimiter_SharesBudgetAcrossInstances` failed, naming the
+defect. (c) the 429 branch's `Penalize` call dropped →
+`TestExecuteWithRetry_429PenalizesTheInstalledLimiter` failed, naming the defect. All three
+reverted; `git diff` confirmed byte-identical to pre-mutation.
+
+**Out of scope, filed to `future.md`:** real GraphQL-cost-based accounting (decision 8, point
+2); a per-org rate override table (decision 7 makes this cheap later, but no table exists
+yet); draining/compacting `lg:ratelimit:partner:*` keys for orgs that stop syncing — the 1
+hour TTL (refreshed on every call) already bounds this, so it was not treated as a gap worth
+a dedicated mechanism.
+
+**Consequences, amended 2026-12-26 (I3) — the blast radius of decision 1 (fail closed)
+widened from syncing to the interactive api surface, and this was not said plainly above.**
+`RedisRateLimiter.Wait` returns an error on any Redis failure
+(`partner_rate_limiter.go:267`), and `executeWithRetry` aborts the whole request on a
+non-nil `Wait` error (`shopify_partner_client.go:326`). Before task 10, the `api` role's
+`AppHandler` flows — connecting a Shopify store, listing apps, anything that calls through
+`ShopifyPartnerClient` outside a sync — used the in-process `legacyInProcessLimiter`, which
+has no Redis dependency at all; a Redis outage left these interactive flows unaffected.
+Which limiter implementation a `ShopifyPartnerClient` gets is selected once, at boot
+(`main.go:376-386`: `redisClient != nil` installs `RedisRateLimiter` via
+`WithPartnerRateLimiter`, otherwise the legacy adapter), not re-evaluated per call — so a
+Redis blip **after** boot does not fall back to the in-process bucket; it fails closed, on
+every call through that client, for as long as the outage lasts. This is deliberate and is
+not being changed here: decision 1 above already chose fail-closed over fail-open for the
+reason stated (Redis is already a hard dependency for syncing — locks, queue, heartbeats —
+so letting Partner API calls through unlimited on a Redis hiccup risks the access the whole
+product depends on). What changed with task 10 is scope: that same fail-closed policy now
+also covers `AppHandler`'s synchronous, user-facing calls, which previously had no Redis
+dependency to fail on. An operator during a Redis outage should expect "connect a Shopify
+store" / "list apps" to start erroring, not just syncing to pause — see the matching note in
+`future.md`.
+
+## ADR-080: Re-derive `childWaitTimeout` for the fleet-wide Partner API rate limiter, and keep it unequal to `lockTTL`
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the failure mode task 10
+(ADR-079) introduced but did not fix — a fleet-wide rate-limiter bucket turning a
+throughput ceiling into a nightly-sync abandonment (multi-instance phase 2/3, task 11)
+
+**Context.** `status_sync` makes one Partner API call per subscription, serially
+(`status_processor.go:98`), as a Wave 2 child of `full_sync`. The parent blocks in
+`waitForChildren` with `childWaitTimeout`, and gives up on — abandons — its children if
+they are not all terminal by the deadline (ADR-060). Before task 10, `childWaitTimeout`
+was `2 * time.Hour`, sized against a PER-PROCESS rate limiter: each process had its own
+budget, so one app's wave could not be slowed by any other app's syncing. Task 10 moved
+the limiter to one Redis bucket shared by the whole fleet, per partner org. That broke the
+assumption `childWaitTimeout` was sized against: an app now queues behind every OTHER app
+of the same org syncing at the same time, fleet-wide, and the old 2h bound no longer has
+any margin to cover that.
+
+**Decision 1: the new bound, and why the brief's own formula sketch
+(`instances x workers x apps-per-org / rate`) is wrong taken literally.**
+
+| Input | Value | Source |
+|---|---|---|
+| `fullSyncWorkersPerInstance` | 1 | `config.QueueConfig.FullSyncWorkers` default (`config.go:213`, `compose:123-124`) |
+| `plannedInstances` | 3 | The fleet size this phase's own planning docs use throughout as "the number to survive" (`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md`: "a wave that took 40 minutes at N=1 can exceed 2h at N=3") |
+| `maxConcurrentWavesPerOrg` | 3 | `fullSyncWorkersPerInstance * plannedInstances` — **a cap, not a further multiplier.** An org can own far more apps than this product, but no more than `fullSyncWorkersPerInstance * plannedInstances` full_sync jobs can be RUNNING at once fleet-wide, regardless of how many apps any one org owns — that is the worker pool's own hard ceiling. Multiplying a separate `apps-per-org` term on top of `instances x workers`, as the brief's sketch literally reads, double-counts the same ceiling and manufactures a number with no basis in anything that can actually happen concurrently. |
+| `singleAppWaveDurationAtN1` | 40 minutes | **Never measured — assumed.** Its only source is one illustrative sentence in the planning document (`docs/superpowers/specs/2026-12-25-multi-instance-architecture-design.md:187`), written to show the SHAPE of the problem, with no benchmark, log or profile behind it. **Corrected 2026-12-26:** this row originally said the wave "legitimately took" that long, and the task report called it observed and measured; neither was true. The figure travelled spec → report → this ADR → the code comment, gaining the word "observed" on the way. Every number below multiplies it, so the arithmetic is internally consistent and rests on an unverified input. `metrics.Registry.FullSyncDuration` (task 8, now scrapable from the worker role) is what will replace it with a real figure; until a nightly has been instrumented, treat 6h as an engineering guess sized to fail safe, not a derived bound. |
+| `worstCaseContendedWaveDuration` | 40m × 3 = **2h** | The last of `maxConcurrentWavesPerOrg` same-org waves to get served now waits roughly that many times as long, because all of them draw from the one shared bucket, where the assumed baseline applied to a single process alone. This lands EXACTLY on the OLD `childWaitTimeout`, with zero margin — the precise shape of "can exceed 2h at N=3": the bare arithmetic already equals the old deadline, so any real-world slop (poll-interval granularity, RTT, a fleet-wide 429 penalty from `RateLimitPenalizer.Penalize` extending `penalty_until`, more than one instance briefly oversubscribed) pushes an actually-healthy wave over it. |
+| `waitMarginFactor` | 3 | Preserves the SAME proportional margin the old value held over its own baseline (2h over a ~40m typical wave = 3x — "Two hours is deliberately generous", the comment this task replaces), rather than inventing a fresh margin. |
+| **`childWaitTimeout`** | **2h × 3 = 6h** | `worstCaseContendedWaveDuration * waitMarginFactor` |
+
+All of the above, including the "what makes this wrong" list, is in the derivation comment
+on `childWaitTimeout` itself (`full_sync_processor.go`), not only here — so whoever next
+touches the limiter's rate, the fleet size, or the worker count has the arithmetic and its
+failure modes in the same place as the number.
+
+**What makes `childWaitTimeout = 6h` wrong** (the assumptions that, if violated, require
+re-deriving it again, not just re-reading it):
+- `fullSyncWorkersPerInstance` or `plannedInstances` change (`FULL_SYNC_WORKERS` raised, or
+  the fleet scaled past N=3) — the concurrency ceiling this is built on moves, and the
+  constant does not move with it.
+- `singleAppWaveDurationAtN1` goes stale as any app's subscription count grows — this is a
+  pre-existing dependency the old 2h already had; this task inherits it rather than
+  removing it.
+- `SHOPIFY_RATE_LIMIT_RPS` changes from its current default (3, `config.go:175`) — the
+  constant does not read config and will not rescale itself if an operator changes the rate.
+- `status_sync` stops being the long pole of a wave — if `event_sync` or `store_sync` ever
+  also make one Partner API call per subscription, this derivation undercounts.
+- A fleet-wide 429 penalty fires during the wave — `penalty_until` withholds tokens on top
+  of ordinary refill, adding delay this arithmetic does not model; `waitMarginFactor` is a
+  hedge against this, not a bound on it.
+
+**Decision 2: `childWaitTimeout` and `queue.lockTTL` must NOT stay equal.** They happened to
+share the value `2 * time.Hour` before this task, by coincidence, not by any dependency
+between them:
+- `lockTTL` answers "how stale can a CRASHED worker's lock get before the crash-recovery
+  sweep (`ReleaseLockIfJobDead`, `recovery.go:432`) may reclaim it". A live worker never lets
+  it get that stale: `heartbeatLoop` (`worker.go`) renews the lock every
+  `lockExtensionInterval` (1h) for the whole life of the job, **independent of how long the
+  job's own work takes** — so `lockTTL` was never actually coupled to wave duration, even
+  before this task.
+- `childWaitTimeout` answers "how long should THIS orchestrator wait for ITS OWN children
+  before giving up on them", which is exactly what the fleet-wide rate limiter's contention
+  now affects.
+- Re-equalising them would therefore do one of two wrong things: raise `lockTTL` to 6h,
+  making every crashed job of EVERY sync type (not just the slow one) sit unreclaimed for up
+  to 6h instead of 2h — a regression to crash-recovery latency with no justification, since
+  nothing about `lockTTL`'s own job changed; or hold `childWaitTimeout` at 2h, which is
+  exactly the bug this task exists to fix.
+- `lockTTL` stays at `2 * time.Hour`. Both constants now carry an explicit comment
+  cross-referencing this ADR and each other, so a future reader does not rediscover the
+  coincidence and "fix" it back into existence.
+
+**Mutations run and reverted** (verbatim, from the task-11 report):
+(a) `childWaitTimeout` reverted to `2 * time.Hour` →
+`TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed:
+`Process returned timed out after 120ms waiting for children [transaction_sync(pending)]; a
+wave that legitimately takes 180ms under fleet contention must not be abandoned by a
+childWaitTimeout of 120ms` — abandonment, not a bare timeout assertion.
+(b) `lockTTL` re-equalised to `6 * time.Hour` → `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob`
+failed: `expected a genuinely dead job's lock to be released, still held by "dead-worker"`.
+(c) the new `shopify.rate_limit_rps` validation removed from `config.Load` →
+`TestLoad_RefusesNonPositiveRateLimitRPS` failed for all three non-positive values tried
+(`0`, `-1`, `-3.5`): `... want Load to refuse it with an error ..., got nil error`. All three
+reverted; `git status --porcelain` confirmed clean before committing.
+
+**Rider, same commit: refuse `shopify.rate_limit_rps <= 0` at config load.** Pre-existing,
+outside task 10's decision table: `RedisRateLimiter`'s Lua `waitScript` computes
+`(1 - tokens) / refill_rate` on its unmet-wait branch, so `refill_rate == 0` divides by
+zero (Lua's `+Inf`), which `RedisRateLimiter.Wait` would then try to convert to a
+`time.Duration` — undefined. `applyEnvOverrides` already guards the env-var path
+(`SHOPIFY_RATE_LIMIT_RPS` is ignored unless `rps > 0`), but a YAML config file is
+unmarshalled straight into `cfg.Shopify.RateLimitRPS` with no such guard, so
+`rate_limit_rps: 0` (or negative) in a file sailed through silently. `config.Load` now
+returns an error — not a `ValidationWarning` (this is not a merely-missing value like the
+fields `Config.Validate()` warns about) — when `RateLimitRPS <= 0`, covered by
+`TestLoad_RefusesNonPositiveRateLimitRPS`.
+
+**Files:** `internal/infrastructure/queue/processors/full_sync_processor.go` (derivation +
+`childWaitTimeout`), `internal/infrastructure/queue/lock.go` (`lockTTL` decoupling comment),
+`internal/infrastructure/queue/processors/full_sync_timeout_test.go` (new),
+`internal/infrastructure/config/config.go` + `config_test.go` (rate-limit validation).
+
+**Out of scope, filed to `future.md`:** making `childWaitTimeout` read
+`SHOPIFY_RATE_LIMIT_RPS`/the planned fleet size from config at runtime instead of being a
+hand-derived constant — would close the "operator changes the rate and the constant goes
+stale" failure mode named above, but is a larger change (the constant would need to become a
+value threaded through `NewFullSyncProcessor`) than this task's scope.
+
+## ADR-081: Final fix wave for the multi-instance phase 2 whole-branch review (C1, I2, I4)
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** four independent findings from
+the whole-branch review of `feat/multi-instance-phase2` against BASE `c15c86a`
+
+**C1 — undocumented, failing cutover.** `main`'s compose pins `container_name:
+ledgerguard-db` on service key `postgres`; this branch pins the same `container_name` on
+service key `ledgerguard-db`. Compose matches existing containers by the
+`com.docker.compose.service` label, not `container_name`, so the rename makes `up -d`
+try to create a container named `ledgerguard-db` while the pre-rename one (labelled
+`postgres`) still holds that name — "Conflict. The container name /ledgerguard-db is
+already in use", nothing starts, mid-deploy, with no written procedure. **Decision:**
+document the cutover in `deploy/cohost/README.md` as a one-time, not-yet-performed
+section, placed before the normal deploy steps: `down --remove-orphans` (explicitly
+without `-v`) then `up -d --build`, a before/after `docker volume ls | grep lg_` and
+`docker ps` check, and a data-survives-the-rename paragraph backed by three verified
+facts (volume keys `lg_pgdata`/`lg_redisdata` unchanged; project name still derived from
+the `cohost` directory, no `-p`/`COMPOSE_PROJECT_NAME` in any documented command; no
+top-level `name:` added to the compose file) plus the `COMPOSE_PROJECT_NAME`-unset
+caveat. No code change — this is a documentation-only fix for an operational gap.
+
+**I2 — a false claim, and the silent failure behind it.** `docker-compose.cohost.yml` and
+`README.md` §3 both claimed the one-shot `migrate` job + `depends_on: condition:
+service_completed_successfully` means migrations "run exactly once per deploy instead of
+N instances each racing migrator.Up() at boot." False: `cmd/server/main.go` still calls
+`migrator.Up()` on every role's every normal boot; the `depends_on` wait only serialises
+the *deploy* case (ordering `migrate`'s completion before the first boot in the same
+`up -d`), not a replica added later via `docker compose --scale ledgerguard-api=2` — the
+exercise this whole branch exists to enable. **Decision:** (1) corrected both claims in
+`docker-compose.cohost.yml` and `README.md` §3 to state what is actually true — the race
+is removed for the deploy path only, every role still calls `Up()` at boot, and that call
+is a fast no-op against a current schema but blocks on Postgres's `pg_advisory_lock` if a
+migration is in flight. (2) Moved `runMigrateOnly`'s pre-`Up()` log line
+("waiting for migration lock...") into the normal boot path in `main.go` as well (it
+previously existed only under `--migrate-only`), so a replica blocked on the lock during
+a normal boot says so instead of looking hung. Guarded by a new AST test,
+`TestNormalBootLogsBeforeMigratorUp` (`cmd/server/migration_log_guard_test.go`), which
+asserts the log call's source position precedes the `Up()` call's inside `run()`.
+
+**I3 — record the widened blast radius (no behaviour change).** `RedisRateLimiter.Wait`
+fails closed on any Redis error (ADR-079 decision 1, deliberately unchanged), and the
+limiter implementation is selected once at boot — so a Redis blip after boot does not
+fall back to the in-process bucket for `AppHandler`'s interactive flows (connecting
+Shopify, listing apps), which previously had no Redis dependency at all. **Decision:**
+record this in ADR-079's own "Consequences, amended 2026-12-26 (I3)" paragraph and in
+`future.md`, rather than changing the fail-closed policy — it is the correct policy per
+ADR-079 decision 1's own reasoning, just under-documented in scope.
+
+**I4 — an asymmetric boot guard.** `requireSchedulerOwnsSync` (`cmd/server/roles.go`)
+refused `ROLE=scheduler` without `QUEUE_OWNS_SYNC=true`, but had no equivalent for
+`ROLE=api` with `QUEUE_OWNS_SYNC` unset, which falls through `main.go`'s queue-wiring gate
+to the legacy `SyncScheduler`, whose `Start()` unconditionally errors (ADR-073) — `run()`
+returns that error, the process exits non-zero, and `restart: unless-stopped` crash-loops
+it forever with nothing naming the missing variable. **Decision:** extended
+`requireSchedulerOwnsSync` with a second, independent case keyed on the literal `role ==
+RoleAPI` (never a predicate like `ServesHTTP()` or `RunsSchedulers()`, both of which
+`RoleAll` also satisfies. **Corrected 2026-12-26:** the reason first given here — that `RoleAll` with the queue off is "today's production config and must keep booting" — was wrong twice over. The live deploy sets `QUEUE_ENABLED`, default `true` (`docker-compose.cohost.yml`, `deploy/.env.example`), and that sets both `OwnsSync` and `RunsWorkers`, so production runs `RoleAll` with `OwnsSync` **true**; and a `RoleAll` process with the queue genuinely off does not boot either, because `SyncScheduler.Start` unconditionally errors (`sync_scheduler.go:57-59`, ADR-073). `RoleAll` is excluded because its misconfiguration already fails loudly there, naming `QUEUE_ENABLED` — the variable a single-server operator actually sets — and refusing it again here under `QUEUE_OWNS_SYNC` would send them after the wrong setting. **Sharpened 2026-12-26:** "production" here means the **currently running** stack — `main`'s compose, which sets no `ROLE` (so `RoleAll`) and `QUEUE_ENABLED` defaulting to true (so `OwnsSync` true). After the cutover this stops concerning `RoleAll` at all: HEAD's compose sets `ROLE` explicitly on all three services, so no co-host process parses to `RoleAll`. A reviewer read the word the second way and reported the correction as wrong; both readings are true of different moments, and the unqualified word was the defect. Covered by `TestRequireSchedulerOwnsSync`'s extended
+table (now also exercising `RoleAPI`) and `TestRoleAllWithQueueOffIsNotRefused`.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`): (a) removing
+the I4 `RoleAPI` case → `TestRequireSchedulerOwnsSync/api/ownsSync=false` failed with
+"requireSchedulerOwnsSync(api, false) = nil, want an error"; (b) re-keying the I4 guard on
+`role.ServesHTTP()` (true for both `RoleAPI` and `RoleAll`) → `.../all/ownsSync=false`
+failed with the api error message returned for `RoleAll`, proving the guard must not use a
+predicate `RoleAll` also satisfies; (c) removing the I2 pre-`Up()` log line from the
+normal boot path → `TestNormalBootLogsBeforeMigratorUp` failed, asserted by source shape
+(AST: a `zap.L().Info(...)` call inside `run()` mentioning `"pg_advisory_lock"`, not by
+actually provoking the lock wait). All three reverted; `git status --porcelain` confirmed
+clean before committing.
+
+**Files:** `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go` (new), `deploy/cohost/README.md`,
+`deploy/cohost/docker-compose.cohost.yml`, `docs/runbooks/scale-worker-and-api.md`,
+`DECISIONS.md` (this entry + the ADR-079 amendment), `future.md`.
+
+**Out of scope:** M6 (`verifyVersion` returns `nil` on a dirty schema, safe only because
+of what gates it today) — noted in `future.md`, not actioned; no live defect currently
+reaches it.
+
+---
+
+**Amended 2026-12-27 — the last three findings from the same review (I-worker, M-log-dup,
+M-cutover-prune).**
+
+**I-worker — the boot guard had the same hole for `ROLE=worker` it had just closed for
+`scheduler` and `api`.** `main.go`'s queue construction gate is `cfg.Queue.OwnsSync ||
+cfg.Queue.RunsWorkers` — an OR, because a worker legitimately runs with `OwnsSync=false`
+and `RunsWorkers=true`. The condition that makes a worker useless is therefore **not**
+"`OwnsSync` false" the way it is for `scheduler`/`api` above; it is **both flags false at
+once**. With both false the whole gate is skipped — no worker pools, no recovery service —
+and the process serves `/health` forever, passing its health probe while draining nothing,
+with nothing in the log naming either missing variable. Production's compose sets
+`QUEUE_RUNS_WORKERS: "true"` on the worker service, so this was not hit today, but nothing
+refused the misconfiguration. **Decision:** added a third case to the guard, keyed on the
+literal `role == RoleWorker && !ownsSync && !runsWorkers` — same discipline as the existing
+two cases (never a predicate `RoleAll` also satisfies; `RoleAll.RunsWorkers()` is true, so
+keying on that predicate instead would have refused a `RoleAll` process over a variable it
+does not need).
+
+**Renamed `requireSchedulerOwnsSync` → `requireBootableRoleConfig`** (same file, same call
+site in `main.go`, same test file) because the old name named only the first of what are now
+three cases over two config flags. Updated across `cmd/server/roles.go`,
+`cmd/server/main.go`, `cmd/server/scheduler_sync_guard_test.go`, and the one comment
+referencing it by name in `internal/infrastructure/config/deploy_guard_test.go`. Left the
+name as-is in this ADR's own I4 paragraph above and in `IMPLEMENTATION_LOG.md`/
+`prompts.md`/`verification.md`'s I4 entries — those are dated records of what the function
+was called *at the time*, and editing them to the new name would misrepresent history
+rather than correct it.
+
+**M-log-dup — one log string, two literals.** `cmd/server/main.go:172` and
+`cmd/server/migrate_only.go:42` both held the same `"waiting for migration lock
+(pg_advisory_lock held by golang-migrate)..."` string as independent literals, and the I2
+AST guard (`TestNormalBootLogsBeforeMigratorUp`) only ever checked `main.go`'s copy — a
+reword of one and not the other would drift silently. **Decision:** hoisted the message to
+`migrationLockWaitLogMsg` in a new `cmd/server/log_messages.go`, used by both call sites.
+This changed the guard's target from a string literal to a bare identifier, which the
+guard's original `containsStringLit` (literals and `+`-concatenations only) cannot see
+into — proven by running it unmodified after the hoist: it reported "found no ... call ...
+mentioning pg_advisory_lock", i.e. it would have called the still-present, correctly-placed
+log line *missing*, not merely stopped checking its wording. Fixed by having the guard parse
+every file in the package (not just `main.go`), collect top-level string constants by name,
+and resolve an `Ident` argument back to its literal value before testing for
+`"pg_advisory_lock"`. Re-ran the guard's own mutation afterward (deleting the
+`zap.L().Info(migrationLockWaitLogMsg)` call from `main.go`'s normal-boot path): it still
+fails, with the same "found no ... call" message, confirming the fix did not weaken what the
+guard catches.
+
+**M-cutover-prune — the cutover section had no disk hygiene.** `deploy/cohost/README.md`'s
+"Cutover from the pre-rename stack" section ended at `up -d --build` and never told the
+operator to prune; the project's standard post-build hygiene
+(`docker builder prune -f && docker image prune -f`) appeared only in the later "Redeploy"
+section, and the cutover is written to be run on its own. **Decision:** added the same two
+prunes immediately after the cutover's `up -d --build`, and restated the standing
+prohibition on `docker system prune -af` on this shared box right there (it would delete
+images belonging to the co-hosted **checkoutmate** service), rather than relying on the
+reader to have also read the Redeploy section further down.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`): (a) removing
+the new `RoleWorker` case from `requireBootableRoleConfig` →
+`TestRequireBootableRoleConfig/worker/ownsSync=false/runsWorkers=false` failed with
+"requireBootableRoleConfig(worker, false, false) = nil, want an error"; (b) re-keying that
+case onto `role.RunsWorkers()` (true for `RoleAll` too) →
+`.../all/ownsSync=false/runsWorkers=false` failed, proving the case must stay keyed on the
+literal role; (c) deleting the post-hoist `zap.L().Info(migrationLockWaitLogMsg)` call from
+`main.go` → `TestNormalBootLogsBeforeMigratorUp` failed with "found no ... call ...
+mentioning pg_advisory_lock", confirming the guard still fires after being changed to
+resolve the constant. All three reverted; `git status --porcelain` confirmed clean before
+committing.
+
+**Files (this amendment):** `backend/cmd/server/roles.go`,
+`backend/cmd/server/main.go`, `backend/cmd/server/migrate_only.go`,
+`backend/cmd/server/log_messages.go` (new),
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go`,
+`backend/internal/infrastructure/config/deploy_guard_test.go` (comment only),
+`deploy/cohost/README.md`, `DECISIONS.md` (this amendment), `IMPLEMENTATION_LOG.md`,
+`verification.md`, `prompts.md`.

@@ -697,6 +697,68 @@ In order, because the first two are prerequisites:
 
 Per CLAUDE.md §5 these are separate commits, not one phase-sized change.
 
+> ### Refreshed against HEAD, 2026-12-26 — read this before any phase-2 or phase-3 task
+>
+> Phase 1 shipped 62 commits (PRs #183, #184). **Seven claims below are now false and every
+> `main.go` and compose line number has drifted.** Six of phase 1's own defects came from
+> implementers working off stale facts, so these corrections are part of the spec, not a
+> footnote.
+>
+> **Already built — do not rebuild:**
+> - §4.7 unique worker ids (`worker.go:24-38`, hostname with a UUID fallback).
+> - §4.9 the schema boot guard (`main.go:125`, `migrator.VerifyVersion`).
+> - §4.5 the catch-up watermark (`scheduler_runs`) and §4.6 the `SyncScheduler` refusal.
+> - §4.13's `stop_grace_period` — present on all three services (`compose:17`, `:53`, `:154`) —
+>   and §5's Redis AOF (`compose:40`).
+> - §4.13's "`AuditRetentionScheduler` handle never kept" — it is drained at `main.go:1381`.
+> - **The lease machinery §4.3 proposes.** `AcquireSweepLease` (`lock.go:184`) and
+>   `ReleaseSweepLease` (`:199`) exist. Phase 2 REUSES them; it does not write them.
+>
+> **Wrong as stated:**
+> - §4.1's "`api` is a `depends_on: service_healthy` target" — only `api` has `depends_on`
+>   (`compose:141`); nothing depends on `api`. The health-listener requirement stands on the
+>   healthcheck at `:146` plus `restart: unless-stopped`, not on that reason.
+> - §4.3's table calls `fx_rate` "safe — append-only". **It is not.** The PK is
+>   `(base, quote, rate_date, observed_at)` with `observed_at DEFAULT NOW()`
+>   (`migrations/000058:20-21`), so two instances inserting the same ECB rate produce two
+>   rows and the `ON CONFLICT DO NOTHING` never fires. Harmless for reads; it feeds the
+>   unpruned-table list.
+>
+> **Current line numbers:** `main.go` is 1418 lines. `NewSyncHandler` at `:355`; the
+> `if cfg.Queue.Enabled && redisClient != nil && …` block at `:943`; the admin scheduler
+> handles at `:925` and `:1098`; `MaxConns = 25` / `MinConns = 5` at `postgres.go:21-22`;
+> `container_name` at `compose:56`; `mem_limit: 768m` at `:61`; worker counts at `:134-135`;
+> `proxy_pass http://ledgerguard-api:8080;` at `nginx-ledgerguard.conf:31` with no `resolver`.
+>
+> **Three things the phases must now solve that the original text assumes away:**
+>
+> 1. **`Queue.Enabled` is overloaded and cannot be false.** It means three things at once —
+>    "the queue owns sync" (`main.go:355-356` → `handler.QueueOwnsSync`), "run worker pools
+>    and recovery" (`:943`), and "the sync scheduler must refuse" (`:360`). A `ROLE=api`
+>    process cannot set it false: `SyncScheduler.Start` always errors and that is fatal at
+>    `:360-363`. **§4.1 is a config refactor before it is a role split** — split the flag
+>    into `queueOwnsSync` (always true) and `runsWorkers` (role-derived) first. Recovery,
+>    both worker pools and the catch-up scheduler also share the single gate at `:943`, so
+>    worker-role and scheduler-role cannot be separated without unpicking it.
+> 2. **§4.3's renewal rule is unimplementable as written.** "Renew each tick, TTL = 3×
+>    renewal" assumes cron-like scheduling. Every scheduler is a boot-phase `time.NewTicker`:
+>    24h (`audit_retention_scheduler.go:22`), 12h (`sync_scheduler.go:42`), 6h
+>    (`fx_rate_scheduler.go:108`), 15m (catch-up and notification). That rule gives audit
+>    retention a 72-hour lease, i.e. failover measured in days. **Each leased scheduler needs
+>    its own renewal timer, independent of its work interval.** A standby's first post-failover
+>    tick is also boot-relative, so the plan must say what resets it.
+> 3. **§4.1's "admin triggers become Redis-published" is a subsystem in one sentence.**
+>    `admin.go:307` and `:382` call the schedulers synchronously and return counts; the
+>    handles are injected at `main.go:925` and `:1098`. Under a split those are nil. Publishing
+>    a trigger and correlating a result back to a `202` is its own task, not a consequence.
+>
+> **And one thing neither phase includes but both need:** nothing is measurable.
+> `internal/infrastructure/observability` has zero importers, there is no `/metrics`, and
+> `sync_jobs` stores `started_at`/`completed_at` (`migrations/000033:15-16`) that nothing
+> reads. Phase 3's exit criterion is "scale when something measured says to" — and also the
+> only way to tell whether scaling worked. Metrics are a phase-2 deliverable, not a phase-3
+> nicety.
+
 **Phase 2 — role split.** §4.1, §4.3 leases, §4.4 `sent_notifications`, §4.8 one-shot
 migration job, §4.10 including the connection budget. End state:
 `api × 1`, `worker × 1`, `scheduler × N`. Topology is now N-capable.

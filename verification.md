@@ -977,3 +977,868 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       the method name was wrong.)
 - [x] Citation diff re-run against the round-1 committed version of `mutual-exclusion.md` —
       zero references lost.
+
+## Multi-instance phase 2, task 3 — role gating + async admin triggers (2026-12-25)
+
+- [x] Every background subsystem's start call sits inside a role predicate —
+      `TestEverySubsystemIsGatedOnRole` discovers eight (`recoveryService`,
+      `regularWorkerPool`, `fullSyncWorkerPool`, `dailyCatchupScheduler`,
+      `notificationScheduler`, `fxRateScheduler`, `auditRetentionScheduler`,
+      `adminTriggerConsumer`) and `t.Fatalf`s when a subject is not found.
+- [x] Mutation: deleting the `role.RunsWorkers()` gate names recovery and both pools;
+      keying the FX scheduler on `RunsWorkers` names it; replacing the catch-up gate with
+      `true` names it. Each mutation compiled.
+- [x] Non-`api` roles keep an HTTP listener — `router.NewHealthOnly` serves `/health` and
+      404s everything else; `TestEveryRoleHasAListener` fails if any role serves neither.
+      `RoleWorker.ServesOnlyHealth()` was false (with `ServesHTTP()` also false) and is
+      now true: the worker role had no listener at all, which under compose's
+      `wget http://localhost:8080/health` + `restart: unless-stopped` is a permanent
+      restart loop.
+- [x] `ROLE=all` unchanged — `TestRoleAllStartsEverySubsystemAnyOtherRoleStarts` asserts
+      the relation (all ⊇ api ∪ worker ∪ scheduler) rather than restating the table.
+- [x] Admin triggers return 202 with a job id and never call a scheduler in-process;
+      mutation (handler stops publishing / returns 200) fails the 202 test.
+- [x] A trigger published with no consumer running does not block the request, and the
+      queue is capped; mutation (LTRIM removed) fails the bound test.
+- [x] The trigger still audits: removing `auditOrRefuse` from `publishTrigger` is caught
+      by `TestEveryAdminHandlerAudits` naming both trigger handlers.
+- [x] `go test ./...` green from `backend/` before each commit; `go build`/`go vet` clean.
+
+### Review round 1 (2026-12-25)
+
+- [x] **The role gate is asserted by SHAPE, not by presence.** The first guard collected
+      selector paths and checked `role.<Predicate>` was among them, so
+      `if !role.RunsSchedulers()`, `|| true` and `|| db != nil` all passed it — the
+      inverted form runs the FX fetch loop on every api instance and on no scheduler.
+      `requireRoleGate` now demands a conjunction with exactly one bare
+      `role.Predicate()` conjunct, rejects any `||`, and rejects a second mention.
+      Mutations: inversion (fx and health-only), `|| true`, `|| db != nil` and
+      `&& !role.P()` all fail; the legitimate `&& db != nil && x != nil` shape still
+      passes. This is the third guard on this project to have verified presence instead
+      of shape.
+- [x] **Role and predicate lists are derived from source.** `allRoles()` is the single
+      enumeration (consumed by `parseRole`), `TestAllRolesCoversEveryDeclaredRole` parses
+      the `const` block to catch a role missing from it, and the predicates are discovered
+      from `roles.go` and called by reflection. Mutation: a fifth role with both HTTP
+      predicates false is named by `TestEveryRoleHasAListener` when listed and by the
+      coverage guard when not; a new predicate true for worker and false for all is named.
+      The in-test comment claiming this coverage before it existed was corrected.
+- [x] **No admin trigger is ever dropped.** Enqueue is one Lua script that pushes only
+      below the cap; over-cap is refused (`ErrAdminTriggerQueueFull` → 503) and logged at
+      Error with kind, job id and depth. Mutations: a script that never refuses, the old
+      `LPUSH`+`LTRIM`, an `RPOP`-then-push, and mapping queue-full to 502 all fail —
+      `TestPublishAdminTrigger_NeverDiscardsTheNextTriggerToRun` is separate from the
+      refusal test so the tail assertion is not shadowed by it.
+- [x] **A publish failure is recorded, not just logged.** Mutation: removing
+      `recordTriggerFailure` leaves one audit row and fails the test.
+- [x] `roles.go` no longer claims `ServesOnlyHealth` is the exact complement of
+      `ServesHTTP` (false for an unparsed `Role`); it states the invariant it actually
+      has and names `parseRole` as what keeps an unparsed Role out of `run()`.
+
+## Multi-instance phase 2, task 4 — one active scheduler (2026-12-25)
+
+- [x] **Renewal is independent of the work interval.** A 24h scheduler with a 400ms lease
+      TTL keeps its lease while miniredis is fast-forwarded 1.2s (3× the TTL) with no work
+      tick at all. Asserted against Redis — a standby's `AcquireSweepLease` must still
+      decline — not only against the local `HoldsLease()` flag, which a one-shot set would
+      leave true forever. Mutation: `renewInterval = workInterval` (the original spec's
+      rule) → "the lease was not renewed: a standby acquired it".
+- [x] **A pass aborts when the lease is lost mid-way.** `daily_catchup`'s sweep stops at
+      3 of 7 apps; the notification pass stops at 2 of 5 users. Mutations: dropping the
+      per-app check → 7 of 7; dropping both checks → 7 of 7; dropping the notification
+      check → 5 of 5.
+- [x] **Negative control for the gate.** An unleased pass (nil gate) and a pass whose gate
+      holds throughout both cover all 7 apps / all 5 users. A gate tightened until it
+      rejects everything would fail this.
+- [x] **A standby runs promptly after failover, pinned against the lease TTL** (not the
+      24h work interval). Mutations: no immediate run on acquiring → "the standby never
+      ran after failover"; `Stop()` skipping the release → same.
+- [x] **Ungraceful failover.** A holder that dies without releasing: the standby takes
+      over once the key expires, and not before. (Separate test — miniredis expires keys
+      only on `FastForward`, so the graceful test is driven entirely by `Stop`'s release.)
+- [x] **A standby never runs work on its own ticker.** 20ms work interval, 2s TTL: the
+      standby runs 0 passes while the holder runs ≥2 over the same window. Mutation:
+      removing **both** held-checks (the `workLoop` ticker gate and `runPass`'s own) → "the
+      standby ran the job 20 times". This mutation SURVIVED the first round — the failover
+      test's 24h interval means its ticker never fires — and the test was added for it.
+      **Reclassified in review:** removing either check ALONE leaves the whole suite green.
+      They are equivalent mutants while `runNow` has exactly one producer (a successful
+      acquire), so there is no live defect — but **a refactor that deletes only `runPass`'s
+      check is currently undetectable**, and the earlier wording ("drop the work-loop gate
+      → FAIL") claimed a per-site guarantee the tests do not provide. Both checks are kept
+      deliberately; the reason is in the comment on `runPass`.
+- [x] **`Stop()` is safe on a scheduler that was never started**, for all five, and safe
+      twice. The leased path never calls their `Start`, and the drain has no timeout, so
+      the failure mode here is a panic or a hang to SIGKILL rather than a wrong value.
+      Mutations: reverting `AuditRetentionScheduler.Stop`'s guard → `panic: close of closed
+      channel`; reverting `NotificationScheduler`'s → "Stop() blocked ... hangs to SIGKILL".
+- [x] **The lease's limit is written down, not implied.** ADR-076 originally presented the
+      lease as closing the N-copies hazard for `notification`; it closes the concurrent case
+      only. The handover case — a rolled deployment re-sending an hour, because a new holder
+      starts at `lastCheckedHour == -1` and runs immediately — is corrected in ADR-076 and
+      in `AllLeaseNeeds()`'s `Why`, and parked in `future.md` pointing at task 5's
+      `sent_notifications` as the closer. Not fixed here: task 5 owns that table.
+- [x] **`future.md` no longer carries two entries for the catch-up watermark race.** The
+      duplicate was written because a case-sensitive grep for `catchup` missed the existing
+      heading's `DailyCatchupScheduler`; merged into the original (ADR-071), keeping the
+      lease-handover nuance and its note that `DuplicateActiveJobError` absorbs the
+      duplicate downstream. The false "searching `future.md` returns nothing" claim is
+      removed from `future.md`, `DECISIONS.md`, `lease.go` and `task-4-report.md`.
+- [x] **A refused renewal makes the holder stand down**; its work stops, not just its
+      flag. Mutation: not clearing `held` → "timed out waiting for the old holder to
+      notice". Also survived the first round; test added.
+- [x] **An errored renewal does NOT.** Five renewal intervals of `connection refused`
+      leave the lease held. Mutation: treating the error as a loss → "a Redis blip now
+      stops the nightly jobs". Negative control in the same test: a *refusal* through the
+      same fake must still stand the holder down.
+- [x] **`RenewSweepLease` is compare-and-PEXPIRE.** Mutations: dropping the holder
+      comparison → a non-owner renews; returning 1 without `PEXPIRE` → the TTL is not
+      extended and another holder acquires.
+- [x] **No scheduler starts outside its lease.** Mutation: adding a bare
+      `notificationScheduler.Start(ctx)` beside the leased start → named by
+      `TestNoSchedulerStartsOutsideItsLease`. **And the lease did not replace the role
+      gate:** mutation `if role.RunsSchedulers()` → `if true` on the fx-rate start →
+      `TestEverySubsystemIsGatedOnRole/fxRateScheduler` fails.
+- [x] **Lease names.** The guard asks what would be *invalid*, not whether two rows
+      repeat: two schedulers sharing a name exclude **each other** (one silently never
+      runs), and a `LeaseName*` constant missing from `AllLeaseNeeds()` is a scheduler
+      wrapped with no recorded reason. Constants are discovered from the source.
+- [x] `go test ./...` green; `go vet ./...` clean; `gofmt -l .` empty.
+
+## Task 6: Migrations as a one-shot job (multi-instance phase 2) — 2026-12-26
+
+- [x] **Compose guard discovers app services by property, not by name.** `composeService.Build`
+      (non-nil for a `build:` service) separates api/worker/scheduler-to-be from
+      postgres/redis (`image:`), so a role service Task 7 adds is covered automatically.
+      Mutation: dropped `api`'s `depends_on: migrate` → `TestEveryAppServiceWaitsForMigrate`
+      names "api" and fails; `TestRedisPersistsWithAOF` (negative control, unrelated service)
+      stayed green. Second mutation: changed the condition to `service_started` → same test
+      fails, naming the wrong condition; reverted. `git status --porcelain` clean after both.
+- [x] **`--migrate-only` runs `Up()`, logs the resulting schema version, and exits**, in a
+      function separate from `run()` (`cmd/server/migrate_only.go`) so the existing AST guard
+      `TestMigrationFailureAbortsBootRatherThanWarning` (which assumes exactly one call to
+      `migrator.Up()` inside `run()`) is untouched — both guards still pass.
+- [x] **Lock-wait log line sits before `Up()` runs**, naming `pg_advisory_lock` and the
+      indefinite wait, in `runMigrateOnly`.
+- [x] **The in-process `VerifyVersion` check in `run()` is unchanged** — not removed, not
+      weakened. `run()` still also calls `migrator.Up()` itself on normal boot (unchanged from
+      before this task); see task-6-report.md for why that is a deliberate, documented
+      deviation from a literal "one-shot" reading of the brief, not an oversight.
+- [x] `TestRequireSchedulerOwnsSync` now iterates `allRoles()` instead of a 3-entry literal
+      that omitted `RoleWorker`; same pass/fail semantics, now role-count-proof.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1298 passing subtests).
+
+## Task 7: Compose for N, and the connection budget (multi-instance phase 2) — 2026-12-26
+
+- [x] **`worker`/`scheduler` compose services added** — no task in the plan added them, so
+      the role split had no way to run; ruled in-scope per the task-7 brief. Both reuse
+      `api`'s built image via `image:` alone, `depends_on` postgres/redis (`service_healthy`)
+      and `migrate` (`service_completed_successfully`), `ROLE`, `restart: unless-stopped`,
+      `stop_grace_period`, `mem_limit`, `networks`.
+- [x] **No compose service declares `container_name`** (blocks `--scale`). Guard
+      `TestNoComposeServiceDeclaresContainerName` discovers every service rather than
+      naming the four that had it. Mutation: reintroduced `container_name` on `worker` →
+      fails, naming `worker` and the exact service. Reverted.
+- [x] **`postgres`/`redis` renamed to `ledgerguard-db`/`ledgerguard-redis` (service key, not
+      just container name)** — the shared `checkoutmate_default` network already has
+      services literally named `postgres`/`redis`; plain service-name DNS would have routed
+      LedgerGuard's api/worker/scheduler at checkoutmate's own datastores. Every existing
+      `DB_HOST`/`REDIS_ADDR`/`depends_on` reference already used the `ledgerguard-db`/
+      `ledgerguard-redis` string (previously the `container_name`), so nothing else changed.
+      `TestRedisPersistsWithAOF` updated to look up the renamed service key.
+- [x] **`DB_MAX_CONNS`/`DB_MIN_CONNS` configurable** (`postgres.go`, `config.go`; defaults
+      25/5 unchanged for `ROLE=all`), set on every role service. Guard
+      `TestEveryRoleServiceSetsConnectionBudget` discovers role services via `ROLE` in
+      `environment` (not `discoverAppServices`, which would wrongly include `migrate`).
+      Mutation: dropped `DB_MAX_CONNS` from `worker` → fails, naming `worker`. Reverted.
+- [x] **Connection-budget arithmetic stated as a compose comment**: Postgres 16 default
+      `max_connections` = 100 (not set in this compose's postgres service);
+      `superuser_reserved_connections` default 3 unavailable to app pools → 97 available.
+      Planned replicas api x2/worker x2/scheduler x1 at `DB_MAX_CONNS` 15/10/5 = 55, + 1 for
+      migrate's transient connection = 56; headroom 41.
+- [x] **`QUEUE_OWNS_SYNC: "true"` on all three role services** (hard requirement carried
+      from Task 5b). Guard `TestEveryRoleServiceOwnsSync`. Mutation: dropped
+      `QUEUE_OWNS_SYNC` from `scheduler` → fails, naming `scheduler` exactly. Reverted.
+- [x] `docker compose -f deploy/cohost/docker-compose.cohost.yml config` parses (exit 0;
+      only "variable not set, defaulting to blank" warnings for secrets not exported
+      locally). `up`/`build`/`pull` deliberately never run — shared production host.
+- [x] All three mutations reverted; `git status --porcelain` clean before commit.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1636 passing subtests, 0
+      failures).
+
+## Task 5: `sent_notifications` dedupe (multi-instance phase 2) — 2026-12-26
+
+- [x] **Migration `000062_create_sent_notifications`** — `PRIMARY KEY (user_id, app_id,
+      sent_date, hour, kind)`, hour-grained (matches `RunForHour(hour)`, the scheduler's own
+      unit of work), not day-grained. `idx_sent_notifications_sent_at` backs the retention
+      pruner only.
+- [x] **`ExpectedSchemaVersion` bumped to 62 in the same commit** as the migration;
+      `TestExpectedSchemaVersionMatchesTheMigrationsOnDisk` green.
+- [x] **SQL-shape guard (Step 2)** — `TestClaimSendUsesOnConflictDoNothing`,
+      `TestReleaseSendDeletesByFullKey`, `TestDeleteOlderThanDeletesFromSentNotificationsBySentAt`
+      in `sent_notification_repository_test.go`, same `readRepoSource`/`funcBody` pattern as
+      `processed_webhook_repository_test.go` — no DB harness exists in this package.
+- [x] **Behavioural dedupe test over a fake (Step 3)** —
+      `TestNotificationService_SendDailySummary_DedupesSameKey` asserts on
+      `pushProvider.sentNotifications` (the actual delivery count: 1, not 2), explicitly NOT
+      on the fake claimer's own `claimCalls`/`releaseCalls` bookkeeping — the past bug this
+      rule exists to prevent measured the claim mechanism instead of its effect.
+      `TestNotificationService_SendDailySummary_DifferentHourSendsAgain` is the negative
+      control: two different hours for the same user/app/date must both deliver (2, not 1).
+- [x] **Claim-before-send, release-only-on-total-failure (Step 4)** —
+      `TestNotificationService_SendDailySummary_ReleasesClaimOnTotalFailure` proves the claim
+      is released when neither Slack nor any push succeeded, by re-claiming the identical key
+      afterwards with a working push provider and confirming a real second delivery happens.
+      `pushToTokens` now returns `(sent int, err error)` so "total failure" (0 delivered) is
+      decidable from "partial failure" (don't release — would duplicate the channel that did
+      go out).
+- [x] **`?force=true` bypasses the claim (Step 5)** —
+      `TestNotificationService_SendDailySummary_ForceBypassesClaim` (service layer),
+      `TestAdminTriggers_DailySummaryForceParam` (handler layer: force survives the
+      publish hop and the audit record's `details.force` distinguishes a forced re-send from
+      a routine one), `TestAdminTriggers_RejectsBadForceParam` (unparseable force → 400,
+      nothing published), `TestAdminTriggerConsumer_PassesForceThrough` /
+      `TestAdminTriggerConsumer_ForceDefaultsFalse` (Redis round-trip, `cmd/server`),
+      `TestNotificationScheduler_RunForHour_PassesHourAndForceThrough` /
+      `TestNotificationScheduler_CheckAndSend_NeverForces` (scheduler layer: the ticker-driven
+      pass must never force).
+- [x] **Retention pruner registered (Step 6)** — `NamedAuditPruner{Name:
+      "sent_notifications", Prune: sentNotificationRepo.DeleteOlderThan}` in `main.go`;
+      `TestEveryTableIsEitherPrunedOrExemptWithAReason` (phase 1 Task 11's discover-every-table
+      guard) green with no exemption entry needed.
+- [x] **Mutations (Step 7), all reverted, `git status --porcelain` clean before commit:**
+      (a) fake `ClaimSend` hardcoded to always return `claimed=true` →
+      `TestNotificationService_SendDailySummary_DedupesSameKey` fails: "push was delivered 2
+      times for one (user, app, date, hour, kind); want exactly 1 — the second
+      SendDailySummary call should have been a no-op claimed=false return"; (b) the `ClaimSend`
+      call moved to after the send (insert-after) → the same test fails with the identical
+      message; (c) `ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING` deleted
+      from `ClaimSend`'s SQL → `TestClaimSendUsesOnConflictDoNothing` fails: "ClaimSend's
+      INSERT does not ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING —
+      without the full key as the conflict target, a duplicate send could be admitted by a
+      weaker constraint, or the statement could fall back to a read-then-write race".
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1653 passing subtests, 0
+      failures, up from 1636 at BASE).
+- [x] Domain layer untouched (zero external dependencies preserved) — this task is entirely
+      application/infrastructure/interfaces layer.
+- [x] `deploy/cohost/docker-compose.cohost.yml` and
+      `backend/internal/infrastructure/config/deploy_guard_test.go` not touched (another
+      change queued against them, per instruction).
+
+## 2026-12-26: Panic containment + lastCheckedHour retry (two review findings on d846b73)
+
+- [x] **Finding 1 — per-user panic recovery.** `SendDailySummary` wraps the send in a
+      `defer`/`recover` that: releases the claim ONLY if this call held one (`claimHeld`);
+      logs at `Error` with user id, app id, hour, and the recovered value (never a silent
+      skip); sets the function's (now named) return to a non-nil error; and never lets
+      `ReleaseSend`'s own error re-panic the handler (logged at `Warn` only). Placed in the
+      service, not the scheduler's per-user loop, because the claimer is owned there and the
+      scheduler has no access to it — recovery and release had to be one unit.
+      `TestNotificationService_SendDailySummary_RecoversPanicAndReleasesClaim` and
+      `TestNotificationScheduler_PanicForOneUser_DoesNotAbortBatchAndReleasesClaim` (the
+      latter end-to-end, real service wired into the scheduler) prove both the batch
+      continues past the panicking user and the claim comes back released.
+- [x] **Finding 2 — `lastCheckedHour` assigned after the loop, not before.** Moved in
+      `checkAndSend`. Each early-return path now leaves the marker correctly: query error →
+      not advanced (retry next tick); zero users → advanced (nothing to retry); lease lost
+      mid-loop → not advanced (retry next tick); full completion → advanced. A comment at the
+      assignment states why the move is safe only now: idempotent retries depend entirely on
+      `ClaimSend`'s `(user_id, app_id, sent_date, hour, kind)` primary key, which did not exist
+      before d846b73. `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick` proves a
+      batch aborted by a lost lease reaches its remaining user on the next tick.
+- [x] **Mutations (all reverted, `git status --porcelain` clean before commit):**
+      (a) removing the per-user recover → both panic tests fail by making the TEST PROCESS
+      ITSELF panic: "panic: simulated SendPush panic for boom-token [recovered, repanicked]"
+      (nothing in the call stack recovers it, so neither the batch-continuation nor the
+      claim-release assertion gets a chance to run — the crash itself is the failure);
+      (b) keeping the recover but gating `ReleaseSend` off (`if false && claim && claimHeld`)
+      → both tests fail on the stranded-claim assertion: "retry after a panic-released claim
+      delivered 0 times; want exactly 1 — the claim row was not released after the recovered
+      panic" and "retry for userA delivered []; want exactly [boom-token] — the panic left
+      userA's claim unreleased (stranded)"; (c) moving `lastCheckedHour = currentHour` back to
+      before the send loop → `TestNotificationScheduler_LeaseLostMidBatch_RetriedOnNextTick`
+      fails: "userB was never reached after the lease-lost batch's next tick — lastCheckedHour
+      was advanced before the loop finished, so the retry was skipped". Negative controls
+      (`TestNotificationService_SendDailySummary_DedupesSameKey`,
+      `TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure`) stayed green
+      through all three mutations.
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` green (1658 passing subtests, 0
+      failures, up from 1653 at BASE d846b73/9e2c18f).
+- [x] Domain layer untouched (zero external dependencies preserved) — application +
+      scheduler layer only.
+- [x] `deploy/cohost/docker-compose.cohost.yml` and
+      `backend/internal/infrastructure/config/deploy_guard_test.go` not touched.
+- [x] No testify — stdlib `testing` assertions only, matching the rest of this package.
+
+## Task 8: Metrics (2026-12-26)
+
+- [x] Three instruments exist and are named/labeled to survive their implementation changing
+      (`RateLimitWaitSeconds` survives phase 3 Task 10's limiter swap by design — see doc
+      comment in `internal/infrastructure/metrics/metrics.go`).
+- [x] `internal/infrastructure/observability` deleted (zero importers, confirmed by `grep -rl`
+      before and after); no second metrics package left behind.
+- [x] `/metrics` requires `InternalMW`; absent `InternalMW` ⇒ no route at all, not an unguarded
+      one.
+- [x] `/metrics` is unreachable on the `worker`/`scheduler` role surface
+      (`router.NewHealthOnly` defines no such route).
+- [x] Tests exercise the real `router.New` + real `middleware.InternalKeyMiddleware` stack via
+      `httptest`, not the handler called directly.
+- [x] Domain layer untouched — `go.mod`'s only diff besides the usual indirect-dependency
+      churn is `github.com/kylelemons/godebug` (test-only, transitive under
+      `prometheus/client_golang/prometheus/testutil`, itself already present).
+- [x] Mutations (a) stop incrementing the limiter counter, (b) drop `/metrics`'s auth
+      middleware, (c) mount `/metrics` on the non-api-role router — all three make their
+      target test fail with the expected message, all three reverted,
+      `git status --porcelain` clean before commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green: 1671 passing subtests
+      (up from 1658 at BASE `ba63673`), 0 failures.
+- [x] No testify; `prometheus/client_golang/prometheus/testutil` and `client_model/go` (dto)
+      used for assertions only, both already-present-dependency subpackages.
+
+## Task 9: Phase-2 documentation (2026-12-26)
+
+- [x] **`docs/C4_current.puml` updated** — four `Container()` nodes (`api`, `worker`,
+      `scheduler`, `migrate`) added above the existing `Container_Boundary("API Server")`,
+      with relations to Postgres/Redis and `depends_on` edges to `migrate`; the boundary
+      retitled to make clear it describes the shared codebase, not the `api` role alone.
+      Re-rendered with `plantuml -tsvg` (not `-checkonly` only) — resolved the remote
+      `!include` and produced `C4_LedgerGuard_Current.svg` with no errors.
+- [x] **`docs/SEQUENCE_current.puml` updated** — two new pages (25 "Leased Scheduler
+      (Multi-Instance Failover)", 26 "Admin Scheduler Trigger (Async, Cross-Role)"); the
+      pre-existing "Manual Trigger (Admin)" / "Internal Trigger (Cloud Scheduler)"
+      sub-sections (which showed a direct in-process `RunOnce` call, superseded by
+      ADR-075) replaced with a note pointing at page 26 rather than left contradicting it.
+      Re-rendered with `plantuml -tsvg`: 26 individual page SVGs produced, no parse errors.
+- [x] **`docs/derivations/process-topology.md` written** via the `derivations` skill's own
+      shape (one monospace slab, hazards in `⚠` one-liners inside it, a centrepiece section,
+      `## Detail` toggles, `## The reusable core`, `## What this does not include`).
+      `scripts/verify-citations.sh docs/derivations/process-topology.md` — final run: every
+      citation `ok`, zero `SUSPECT`, zero `MISSING`. Three rounds of correction were needed
+      first (documented in `IMPLEMENTATION_LOG.md`); read the script's own printed limit
+      ("'ok' only means the line holds code") and spot-checked the corrected lines by eye
+      against the actual function/const bodies, not just the script's verdict.
+- [x] **`docs/derivations/README.md`** — new row added for `process-topology.md`, matching
+      the existing table's column conventions (Derivation / Explains / Verified against).
+- [x] **Three ADRs required; two written, one found to pre-exist.** ADR-077
+      (`QueueConfig.Enabled` → `OwnsSync`/`RunsWorkers`) and ADR-078 (`/metrics` on the `api`
+      role only, behind `InternalMW`) added to `DECISIONS.md`. The third — "the scheduler's
+      independent renewal timer" — is ADR-076, already accepted 2026-12-25 and already
+      describing exactly this decision (two independent timers, TTL decoupled from work
+      interval). Verified by reading ADR-076 in full before writing a duplicate; stated in
+      `IMPLEMENTATION_LOG.md` and the task report rather than padding the numbering.
+- [x] **Diagram audit (CLAUDE.md §2) — scoped to the topology change.** Read
+      `docs/prompts/diagram-audit-prompt.md` in full. Performed: the two diagram updates
+      above, re-rendered (not merely re-read) to confirm they still parse. Not performed:
+      frontend-flutter screen/provider diagrams, the Postman collection, and the full
+      cross-diagram consistency pass across every `.puml`/`.excalidraw` file — none of those
+      surfaces changed by a process-topology split (no new route, entity, or screen), and
+      the scope-down is stated explicitly here and in the report, not silent.
+- [x] **A real gap found and recorded, not fixed out-of-scope.** While verifying ADR-078's
+      claim that `/metrics` is `api`-only, traced `FullSyncProcessor.SetMetrics` and found
+      the histogram it wires is observed only inside the `worker` role's process (which has
+      no `/metrics` route), so the `api` role's copy of the same histogram is permanently
+      empty. Recorded in `future.md`; not fixed, since the instrument belongs to Task 8 and
+      this task's file scope is documentation.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green, same test count
+      as BASE `67e9d08` (no Go source touched by this task).
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `prompts.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`, `TAD.md`,
+      `future.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 8 (fix1): `/metrics` reachable from `worker`/`scheduler` (2026-12-26)
+
+- [x] **`router.NewHealthOnly` gained `prometheusHandler`/`internalMW` params, gated
+      identically to `router.New`'s `/metrics`** — both non-nil or the route does not
+      exist. Read `router.go:94-101` and `:156-167` first and matched that contract,
+      including its comments, rather than inventing a different gate.
+- [x] **`cmd/server/main.go`'s `NewHealthOnly` call site wired with the SAME
+      `metricsRegistry.Handler()` and `internalMW` the `api` path's `routerCfg` uses** —
+      not a second registry, not a second key. Confirmed `metricsRegistry` and `internalMW`
+      are both constructed once per process, unconditionally on role
+      (`main.go:233-244`, `:1410-1416`), so this is correct for every role.
+- [x] **Test 1** (`TestHealthOnlyMetricsRequiresInternalKey`) — unauthenticated `GET
+      /metrics` against the real `NewHealthOnly` + real `InternalKeyMiddleware` via
+      `httptest`, refused (401). Not the handler called directly.
+- [x] **Test 2** (`TestHealthOnlyMetricsReachableWithCorrectKey`) — correct key reaches
+      the real handler, 200, non-empty body. Proves test 1 isn't vacuous.
+- [x] **Test 3** (`TestHealthOnlyHealthStaysUnauthenticated`) — `/health` on the same mux
+      stays open with `/metrics` wired behind the key on the same mux. This is the compose
+      healthcheck probe; verified it would have broken every worker/scheduler container
+      (mutation 3 below).
+- [x] **Test 4** (`TestMetricsReachableFromTheRoleThatProducesEachInstrument`,
+      `cmd/server/metrics_reachability_test.go`) — discovers roles via `allRoles()`,
+      discovers the real router each role gets via `buildRouterForRole` (mirrors
+      `main.go`'s own `role.ServesOnlyHealth()` branch), and for each of the 3 instruments
+      asserts the role that produces it (cited against the real producing call site) can
+      scrape it. 8 `(instrument, role)` pairs checked; `t.Fatalf`s on an empty set. A
+      purely static/AST form of "which role produces this instrument" was not achievable
+      — it is a dataflow fact through queue-processor construction, not a method shape —
+      so that one mapping is asserted as a cited fact rather than derived; said so
+      explicitly rather than faking a structural discovery.
+- [x] **`TestMetricsNotServedByHealthOnlyRouter` updated, not deleted, not weakened.**
+      Its old assertion (the route never exists on this mux) is now false by design.
+      Changed to assert the SAME fail-safe property `router.New` already has
+      (`TestMetricsNotMountedWithoutInternalMW`) on the new parameters: with
+      `prometheusHandler, internalMW` both nil, the route is absent. This is the opposite
+      claim from before, not a narrower version of the same claim.
+- [x] **Mutation 1** (drop `.With(internalMW)` from the health-only `/metrics` mount):
+      build green; `TestHealthOnlyMetricsRequiresInternalKey` failed with
+      `"GUARD FAILED TO DISCOVER ITS SUBJECT: unauthenticated GET /metrics on the
+      health-only router returned 200 — got body: \"# fake prometheus exposition\\n\""`.
+      Reverted; `diff` confirmed byte-identical.
+- [x] **Mutation 2** (remove the `/metrics` route from `NewHealthOnly` entirely — the
+      pre-fix shape): build green; test 2 failed
+      (`"GET /metrics on the health-only router with correct X-Internal-Key = 404, want
+      200"`); test 4 failed on every `worker`/`scheduler` subtest it checks
+      (`RateLimitWaitSeconds/worker`, `FullSyncDuration/worker`, `QueueDepth/worker`,
+      `QueueDepth/scheduler`), each with "is produced inside this role's process but its
+      /metrics is not reachable there". **Confirmed this is the BASE (`c78c9ac`) shape**:
+      BASE's `NewHealthOnly` took no metrics parameters at all, so test 4 would have
+      failed identically against BASE. Reverted; `diff` confirmed byte-identical.
+- [x] **Mutation 3** (apply `internalMW` to `/health` on the health-only mux too): build
+      green; test 3 failed (`"GET /health on the health-only router (with /metrics wired
+      behind the internal key) = 401, want 200 unauthenticated — this is the compose
+      healthcheck probe"`); three unrelated pre-existing tests that call `NewHealthOnly`
+      with `nil, nil` additionally PANICKED (nil middleware invoked inside chi's chain) —
+      recorded as such rather than claimed as a clean "stayed green". Reverted; `diff`
+      confirmed byte-identical.
+- [x] **Negative controls stayed green throughout all three mutations**:
+      `TestMetricsRouteRequiresInternalKey`, `TestMetricsNotMountedWithoutInternalMW`
+      (both exercise `router.New`, untouched by this fix).
+- [x] `git status --porcelain` confirmed clean (no mutation leakage) before each revert
+      was trusted and before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green. 1683 passing
+      subtests (BASE `c78c9ac`: 1671; +12: 3 in `metrics_route_test.go` + 1 top-level +
+      8 discovered subtests in `metrics_reachability_test.go`).
+- [x] stdlib-only assertions; no testify.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `future.md`'s "FullSyncDuration is write-only..." entry struck through and marked
+      FIXED with a pointer to this work, rather than deleted — per CLAUDE.md's
+      "postponed features/ideas" convention for closed findings.
+- [x] `DECISIONS.md` ADR-078 appended with a "Superseded 2026-12-26" note (not rewritten):
+      its own documented consequence is what made the rejected option in its table the
+      one that actually closes the gap.
+- [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`, `future.md`,
+      `DECISIONS.md` updated per CLAUDE.md's pre-commit checklist. No domain-layer files
+      touched (DDD layering unaffected — this is router + cmd/server wiring only).
+
+## Task 8 (fix2): close the exhaustiveness gap in the metrics-reachability guard (2026-12-26)
+
+- [x] **Property used to identify instrument fields**: exported field on `metrics.Registry`
+      whose type implements `prometheus.Collector` (`reflect.Type.Implements`), via
+      `discoverInstrumentFieldNames(t)`. Read the struct first (`metrics.go:30-63`): the
+      only non-qualifying field is the unexported `reg *prometheus.Registry`, excluded by
+      `f.PkgPath != ""`, not by a name list. All 3 exported fields
+      (`RateLimitWaitSeconds`, `FullSyncDuration`, `QueueDepth`) qualify today — said so
+      explicitly rather than hand-filtering to make the count look discovered.
+- [x] **Empty-set guard**: `discoverInstrumentFieldNames` calls `t.Fatalf` if it finds
+      zero qualifying fields, so the guard cannot pass vacuously if the predicate or the
+      struct ever stop matching.
+- [x] **Mutation 1 (the one that matters)**: added `TestMutationCounter
+      prometheus.Counter` to `metrics.Registry` (registered like its neighbours), no
+      `cases` entry → failed naming it:
+      `metrics.Registry has an exported instrument field "TestMutationCounter" with no
+      entry in this test's \`cases\` (produces) table — a new instrument was added with no
+      producing-role mapping, so its reachability from the role that produces it is never
+      checked. Add a \`cases\` entry for "TestMutationCounter" naming the role whose
+      process produces it.` Added a `cases` entry (`RunsWorkers()`) → passed, 2 new
+      discovered subtests (`TestMutationCounter/worker`, `TestMutationCounter/all`).
+      Both reverted; `git diff backend/internal/infrastructure/metrics/metrics.go` empty
+      (byte-identical to BASE).
+- [x] **Mutation 2**: removed the `QueueDepth` entry from `cases` → failed naming it:
+      `metrics.Registry has an exported instrument field "QueueDepth" with no entry in
+      this test's \`cases\` (produces) table — ...`. Reverted; byte-identical.
+- [x] **Negative controls green throughout both mutations**: `RateLimitWaitSeconds/worker`,
+      `FullSyncDuration/worker`, `QueueDepth/worker`, `QueueDepth/scheduler`,
+      `TestHealthOnlyMetricsRequiresInternalKey`, `TestHealthOnlyHealthStaysUnauthenticated`.
+- [x] `git status --porcelain` clean before committing — only
+      `cmd/server/metrics_reachability_test.go` changed; no production code in the final
+      commit (mutation 1's `metrics.go` edit was made and reverted during verification
+      only, never staged).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` — green, 1683 passing
+      subtests (unchanged from fix1; the completeness check is inline in the existing
+      test function, not a new `t.Run`).
+- [x] stdlib-only assertions (plus `reflect` and `prometheus.Collector` for discovery); no
+      testify.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `TEST_PLAN.md`, `verification.md` updated per CLAUDE.md's pre-commit checklist.
+      `future.md` checked for a deferred note about this exhaustiveness gap — none found,
+      so nothing to amend there.
+
+## Plan: Task 10 — Redis Partner API rate limiter, fleet-wide per org
+**Date:** 2026-12-26
+
+- [x] `PartnerRateLimiter` interface produced (`Wait(ctx, orgID) error`), with a Redis
+      implementation and the existing in-process one kept behind the same interface
+      (`legacyInProcessLimiter` — the old map/`tokenBucket` code is untouched).
+- [x] Two "instances" against one `miniredis` share one fleet-wide budget per org
+      (`TestRedisRateLimiter_SharesBudgetAcrossInstances`).
+- [x] A Redis error fails closed, not open (`TestRedisRateLimiter_FailsClosedOnRedisError`).
+- [x] A 429 penalizes the fleet, not just the attempt/process that saw it
+      (`TestRedisRateLimiter_PenaltyBlocksFleet`), and does not leak across orgs.
+- [x] The empty-org path (AppHandler, no `WithOrganizationID`) still gets a real, shared
+      limiter rather than being skipped (`TestExecuteWithRetry_PassesOrgIDThroughToLimiter`).
+- [x] The existing `partner_api_rate_limit_wait_seconds_total` metric (task 8) stays
+      continuous — same CounterVec, same `partner_org_id` label, same `"unknown"` fallback
+      (`TestRedisRateLimiter_WaitMetricContinuityWithExistingSeries`).
+- [x] All eight decisions recorded in ADR-079, with the brief's default taken for each.
+- [x] Mutations (a) fail-open, (b) per-instance bucket, (c) dropped 429 penalty — each made
+      its named test fail with a message naming the defect; all reverted, `git diff`
+      byte-identical to pre-mutation.
+- [x] `git status --porcelain` clean before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green — 1690 passing
+      subtests (BASE: 1683).
+- [x] stdlib-only assertions; no testify. No new external dependency (`go-redis/v9` and
+      `miniredis` already present).
+- [x] No Docker, no live Redis/DB — `miniredis` only.
+- [x] `DECISIONS.md`, `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`, `verification.md`,
+      `prompts.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Plan: Task 11 — Re-derive `childWaitTimeout` for the fleet-wide rate limiter
+**Date:** 2026-12-26
+
+- [x] Step 1: failing test written first — `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned`
+      (a wave slowed by limiter contention must not be abandoned) plus an in-file negative
+      control, `TestFullSyncProcessor_TimeoutTooShortAbandonsChildren`, proving the harness
+      can detect abandonment at all.
+- [x] Step 2: new bound derived from the shared budget, with the arithmetic AND the failure
+      modes ("what makes this wrong") in the comment on `childWaitTimeout`
+      (`full_sync_processor.go`) — not just here.
+- [x] Step 3: `childWaitTimeout` vs `queue.lockTTL` — decided UNEQUAL, recorded in ADR-080
+      with the reasoning (different questions: wait-for-own-children vs.
+      stale-crashed-lock-reclaim; the latter is already decoupled from job duration by the
+      independent heartbeat/lock-extension loop).
+- [x] Step 4: verify, mutate, commit.
+      - [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1694 passing
+            subtests (BASE `fb6281e`: 1690).
+      - [x] stdlib-only assertions; no testify. No new external dependency.
+      - [x] No Docker, no live Redis/DB — `miniredis` only.
+      - [x] Mutation (a) `childWaitTimeout` reverted to `2h` →
+            `TestFullSyncProcessor_SlowWaveUnderFleetContentionIsNotAbandoned` failed,
+            showing real abandonment (`timed out after 120ms waiting for children
+            [transaction_sync(pending)]`), not merely a generic timeout.
+      - [x] Mutation (b) `lockTTL` re-equalised to `6h` →
+            `TestRecoverStuckJobsReleasesALockForAGenuinelyDeadJob` (pre-existing) failed,
+            showing the decoupling matters: the fixture's "3h ago" no longer clears a 6h
+            TTL.
+      - [x] Mutation (c) the new `RateLimitRPS <= 0` validation removed →
+            `TestLoad_RefusesNonPositiveRateLimitRPS` failed for all three tried values.
+      - [x] All three reverted; `git status --porcelain` clean before committing.
+      - [x] No attribution/session trailers added to any file or commit message.
+      - [x] `DECISIONS.md` (ADR-080), `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`,
+            `verification.md`, `prompts.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 12: nginx sees more than one instance (multi-instance phase 2/3, 2026-12-26)
+
+- [x] Step 1: failing guard written first —
+      `TestNginxConfHasResolverForDynamicProxyPass` in `deploy_guard_test.go`, discovering
+      `proxy_pass` directives in `deploy/cohost/nginx-ledgerguard.conf` rather than checking
+      one known line; `t.Fatalf`s if it finds none.
+- [x] Step 2: confirmed it failed against the pre-fix config (bare literal, no resolver).
+- [x] Step 3: added `resolver 127.0.0.11 valid=10s;` and converted `proxy_pass` to a
+      variable target with `$request_uri` appended explicitly — URI-handling analysis (both
+      forms, and why `$uri` was rejected) recorded in `IMPLEMENTATION_LOG.md` and
+      `task-12-report.md`.
+- [x] Step 4: open-source nginx has no `health_check` (NGINX Plus only) — recorded as a
+      named limitation in `future.md`, not a vague note.
+- [x] Step 5: verify, mutate, commit.
+      - [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1695 passing
+            subtests (BASE `396cc98`: 1694).
+      - [x] stdlib-only assertions; no testify. No new dependency.
+      - [x] **Change is UNAPPLIED.** No SSH, no `docker exec`, no `nginx -t`/`nginx -s
+            reload` run against anything real. No local `nginx` binary exists on this
+            machine (`command -v nginx` empty, no Homebrew keg) — local syntax validation
+            was not possible and is reported as such rather than skipped silently.
+      - [x] Mutation (a) `proxy_pass` reverted to the bare literal `http://ledgerguard-api:8080;`
+            → `TestNginxConfHasResolverForDynamicProxyPass` failed, naming
+            `proxy_pass target "http://ledgerguard-api:8080" ... is a bare literal with no
+            nginx variable`.
+      - [x] Mutation (b) `resolver 127.0.0.11 valid=10s;` deleted →
+            `TestNginxConfHasResolverForDynamicProxyPass` failed, naming
+            `nginx config ... has no \`resolver\` directive`.
+      - [x] Both reverted; `git status --porcelain` clean before committing (confirmed only
+            the two intended files modified).
+      - [x] No attribution/session trailers added to any file or commit message.
+      - [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `prompts.md`, `future.md`,
+            `deploy/cohost/README.md` updated per CLAUDE.md's pre-commit checklist.
+
+## Task 12 (fix1): three review findings — guard gap, un-checkable collision check, undocumented failure-mode trade (2026-12-26)
+
+- [x] Finding 1: `TestNginxConfHasResolverForDynamicProxyPass` tightened — a `proxy_pass`
+      target containing `$` must also contain `$request_uri`.
+      - [x] Mutation (a) variable kept, `$request_uri` dropped
+            (`proxy_pass http://$lg_api:8080;`) → now FAILS, naming the target, where it
+            previously passed. Re-run with `-count=1` (required: this test reads an
+            external file Go's test cache doesn't treat as an input; without it the first
+            attempt showed a stale cached PASS).
+      - [x] Mutation (b) bare literal (`proxy_pass http://ledgerguard-api:8080;`) → still
+            FAILS (no regression on existing coverage).
+      - [x] Mutation (c) `resolver` line deleted → still FAILS.
+      - [x] Mutation (d) correct form, unmodified file → PASSES (positive control).
+      - [x] All three negative mutations reverted; `diff` against a pre-mutation backup
+            confirmed byte-identical; `git status --porcelain` showed only the intended
+            files before committing.
+- [x] Finding 2: stated plainly, in two places, that the collision check against
+      checkoutmate's real nginx config was never possible locally (that file exists only on
+      the box, not in this repo, and `deploy/nginx.conf` here is a different, unrelated
+      config) — `deploy/cohost/nginx-ledgerguard.conf`'s header comment, and
+      `deploy/cohost/README.md` §4d as a three-`grep` operator pre-check (existing
+      `resolver`, `$lg_api`, conflicting `server_name`) to run on the box before
+      appending/re-appending. `task-12-report.md` corrected with an explicit "not done, and
+      could not have been" section rather than silent omission.
+- [x] Finding 3: the config-load-failure → request-time-502 trade documented next to
+      `resolver 127.0.0.11 valid=10s;` in the conf and in a new `future.md` entry, both
+      explicit that this is a net improvement over the old form's silent-forever
+      stale-IP behavior, not a standalone cost.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` green, 1695 passing
+      subtests (unchanged from BASE `d06666a` — tightened an existing test, added no new
+      top-level test or subtest).
+- [x] stdlib-only assertions; no testify; no new dependency.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `future.md`, `deploy/cohost/README.md`
+      updated per CLAUDE.md's pre-commit checklist.
+
+## Task 13: Scale, and read the numbers — documentation only (multi-instance phase 2/3, final task of phase 3, 2026-12-26)
+
+- [x] Read `task-13-brief.md` and its "Out of scope — do not build these" list; nothing in
+      that list was touched.
+- [x] Steps 1-3 of the brief treated as out of scope for this session per the orchestrator's
+      explicit scope ruling: no SSH, no `docker compose`, no `docker exec`, no live Redis/DB
+      connection. Delivered as a written runbook instead.
+- [x] `docs/derivations/rate-limit-budget.md` written per the `derivations` skill's form
+      (one monospace slab, `WANT → need → ADD`, hazards in `<details>` toggles, `file:line`
+      cites inside the slab, `## The reusable core = N pieces`, `## What this does not
+      include`). `CONSUMER:` line names `childWaitTimeout`, per the brief's explicit
+      requirement.
+      - [x] Read `docs/derivations/process-topology.md` (declared closest neighbour) first —
+            confirmed no overlap or contradiction; it does not mention rate limiting at all.
+      - [x] `./scripts/verify-citations.sh docs/derivations/rate-limit-budget.md` run; output
+            read in full. No MISSING citations. Three SUSPECT citations
+            (`partner_rate_limiter.go:30-41`, `shopify_partner_client.go:371-392`,
+            `full_sync_processor.go:116-138`) spot-checked by eye against the actual source —
+            each correctly lands on the decision comment it claims to document (two also
+            span real code in the same range), not a miscite.
+- [x] `docs/C4_current.puml` updated: `redis_ext`'s label, `role_api`/`role_worker` → Redis
+      relationship text, and a new `Rel(partner_client, redis_ext, ...)` line. Container
+      count unchanged — verified by reading the diff rather than assuming; no `Container(...)`
+      line added or removed.
+      - [x] `plantuml -checkonly docs/C4_current.puml` run; no errors.
+- [x] `DECISIONS.md` checked for Task 10's eight decisions before writing anything new.
+      ADR-079 already records all eight in its own table — confirmed by reading the table,
+      not by trusting the brief's framing. No duplicate ADR written. ADR-080 remains the
+      last entry in the file.
+- [x] Runbook written at `docs/runbooks/scale-worker-and-api.md`, referenced from
+      `deploy/cohost/README.md`'s new "Scaling runbook" section. Covers: exact scale-up/
+      scale-down commands; disk hygiene only applies after `--build`, not a pure scale
+      (stated explicitly); per-replica `/metrics` reachability given no published host port
+      and no pinned `container_name` on `worker`/`ledgerguard-api`; the two metric series by
+      exact Prometheus name; an empty baseline table with an explicit "read this BEFORE
+      scaling" instruction, since no single-instance baseline has ever been recorded; the
+      step-2 prediction (shared budget binding → wall-clock flat, wait up) stated as a
+      prediction before any reading exists, per the brief's "say so plainly ... rather than
+      declaring success"; the 40-minute unmeasured baseline cross-reference so the first real
+      reading has a place to go; the §4d nginx pre-check restated as run-every-time; the
+      open-source-nginx no-`health_check` limitation; rollback commands and an "it went
+      wrong" description for each step.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1695 `=== RUN` invocations, 0 failures (counted via `go test ./... -count=1 -v | grep
+      -c '^=== RUN'`), matching BASE `201b20f`'s reported figure exactly. No Go code
+      touched by this task.
+- [x] `prompts.md`, `verification.md` (this entry), `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`
+      updated per CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new
+      deferred by this task.
+- [x] No attribution/session trailers added to any file or commit message.
+
+## Task 12 fix 2 (2026-12-26) — nginx re-append pre-check, `$request_uri` substring bug, stale-cache claim
+
+- [x] Finding 1: §4d split into first-install vs. re-append procedures; re-append strips
+      LedgerGuard's own `# BEGIN ledgerguard`/`# END ledgerguard`-marked block into a
+      temporary copy before running the three collision greps, so a hit can only mean a
+      genuine checkoutmate collision, not LedgerGuard's own prior append. Both procedures
+      state explicitly that a clean result rules out only those three named collisions.
+      `docs/runbooks/scale-worker-and-api.md` updated to point at the re-append procedure.
+- [x] `TestNginxConfHasPairedLedgerguardMarkers` (new) asserts exactly one BEGIN, exactly
+      one END, BEGIN before END, in `nginx-ledgerguard.conf`. Mutated: BEGIN marker
+      deleted → FAIL (`found 0`); duplicate BEGIN inserted → FAIL (`found 2`); reverted —
+      `git diff` clean after each.
+- [x] Finding 2: `$request_uri` check changed from `strings.Contains` to
+      `strings.HasSuffix` in `TestNginxConfHasResolverForDynamicProxyPass`. Doc comment
+      added stating the `$uri$is_args$args` rejection is scoped to this file's two routes,
+      not a general nginx-correctness rule.
+- [x] Mutations against `deploy/cohost/nginx-ledgerguard.conf`, each reverted, `git status
+      --porcelain` clean after each and at the end:
+      - `$request_uri/extra` appended → FAIL: `deploy_guard_test.go:779: proxy_pass target
+        "http://$lg_api:8080$request_uri/extra" ... does not end with \`$request_uri\`...`
+      - `$request_uri` as trailing element (unmodified file) → PASS.
+      - Bare literal (`http://ledgerguard-api:8080;`, no variable) → FAIL:
+        `deploy_guard_test.go:765: proxy_pass target "http://ledgerguard-api:8080" ... is a
+        bare literal with no nginx variable...`
+      - `resolver 127.0.0.11 valid=10s;` line deleted → FAIL: `deploy_guard_test.go:754:
+        nginx config ... has no \`resolver\` directive...`
+      - `# BEGIN ledgerguard` deleted → FAIL: `deploy_guard_test.go:817: expected exactly
+        one \`# BEGIN ledgerguard\` marker ... found 0 ...`
+      - Duplicate `# BEGIN ledgerguard` inserted → FAIL: `... found 2 ...`
+- [x] Finding 3: claim verified empirically, not just documented. Broke the nginx conf,
+      ran `go test ./internal/infrastructure/config/...` with no flags → printed `ok ...
+      (cached)` despite the conf being broken (stale PASS reproduced). Same broken conf
+      with `-count=1` → correctly FAILed. Fixed at the invocation level: `Makefile`'s
+      `test` target, `.github/workflows/ci.yml`, `.github/workflows/deploy.yml` all now
+      pass `-count=1` for backend `go test`, each with an explanatory comment; matching
+      comment added at the top of `deploy_guard_test.go`. No in-test checksum scheme
+      added.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1696 `--- PASS`/`=== RUN` lines (1695 at BASE `114a269` + 1 new test), 0 failures.
+- [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
+      CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing deferred.
+- [x] No attribution/session trailers added to any file or commit message.
+
+## Task 12 fix 3 (2026-12-26) — unguarded live-file strip (Critical) + operator-memory branch selection (Important)
+
+- [x] Critical: reproduced locally that `sed '/^# BEGIN ledgerguard$/,/^# END
+      ledgerguard$/d'` on an unbalanced fixture (`BEGIN`, real line, `BEGIN`, `END`)
+      silently deletes the real line, exit code 0, no grep output — matches the
+      reviewer's described BSD-sed failure.
+- [x] Single preflight added to `deploy/cohost/README.md` §4d: counts live-file
+      `BEGIN`/`END` markers separately, dispatches FIRST INSTALL (0/0) / RE-APPEND
+      (exactly one BEGIN strictly before exactly one END) / STOP (anything else,
+      including equal-but-wrong counts and END-before-BEGIN) and prints the verdict,
+      not just the two numbers.
+- [x] Ran the preflight verbatim (extracted from the committed README block) against
+      five local fixtures, not committed to the repo, deleted after use:
+      - (a) no markers → `FIRST INSTALL`
+      - (b) one clean pair → `RE-APPEND`
+      - (c) `BEGIN`, real line, `BEGIN`, `END` → `STOP` (BEGIN=2 END=1)
+      - (d) two complete pairs → `STOP` (BEGIN=2 END=2 — equal counts still stop)
+      - (e) `END` before `BEGIN` → `STOP` (BEGIN=1 END=1, order check catches it)
+- [x] Old unguarded sed run on case (c) fixture: real checkoutmate line
+      (`server_name checkoutmate-real-vhost.example.com;`) and the whole second
+      `server{}` block vanish; `$?` is 0; no output. This is the concrete evidence the
+      Critical fix targets.
+- [x] Backup step added before any live-file mutation (`cp ... nginx.conf.bak-$(date
+      +%s)`), with the restore command spelled out — there was none before.
+- [x] Post-strip sanity check added: compares lines removed by the strip against the
+      expected block size (derived from `nginx-ledgerguard.conf`'s own BEGIN/END range).
+      Exercised by forcing the old sed on case (c) despite its STOP verdict:
+      removed=8, expected=86 (real block size) → mismatch correctly flagged, would have
+      blocked the `cp` before it reached the live file.
+- [x] `docs/runbooks/scale-worker-and-api.md` Step 3 updated to point at the preflight
+      (not assert the branch) and mention the backup/sanity-check steps, kept consistent
+      with README §4d.
+- [x] Checked `TestNginxConfHasPairedLedgerguardMarkers` (existing, `deploy_guard_test.go`)
+      already asserts exactly one BEGIN, exactly one END, BEGIN before END in the
+      committed template — no duplicate test added. No test added that pretends to check
+      the live file (confirmed: it's unreachable from this repo, by design).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1696 `=== RUN` invocations (unchanged from BASE `268739b`), 0 failures. No Go code
+      touched by this task.
+- [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
+      CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new deferred.
+- [x] No attribution/session trailers added to any file or commit message.
+
+## Final fix wave for the multi-instance phase 2 whole-branch review (C1, I2, I3, I4) — 2026-12-26
+
+- [x] **C1** — "Cutover from the pre-rename stack" section added to
+      `deploy/cohost/README.md`, placed before §1, marked ONE-TIME / NOT YET PERFORMED.
+      Contains: the container-name-conflict mechanism and literal error text; the correct
+      sequence (`down --remove-orphans` without `-v`, then `up -d --build`); before/after
+      `docker volume ls | grep lg_` and `docker ps -a --filter name=ledgerguard-` checks;
+      the data-survives paragraph backed by three facts checked against the actual
+      compose file (`lg_pgdata`/`lg_redisdata` volume keys unchanged; no
+      `-p`/`COMPOSE_PROJECT_NAME` in any documented command, so the project name is still
+      the `cohost` directory basename; no top-level `name:` key in the file — confirmed
+      by grepping top-level keys: only `services:`, `networks:`, `volumes:`); the
+      `COMPOSE_PROJECT_NAME`-unset caveat with its own check command; explicit note that
+      the section is one-time.
+- [x] **I2** — false "instead of N instances each racing migrator.Up() at boot" claim
+      corrected in `docker-compose.cohost.yml` and `README.md` §3 to state the deploy-only
+      scope of the race removal. Pre-`Up()` "waiting for migration lock" log line added to
+      the normal boot path in `cmd/server/main.go` (previously only under
+      `--migrate-only`). New test `TestNormalBootLogsBeforeMigratorUp`
+      (`cmd/server/migration_log_guard_test.go`) — AST guard asserting the log call
+      precedes the `Up()` call inside `run()`. `docs/runbooks/scale-worker-and-api.md`
+      Step 1 given a matching caveat about the new worker replica's own `Up()` call.
+- [x] **I3** — ADR-079 amended with a "Consequences, amended 2026-12-26 (I3)" paragraph;
+      matching entry added to `future.md`. No code or test change — this finding is
+      documentation-only by design (behaviour is correct as chosen, just under-recorded).
+- [x] **I4** — `requireSchedulerOwnsSync` (`cmd/server/roles.go`) extended with a
+      `role == RoleAPI && !ownsSync` case, mirroring the existing `RoleScheduler` case in
+      shape and comment style. `scheduler_sync_guard_test.go`'s table-driven test extended
+      to cover `RoleAPI` across `allRoles()`; added
+      `TestRoleAllWithQueueOffIsNotRefused`, pinning that the guard refuses the two
+      dedicated roles and nothing else. **Corrected 2026-12-26:** it was first named
+      ...`ProductionConfigRegression` and described as the regression test for today's
+      production config. It is not. The live deploy sets `QUEUE_ENABLED` (default
+      `true`), which sets `OwnsSync`, so production is `RoleAll` with `OwnsSync` **true**;
+      and `RoleAll` with the queue genuinely off does not boot either, failing at
+      `SyncScheduler.Start` (ADR-073). The test pins the guard's scope, not a working
+      configuration. **Sharpened 2026-12-26:** "production" here means the **currently running** stack — `main`'s compose, which sets no `ROLE` (so `RoleAll`) and `QUEUE_ENABLED` defaulting to true (so `OwnsSync` true). After the cutover this stops concerning `RoleAll` at all: HEAD's compose sets `ROLE` explicitly on all three services, so no co-host process parses to `RoleAll`. A reviewer read the word the second way and reported the correction as wrong; both readings are true of different moments, and the unqualified word was the defect.
+- [x] **M6** — noted in `future.md` (not actioned): `verifyVersion` returns `nil` on a
+      dirty schema, safe only because `migrate` exits non-zero and every role gates boot
+      on a successful migration path today.
+- [x] **Mutation 1** (I4): removed the `RoleAPI` case from `requireSchedulerOwnsSync` →
+      `TestRequireSchedulerOwnsSync/api/ownsSync=false` failed:
+      `requireSchedulerOwnsSync(api, false) = nil, want an error`. Reverted.
+- [x] **Mutation 2** (I4): re-keyed the new case onto `role.ServesHTTP()` (true for both
+      `RoleAPI` and `RoleAll`) → `TestRequireSchedulerOwnsSync/all/ownsSync=false` failed,
+      returning the api error message for `RoleAll` — proving the guard must stay keyed
+      on the literal role, not a shared predicate. Reverted.
+- [x] **Mutation 3** (I2): removed the pre-`Up()` log line from the normal boot path →
+      `TestNormalBootLogsBeforeMigratorUp` failed: "found no zap.L().Info(...) call
+      inside run() mentioning \"pg_advisory_lock\"". Asserted by source shape (AST), not
+      by provoking the actual lock wait — stated explicitly in the test's own comment.
+      Reverted.
+- [x] `git status --porcelain` confirmed clean (only intended changes staged) before each
+      mutation was reverted and again before the final commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1698 `--- PASS` lines (1696 at BASE `c15c86a` + 2 new top-level tests), 0 failures.
+      stdlib assertions only — no testify added anywhere in this wave.
+- [x] `DECISIONS.md` (new ADR-081 + amended ADR-079 consequences), `IMPLEMENTATION_LOG.md`,
+      `future.md`, `prompts.md`, `verification.md` (this entry), `deploy/cohost/README.md`,
+      `docs/runbooks/scale-worker-and-api.md` all updated per CLAUDE.md's pre-commit
+      checklist.
+- [x] No attribution/session trailers added to any file or commit message.
+
+## Last three findings from the multi-instance phase 2 review (2026-12-27)
+
+- [x] **I-worker** — `requireSchedulerOwnsSync` (`cmd/server/roles.go`), renamed to
+      `requireBootableRoleConfig`, extended with a `role == RoleWorker && !ownsSync &&
+      !runsWorkers` case. Not "`OwnsSync` false" alone — `main.go`'s queue gate is
+      `OwnsSync || RunsWorkers`, and `OwnsSync=false, RunsWorkers=true` is a legitimate
+      worker config; only both-false skips the gate entirely. Keyed on the literal role
+      value, never `role.RunsWorkers()` (`RoleAll` also satisfies that). Renamed across
+      `roles.go`, `main.go`, `scheduler_sync_guard_test.go`, and the comment in
+      `internal/infrastructure/config/deploy_guard_test.go`; left unrenamed in dated prior
+      entries in `DECISIONS.md`/`IMPLEMENTATION_LOG.md`/`prompts.md`/this file above, which
+      record what the function was called at the time.
+- [x] **M-log-dup** — hoisted the duplicated "waiting for migration lock..." string
+      (`main.go:172`, `migrate_only.go:42`) to `migrationLockWaitLogMsg`
+      (`cmd/server/log_messages.go`, new). Checked whether
+      `TestNormalBootLogsBeforeMigratorUp` still matched afterward: it did not (ran it
+      unmodified post-hoist — "found no ... call ... mentioning pg_advisory_lock", i.e. it
+      would have reported the still-present log line as missing). Fixed the guard to parse
+      every file in the package, resolve package-level string constants, and follow an
+      `Ident` argument back to its value before testing for the substring.
+- [x] **M-cutover-prune** — added `docker builder prune -f && docker image prune -f`
+      immediately after the cutover section's `up -d --build` in
+      `deploy/cohost/README.md`, with the `docker system prune -af` prohibition (shared
+      box; would delete checkoutmate's images) stated inline rather than only in the later
+      "Redeploy" section.
+- [x] **Mutation 1** (I-worker): removed the `RoleWorker` case from
+      `requireBootableRoleConfig` →
+      `TestRequireBootableRoleConfig/worker/ownsSync=false/runsWorkers=false` failed:
+      "requireBootableRoleConfig(worker, false, false) = nil, want an error". Reverted.
+- [x] **Mutation 2** (I-worker): re-keyed the new case onto `role.RunsWorkers()` (true for
+      `RoleAll` too) → `TestRequireBootableRoleConfig/all/ownsSync=false/runsWorkers=false`
+      failed, proving the case must stay keyed on the literal role. Reverted.
+- [x] **Mutation 3** (M-log-dup): removed the post-hoist
+      `zap.L().Info(migrationLockWaitLogMsg)` call from `main.go`'s normal-boot path →
+      `TestNormalBootLogsBeforeMigratorUp` failed with the same "found no ... call ...
+      mentioning pg_advisory_lock" message, confirming the fixed guard still fires.
+      Reverted.
+- [x] `git status --porcelain` confirmed clean before each mutation was reverted and again
+      before the final commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1706 `--- PASS` lines (including subtests), 0 failures. stdlib assertions only.
+- [x] `DECISIONS.md` (ADR-081 amended), `IMPLEMENTATION_LOG.md`, `prompts.md`,
+      `verification.md` (this entry), `deploy/cohost/README.md` all updated.
+- [x] No attribution/session trailers added to any file or commit message.

@@ -2416,3 +2416,443 @@ Substantive findings beyond line drift:
 `main.go:328`, `ReleaseLockIfNoHeartbeat`, `recovery.go:319-322`/`:372-391`) that this wave fixed
 in `mutual-exclusion.md` and `DECISIONS.md`. Flagged for a follow-up pass rather than fixed here,
 to keep this wave's diff reviewable.
+
+## Task 6: Migrations as a one-shot job (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 6 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-6-brief.md`
+— a compose guard discovering app services by property, a `migrate` one-shot service, a
+`--migrate-only` flag, a pre-`Up()` lock-wait log line, mutation testing, plus a rider fixing
+`TestRequireSchedulerOwnsSync`'s role table to iterate `allRoles()`.
+
+**Improved/executed as:** same scope, with one explicit judgment call surfaced rather than
+guessed silently — `run()`'s own `migrator.Up()` call stays, because
+`TestMigrationFailureAbortsBootRatherThanWarning` (an existing AST guard) assumes exactly one
+call to it inside `run()`; the `--migrate-only` path was built as a separate function
+(`migrate_only.go`) called from `run()` instead of inlining a second `Up()` call there. See
+`task-6-report.md` and `IMPLEMENTATION_LOG.md` for the full rationale.
+
+## Task 7: Compose for N, and the connection budget (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 7 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-7-brief.md`
+— a `container_name`-free guard, configurable `DB_MAX_CONNS`/`DB_MIN_CONNS` with a stated
+connection-budget arithmetic, and mutation testing.
+
+**Improved/executed as:** the brief's own steps are unsatisfiable without `worker`/
+`scheduler` compose services (no task in the plan adds them), so this task also added both,
+plus the two carried-forward hard requirements the brief's context section named explicitly:
+`QUEUE_OWNS_SYNC: "true"` on every role service (guarded, not just scheduler's own boot-time
+refusal) and the `postgres`/`redis` service-key rename to `ledgerguard-db`/`ledgerguard-redis`
+(not just dropping `container_name`) to avoid colliding with checkoutmate's identically-named
+services on the shared network. See `task-7-report.md`, `IMPLEMENTATION_LOG.md` and
+`verification.md` for the full rationale and mutation results.
+
+## Task 5: `sent_notifications` dedupe (multi-instance phase 2) — 2026-12-26
+
+**Original prompt (coordinator-dispatched, abbreviated):** implement Task 5 of the
+multi-instance plan per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-5-brief.md`
+— a `sent_notifications` table keyed `(user_id, app_id, sent_date, hour, kind)`, hour-grained
+because `RunForHour(hour)` is the scheduler's own unit of work; `ClaimSend` with an
+`ON CONFLICT ... DO NOTHING` SQL-shape guard (no DB harness in this package); a behavioural
+dedupe test over a fake asserting on send COUNT, not the fake's own claim bookkeeping;
+claim-before-send wired into `notification_service.go`, releasing the claim only on a total
+send failure; `?force=true` on the admin re-send trigger bypassing the claim, with the audit
+record distinguishing a forced re-send; a registered retention pruner (phase 1 Task 11's
+discover-every-table guard requires one); `ExpectedSchemaVersion` bumped to 62 in the same
+commit; and mutation testing on all three load-bearing invariants (claim always true, claim
+moved after send, `ON CONFLICT` clause deleted).
+
+**Improved/executed as:** the brief's required interface
+(`ClaimSend(ctx, userID, appID, sentDate, hour, kind) (claimed bool, err error)`) doesn't carry
+enough information for `NotificationService.SendDailySummary` to call it — that method had no
+`hour` or `force` parameter before this task — so `SendDailySummary`'s signature grew both,
+threaded through `dailySummarySender` (scheduler interface), `sendDailySummaryToUser`,
+`RunForHour`, the admin trigger's Redis payload (`force` via a new `boolParam` helper, mirroring
+`intParam`), and the HTTP handler's `?force=true` query param. `pushToTokens` also grew a
+`(sent int, err error)` return (previously `error` only) because "total failure" — the
+condition that must gate `ReleaseSend` — is only decidable from knowing how many pushes actually
+succeeded, not just whether the call returned an error; its only other caller
+(`SendCriticalAlert`) ignores the new count, unchanged behaviour there. A fifth test
+(`TestNotificationService_SendDailySummary_KeepsClaimOnPartialFailure`, one token failing via
+the existing mock's `errForToken`, one succeeding) was added beyond the brief's three required
+mutations, to pin the OTHER half of the release decision — that a genuine partial success must
+never trigger a release, or a retry would duplicate the channel that already got through. See
+`task-5-report.md`, `IMPLEMENTATION_LOG.md`, `DATABASE_SCHEMA.md`, `docs/ER_current.puml`,
+`TEST_PLAN.md` §29 and `verification.md` for the full rationale and mutation results.
+
+## 2026-12-26: Two review findings on d846b73's dedupe fix (panic containment + lastCheckedHour retry)
+
+**Original prompt:** Fix two review findings in the LedgerGuard Go backend notification
+service/scheduler. Finding 1: a panic mid-send strands the sent_notifications claim
+permanently and the scheduler's existing recover is per-tick, not per-user, so one panicking
+user also costs every remaining user in that hour's batch. Finding 2: lastCheckedHour is
+assigned before the send loop runs, so a batch aborted part-way is never retried by that
+process. Scope limited to notification_service.go and notification_scheduler.go plus tests;
+do not touch deploy/cohost/docker-compose.cohost.yml or deploy_guard_test.go.
+
+**Improved prompt:** For Finding 1, add a per-user `defer`/`recover` around `SendDailySummary`
+that releases the claim only if this call held one, logs the recovered panic at Error with the
+user/app/hour, returns a non-nil error, and never lets the release call itself panic the
+handler again — placed in the service (not the scheduler's loop) because the claim lifecycle
+is owned there. For Finding 2, move `lastCheckedHour = currentHour` in `checkAndSend` from
+before the send loop to after it completes, auditing every early-return path (query error,
+zero users, lease-lost mid-loop) so each leaves the marker in the state that intends a retry
+or doesn't. Prove both fixes with mutation testing (remove the recover; keep the recover but
+skip the release; move the assignment back) and keep the existing dedupe/partial-failure tests
+green as negative controls, asserting only on real recorded deliveries, never a fake's own
+call counters.
+
+See `task-5-fix1-report.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, and `verification.md`
+for the full rationale, the exact mutation failure messages, and the final test count (1658
+passing subtests, up from 1653 at BASE).
+
+## Task 8: Metrics (2026-12-26)
+
+**Original prompt:** Implement Task 8 of the multi-instance phase 2/3 plan — three Prometheus
+instruments (rate-limit wait time, full-sync duration per app, queue depth) and a protected
+`/metrics` endpoint, per `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-brief.md`.
+
+**Improved prompt:** Decide revive-vs-replace for `internal/infrastructure/observability`
+(zero importers) and delete whichever package is not kept, so exactly one metrics package
+exists. Instrument `tokenBucket.wait` in `shopify_partner_client.go` with a counter of time
+actually spent blocked (not call volume), labeled by `partner_org_id`, named so phase 3 Task
+10's Redis-backed limiter swap can keep incrementing the same series. Instrument
+`FullSyncProcessor.Process` with a duration histogram labeled by `app_id` and
+success/failure. Add a live-at-scrape-time queue-depth collector reading redis `LLen`,
+labeled by queue. Expose `/metrics` only behind the existing internal-key middleware, proven
+with a test against the real router + real middleware (not the handler called directly), and
+prove separately that the `worker`/`scheduler` role's health-only router never serves it.
+Mutate three things — stop incrementing the limiter counter, drop the auth middleware, mount
+`/metrics` on the non-api-role router — confirm each breaks its target test with the exact
+message, revert all three, and keep `go build/vet/test -count=1` green throughout. stdlib
+assertions only, `testutil`/`client_model` exempted as already-present-dependency
+subpackages. Update `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`.
+
+See `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-8-report.md` for the full
+report, exact mutation failure messages, and final test count (1671 passing subtests, up
+from 1658 at BASE `ba63673`).
+
+## Task 9: Phase-2 documentation (2026-12-26)
+
+**Original prompt:** Implement Task 9 of the multi-instance phase 2/3 plan — the
+documentation task for phase 2 — per
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-9-brief.md`: update
+`docs/C4_current.puml` (one container becomes four), `docs/SEQUENCE_current.puml` (the
+leased scheduler and the async admin trigger), write `docs/derivations/process-topology.md`
+via the `derivations` skill, add three ADRs (`Queue.Enabled` split, the scheduler's
+independent renewal timer, `/metrics` placement), and run the diagram audit per CLAUDE.md
+§2. Every claim must be checked against the code in this commit, not against the plan or
+earlier docs.
+
+**Improved prompt:** Read `git log main..HEAD` and the actual diffs rather than trusting the
+brief's summary of what phase 2 built. For the derivation, verify the brief's central claim —
+that a queue consumer is made safe at N *after the fact* because `BRPOP` arbitrates, while a
+scheduler is a producer that nothing downstream can arbitrate — against
+`internal/infrastructure/queue/queue.go` and `internal/application/scheduler/lease.go` before
+writing a single step, and cite every `ADD` `file:line`, then run
+`scripts/verify-citations.sh` and fix every citation it does not mark `ok`. Before writing the
+three ADRs, grep `DECISIONS.md` for whether any of the three decisions already has one — do
+not assume the brief's numbering reflects what exists. Render both diagrams with `plantuml`
+(not just read them) to prove the edits still parse. Scope the diagram audit to the parts that
+concern the topology change (process boundaries, the admin-trigger and scheduler sequences)
+and say explicitly, in the report, which parts of `docs/prompts/diagram-audit-prompt.md`'s
+full scope (frontend-flutter diagrams, Postman collection, full cross-diagram consistency
+pass) were left untouched and why, rather than silently narrowing scope. If anything in the
+code contradicts a claim the brief or an existing doc makes, say so loudly rather than writing
+the claim anyway.
+
+See `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-9-report.md` for the full
+report: what changed in each diagram, the derivation's citation-verification output, the two
+ADRs written and the one found to already exist (ADR-076), the diagram-audit scope decision,
+and the `FullSyncDuration`-is-empty-on-api finding recorded in `future.md` while writing
+ADR-078.
+
+## 2026-12-26 — Task 10: Redis Partner API rate limiter (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 10 from
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-brief.md` — move the Shopify
+Partner API rate limiter behind a `PartnerRateLimiter` interface with a Redis-backed
+fleet-wide implementation, keeping the existing in-process one for no-Redis deployments.
+Eight open decisions, each to be made explicitly and recorded in an ADR. Required mutations:
+fail-open, per-instance bucket, dropped 429 penalty.
+
+**Improved prompt:** Add `internal/infrastructure/external/partner_rate_limiter.go` defining
+`PartnerRateLimiter` (`Wait`) and `RateLimitPenalizer` (`Penalize`), with `RedisRateLimiter`
+(atomic Lua token bucket keyed by org, using Redis's own clock) and a
+`legacyInProcessLimiter` adapter over the pre-existing map/`tokenBucket`. Wire
+`shopify_partner_client.go`'s `executeWithRetry` to one call site via a new
+`WithPartnerRateLimiter` option, with the 429 branch calling `Penalize` through a
+`RateLimitPenalizer` type assertion. Wire `main.go` to install the Redis limiter whenever
+`redisClient != nil`, passing the SAME `RateLimitWaitSeconds` CounterVec the in-process path
+already used, so the metric stays continuous. Take the brief's stated default for each of
+the eight decisions unless the code says otherwise; record all eight in ADR-079
+(`DECISIONS.md`). Write `miniredis`-backed tests proving the shared budget (two
+`*redis.Client` connections to one `miniredis`), fail-closed behavior, the fleet-wide 429
+penalty, and the empty-org / 429 wiring at `executeWithRetry`. Run and revert three
+mutations against named tests, with verbatim failure messages. Update `TEST_PLAN.md`,
+`IMPLEMENTATION_LOG.md`, `verification.md` per the pre-commit checklist.
+
+See `DECISIONS.md` ADR-079, `TEST_PLAN.md` "Task 10", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-10-report.md` for the full report.
+
+## 2026-12-26 — Task 11: Re-derive `childWaitTimeout` for the fleet-wide rate limiter (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 11 from
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-11-brief.md` — task 10's
+fleet-wide Partner API rate limiter invalidated `childWaitTimeout`'s per-process
+assumption; re-derive it, decide whether it should still equal `lockTTL`, and fix
+`RateLimitRPS <= 0`'s divide-by-zero as a rider in the same commit.
+
+**Improved prompt:** Read `partner_rate_limiter.go`'s Lua and config inputs to understand
+what `RateLimitRPS` and burst actually mean (derive from the code, not the brief's
+`instances x workers x apps-per-org / rate` sketch literally — that formula double-counts
+if `apps-per-org` exceeds the worker pool's own concurrency ceiling). Write a behavioral
+test (`full_sync_timeout_test.go`) that exercises real `waitForChildren` abandonment by
+reading the actual `childWaitTimeout` constant and scaling it (and a fixed realistic
+contention duration) through one ratio, so mutating the constant back to its old value
+changes the test's verdict without touching the test. Re-derive `childWaitTimeout` with the
+arithmetic AND its failure modes in the comment. Decide `childWaitTimeout` vs `lockTTL`
+explicitly (they are decoupled: different questions, and `lockTTL`'s crash-recovery role is
+already independent of job duration via the heartbeat/lock-extension loop) and record it in
+ADR-080 (next number after ADR-079 — checked `DECISIONS.md` first, per the standing
+instruction not to repeat task 10's ADR-number collision). Refuse `RateLimitRPS <= 0` in
+`config.Load`, covering the YAML-file path the existing env-var guard does not reach. Run
+and revert three mutations against named tests, verbatim. Update `TEST_PLAN.md`,
+`IMPLEMENTATION_LOG.md`, `verification.md` per the pre-commit checklist.
+
+See `DECISIONS.md` ADR-080, `TEST_PLAN.md` "Task 11", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-11-report.md` for the full report.
+
+## 2026-12-26 — Task 12: nginx sees more than one instance (multi-instance phase 2/3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 12 from
+`task-12-brief.md`. `deploy/cohost/nginx-ledgerguard.conf` is checkoutmate's production
+ingress on the shared VPS; write and commit the fix for review but do not apply it — no
+SSH, no `docker exec`, no `nginx -t`/`nginx -s reload` against anything real. `:31`'s bare
+`proxy_pass http://ledgerguard-api:8080;` is resolved once at config load and cached
+forever, so Docker's DNS round-robin across scaled replicas is never seen. Add `resolver
+127.0.0.11 valid=10s;` and a variable `proxy_pass`, verify the URI-handling trap
+(`$request_uri` vs `$uri`) against documented nginx behavior before writing it, and extend
+`deploy_guard_test.go` to discover `proxy_pass` directives and assert a resolver exists and
+no target is a bare literal. Note the open-source `health_check` limitation in `future.md`.
+Report full diff, URI analysis, mutations, and what could/could not be validated locally.
+
+**Improved prompt:** Same scope, made explicit: (1) treat "unapplied" as a hard constraint,
+not a reminder — state it plainly in every doc touched, and give the operator the exact
+apply commands; (2) attempt local `nginx -t` validation against a throwaway prefix only if
+an `nginx` binary happens to exist on this machine, and say plainly if it does not rather
+than skipping the question; (3) the guard must discover `proxy_pass` lines via regex rather
+than checking the known `:31`, and must not self-match this file's own prose describing the
+bare-literal example (strip `#` comment lines before scanning); (4) run both required
+mutations, capture the exact subtest name and verbatim failure message for each, and revert
+before confirming `git status --porcelain` clean; (5) update
+`IMPLEMENTATION_LOG.md`/`verification.md`/`prompts.md`/`future.md`/`deploy/cohost/README.md`
+with the apply procedure and post-reload checks, since the operator needs those, not just a
+commit.
+
+See `IMPLEMENTATION_LOG.md` "Task 12", `verification.md` "Task 12", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-report.md` for the full report.
+
+## 2026-12-26 — Task 12 (fix1): three review findings on the nginx multi-instance fix
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Fix three review findings on
+`d06666a`'s nginx change. (1) The guard only checked for a `$` in `proxy_pass`;
+`http://$lg_api:8080;` (variable, no `$request_uri`) passes and is the exact defect the
+conf warns about — tighten the guard, run four mutations verbatim. (2) The collision check
+against checkoutmate's real config was never possible (that file isn't in this repo) and
+the report implied it was done — state the limitation in the conf and README, and turn it
+into an operator pre-check with pasteable commands; correct `task-12-report.md` if
+reachable. (3) Document the new config-load-failure → request-time-502 trade next to
+`valid=10s` and in `future.md`, framed as a net improvement over the old silent-stale-IP
+behavior, not a standalone cost. Safety: nothing SSHed, no real nginx touched.
+
+**Improved prompt:** Same scope, made explicit: (1) decide and state which URI-preserving
+construct is required (`$request_uri`, exact substring, not just "a URI-shaped suffix") and
+why `$uri` doesn't qualify; run mutations with `-count=1` since the guard reads an external
+file at runtime that Go's test cache doesn't treat as an input, and say so if a stale cached
+result appears; (2) write the three `grep` pre-check commands against the actual field
+names (`resolver`, `$lg_api`, `server_name api.ledgerspear.com`) with what each hit means
+and what to do, not just "check for collisions"; (3) keep the failure-mode documentation
+comparative (old vs. new), not a one-sided list of new risks, since the old form was worse.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 (fix1)", `verification.md` "Task 12 (fix1)", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix1-report.md` for the full
+report.
+
+## 2026-12-26 — Task 13: Scale, and read the numbers (multi-instance phase 2/3, final task of phase 3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 13 from
+`task-13-brief.md`. Steps 1-3 (raise `worker` to 2, watch one night, raise `api` to 2,
+confirm nginx distributes) require a running fleet on the operator's shared VPS — no SSH,
+no `docker compose`, no `docker exec`, no touching a container. Deliver (A) step 4's
+documentation — `docs/derivations/rate-limit-budget.md` (CONSUMER line must name
+`childWaitTimeout`), `C4_current.puml`, the ADRs from Task 10's eight decisions (check
+DECISIONS.md first — if ADR-079 already records them, say so rather than duplicating), and
+the per-phase doc checklist — and (B) a runbook for steps 1-3 so the measurement has a
+written procedure and a place for its numbers. Every behavioral claim must cite a file:line
+read in this commit; state the step-2 prediction (shared budget binding → wall-clock flat,
+wait time up) as a prediction, not a reinterpreted-after-the-fact success.
+
+**Improved prompt:** Same scope, made explicit: (1) read `docs/derivations/process-topology.md`
+first since it is the declared closest neighbour and must not be duplicated or contradicted —
+confirmed it says nothing about rate limiting, so no overlap; (2) verify ADR-079 against
+DECISIONS.md's own eight-row decision table before concluding "no new ADR needed", rather
+than trusting the brief's framing; (3) run `scripts/verify-citations.sh` on the new
+derivation and read every line of its output, including the SUSPECT ones, by eye against
+the actual source rather than treating `ok` as sufficient; (4) decide runbook placement
+(new `docs/runbooks/` file vs. inlining into `deploy/cohost/README.md`) and state the reason
+in both the report and the file itself; (5) confirm `go build ./... && go vet ./... && go
+test ./... -count=1` still green and report the passing-subtest count against BASE's 1695,
+since no Go code is expected to change in this task.
+
+See `IMPLEMENTATION_LOG.md` "Task 13", `verification.md` "Task 13", `TEST_PLAN.md` "Task 13",
+and `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-13-report.md` for the full
+report.
+
+## Task 12 fix 2 (2026-12-26)
+
+**Original prompt (from caller agent):** Fix three review findings against Task 12's
+multi-instance nginx work: (1) the §4d operator pre-check cries wolf from its second use
+because LedgerGuard's own prior append is indistinguishable from a real checkoutmate
+collision; (2) `TestNginxConfHasResolverForDynamicProxyPass`'s `$request_uri` check is a
+substring match that accepts `$request_uri/extra`; (3) the stale-cache claim about
+`go test` serving a cached PASS for `loadNginxConf`/`loadComposeFiles` after the conf
+changes was documented but never verified — verify it, and if true, defend at the
+invocation level (Makefile/CI), not with an in-test checksum. Safety constraint: never
+touch anything running (no SSH, no `docker exec`/`compose`/`nginx -t|-s reload` against
+real infra); the nginx change stays deliberately unapplied.
+
+**Executed as:** delimited the re-appendable `listen 443 ssl` block in
+`nginx-ledgerguard.conf` with `# BEGIN ledgerguard`/`# END ledgerguard` markers; split
+README §4d into separate first-install and re-append (strip-marked-range-then-grep)
+procedures, each stating what a clean grep result does and does not prove; added
+`TestNginxConfHasPairedLedgerguardMarkers` to guard the markers' presence/pairing;
+changed the `$request_uri` check from `strings.Contains` to `strings.HasSuffix` with a doc
+comment scoping the `$uri$is_args$args` rejection to this file; reproduced the stale-cache
+claim by hand (broke the conf, ran bare `go test`, got a cached PASS; `-count=1` correctly
+failed) and fixed it by adding `-count=1` to the Makefile `test` target and both GitHub
+Actions workflows, plus a doc comment on the test file for manual runs. All mutations run
+and reverted, `git status --porcelain` clean throughout.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 fix 2", `verification.md` "Task 12 fix 2", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix2-report.md` for the full
+report.
+
+## Task 12 fix 3 (2026-12-26)
+
+**Original prompt (from caller agent):** Fix one Critical and one Important finding
+against Task 12's multi-instance nginx work: (Critical) the §4d re-append pre-check only
+guards this repo's template, never the live checkoutmate file the `sed` range-delete
+actually strips, and on BSD sed an unbalanced live file (`BEGIN`, a real checkoutmate
+line, `BEGIN`, `END`) makes the strip silently swallow the real line with no error, which
+the subsequent `cp` commits to checkoutmate's production config; (Important) which §4d
+branch to run (first-install vs. re-append) is operator memory, not a check. Fix: one
+preflight that counts live-file markers and dispatches FIRST INSTALL / RE-APPEND / STOP,
+counting BEGIN and END separately so equal-but-wrong (e.g. 2/2) still stops; a backup step
+before any live-file mutation; a post-strip sanity check comparing removed lines against
+the expected block size; keep README §4d and the scaling runbook consistent. Verify by
+building local fixtures (not in the repo) for the five described marker shapes, running
+the preflight against each, and reproducing the old unguarded sed's data loss on the
+unbalanced case. Safety constraint: no SSH, no docker, nothing touching real infra; the
+live checkoutmate file is not in this repo and cannot be read from here.
+
+**Executed as:** added a single pasteable preflight shell snippet to
+`deploy/cohost/README.md` §4d — counts `# BEGIN ledgerguard`/`# END ledgerguard` in the
+live file, verdicts FIRST INSTALL (0/0) / RE-APPEND (exactly one BEGIN strictly before
+exactly one END) / STOP (anything else), with the STOP branch explaining why 2/2 still
+stops and what running the strip in that state can silently delete. Added a backup
+(`cp nginx.conf nginx.conf.bak-$(date +%s)`, with restore command) before both the 4a
+append and the re-append `cp`. Added a post-strip sanity check (removed-lines vs.
+expected-block-size, derived from `nginx-ledgerguard.conf`'s own marked range) before the
+re-append `cp`, as a second line of defense independent of the preflight gate.
+`docs/runbooks/scale-worker-and-api.md` Step 3 updated to point at the preflight and the
+new backup/sanity steps instead of asserting the branch outright. Verified by building
+five local fixtures (no markers; one clean pair; `BEGIN`/real-line/`BEGIN`/`END`; two
+complete pairs; `END` before `BEGIN`) in a scratch dir, running the committed preflight
+verbatim against each (FIRST INSTALL / RE-APPEND / STOP / STOP / STOP, matching
+expectations), and running the OLD unguarded sed on the unbalanced case to show the real
+checkoutmate line disappearing silently (exit 0, no output) — the evidence the Critical
+fix is aimed at. Fixtures deleted after use; nothing touched outside this repo.
+`TestNginxConfHasPairedLedgerguardMarkers` (existing) already covers the template's own
+marker pairing — no duplicate test added, and no test added that pretends to check the
+live file.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 fix 3", `verification.md` "Task 12 fix 3", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md` for the full
+report.
+
+## Final fix wave for the multi-instance phase 2 whole-branch review (2026-12-26)
+
+**Original prompt (abridged):** apply the final fix wave from a whole-branch review of
+`feat/multi-instance-phase2` — four independent findings: C1 (Critical, undocumented and
+failing cutover from the pre-rename compose service keys), I2 (Important, a false "no
+more racing migrator.Up() at boot" claim plus the silent lock-wait behind it), I3
+(Important, record the widened Redis fail-closed blast radius — no behaviour change), I4
+(Important, an asymmetric boot guard: ROLE=scheduler is refused without
+QUEUE_OWNS_SYNC, ROLE=api is not, and crash-loops with no diagnostic). Plus M6 noted to
+`future.md`. Required: stdlib-only mutations with verbatim revert evidence for three
+specific changes, `go build/vet/test` green with the 1696-at-BASE count reported, no
+attribution trailers, full report to a named path in `.superpowers/sdd/...`.
+
+**Executed as:** C1 — added a one-time "Cutover from the pre-rename stack" section to
+`deploy/cohost/README.md` before the normal deploy steps, with the conflict mechanism,
+correct `down --remove-orphans`/`up -d --build` sequence, before/after volume and
+container checks, and a data-survives paragraph backed by three facts verified against
+the compose file (unchanged volume keys, directory-derived project name, no top-level
+`name:`), plus the `COMPOSE_PROJECT_NAME` caveat. I2 — corrected the false claim in
+`docker-compose.cohost.yml`/`README.md` §3, moved the pre-`Up()` "waiting for migration
+lock" log line into the normal boot path in `cmd/server/main.go`, added an AST guard
+test (`TestNormalBootLogsBeforeMigratorUp`) and a caveat to the scaling runbook. I3 —
+amended ADR-079's consequences and `future.md`, no code change. I4 — extended
+`requireSchedulerOwnsSync` in `cmd/server/roles.go` with a `role == RoleAPI` case,
+extended its test table, added a separately-labelled regression test for `ROLE=all`.
+Ran and reverted three mutations (remove the I4 guard; re-key it onto `ServesHTTP()`,
+which also catches `RoleAll`; remove the I2 log line), each failing its corresponding
+test with the recorded message, `git status --porcelain` clean before and after each.
+`go build ./... && go vet ./... && go test ./... -count=1` green: 1698 `--- PASS` lines
+(1696 at BASE + 2 new tests). Logged to `DECISIONS.md` (ADR-081 + amended ADR-079),
+`IMPLEMENTATION_LOG.md`, `verification.md`, `future.md` (I3 note + M6).
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`.
+
+---
+
+**Original prompt (2026-12-27):** closing the last three findings on
+`feat/multi-instance-phase2` (BASE `faa7543`) — Finding 1 (Important): `ROLE=worker` has
+the same silent-boot hole the boot guard just closed for `scheduler`/`api`, since
+`QUEUE_RUNS_WORKERS` is not covered and the worker-useless condition is not simply
+"OwnsSync false"; extend the guard, keep literal-role keying per its own comment, rename
+the function if cleanly doable across call sites. Finding 2 (Minor): the same
+"waiting for migration lock..." log string is duplicated verbatim in `main.go` and
+`migrate_only.go`, and the AST guard checks only one copy. Finding 3 (Minor): the cutover
+section in `deploy/cohost/README.md` ends at `up -d --build` with no disk-hygiene prune,
+unlike the later Redeploy section, and should carry the `docker system prune -af`
+prohibition with it. Constraints: `go build/vet/test` green from `backend/`, stdlib-only
+assertions, no attribution trailers, `fix:`-prefixed commit, docs updated per the
+pre-commit checklist, mutation evidence verbatim, full report to a named path.
+
+**Executed as:** Finding 1 — worked out that `main.go`'s queue construction gate is
+`OwnsSync || RunsWorkers`, so a worker is useless only when BOTH are false (not when
+`OwnsSync` alone is false, since `OwnsSync=false, RunsWorkers=true` is a legitimate
+worker). Added that case, keyed on the literal `role == RoleWorker` per the existing
+comment's discipline (never `role.RunsWorkers()`, which `RoleAll` also satisfies — proven
+by the re-keying mutation). Renamed `requireSchedulerOwnsSync` →
+`requireBootableRoleConfig` across `roles.go`, `main.go`, `scheduler_sync_guard_test.go`,
+and the one comment naming it in `deploy_guard_test.go`; left dated historical mentions in
+`DECISIONS.md`/`IMPLEMENTATION_LOG.md`/`prompts.md`/`verification.md` unrenamed as records
+of what the function was called at the time. Finding 2 — hoisted the string to
+`migrationLockWaitLogMsg` in a new `cmd/server/log_messages.go`; confirmed the AST guard
+broke (string literal → bare `Ident`) by running it unmodified post-hoist, then fixed it
+to parse the whole package and resolve constants, re-proving its removal mutation still
+fails. Finding 3 — added the two prunes right after the cutover's `up -d --build`, with
+the `docker system prune -af` prohibition stated inline.
+
+Ran and reverted two I-worker mutations (remove the case; re-key onto `RunsWorkers()`)
+and one M-log-dup mutation (remove the post-hoist log call), each failing its
+corresponding test with the recorded message, `git status --porcelain` clean before and
+after each. `go build ./... && go vet ./... && go test ./... -count=1` green: 1706
+`--- PASS` lines (including subtests), 0 failures. Logged to `DECISIONS.md` (ADR-081
+amended), `IMPLEMENTATION_LOG.md`, `verification.md`, `deploy/cohost/README.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`.

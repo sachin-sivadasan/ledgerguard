@@ -6614,9 +6614,10 @@ a second case: `ROLE=api` without `QUEUE_OWNS_SYNC=true` now refuses to boot, na
 crash-loop with no diagnostic (falls through to the legacy `SyncScheduler`, whose
 `Start()` unconditionally errors per ADR-073). Both cases are keyed on the literal role
 value, never a predicate like `ServesHTTP()`/`RunsSchedulers()` that `RoleAll` also
-satisfies — `RoleAll` with the queue off is today's production config and must keep
-booting. `scheduler_sync_guard_test.go`'s table extended to cover `RoleAPI`, plus a
-separately labelled `TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`.
+`RoleAll` also satisfies. **Corrected 2026-12-26:** the reason first given here — that `RoleAll` with the queue off is "today's production config and must keep booting" — was wrong twice over. The live deploy sets `QUEUE_ENABLED`, default `true` (`docker-compose.cohost.yml`, `deploy/.env.example`), and that sets both `OwnsSync` and `RunsWorkers`, so production runs `RoleAll` with `OwnsSync` **true**; and a `RoleAll` process with the queue genuinely off does not boot either, because `SyncScheduler.Start` unconditionally errors (`sync_scheduler.go:57-59`, ADR-073). `RoleAll` is excluded because its misconfiguration already fails loudly there, naming `QUEUE_ENABLED` — the variable a single-server operator actually sets — and refusing it again here under `QUEUE_OWNS_SYNC` would send them after the wrong setting.
+`scheduler_sync_guard_test.go`'s table extended to cover `RoleAPI`, plus
+`TestRoleAllWithQueueOffIsNotRefused`, which pins the guard's SCOPE, not a bootable
+configuration.
 
 **M6 (not actioned, filed to `future.md`).** `verifyVersion` (`schema_version.go:41`)
 returns `nil` on a dirty schema — safe only because `migrate` exits non-zero and every
@@ -6632,7 +6633,8 @@ reverted, `git status --porcelain` confirmed clean before committing.
 **Verification (Go).** `go build ./... && go vet ./... && go test ./... -count=1` green
 from `backend/`. 1698 `--- PASS` lines (1696 at BASE + 2 new top-level tests:
 `TestNormalBootLogsBeforeMigratorUp`,
-`TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`), 0 failures.
+`TestRoleAllWithQueueOffIsNotRefused`, renamed from ...ProductionConfigRegression when
+the production-config claim turned out to be false), 0 failures.
 
 Files: `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
 `backend/cmd/server/scheduler_sync_guard_test.go`,

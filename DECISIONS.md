@@ -3309,10 +3309,8 @@ returns that error, the process exits non-zero, and `restart: unless-stopped` cr
 it forever with nothing naming the missing variable. **Decision:** extended
 `requireSchedulerOwnsSync` with a second, independent case keyed on the literal `role ==
 RoleAPI` (never a predicate like `ServesHTTP()` or `RunsSchedulers()`, both of which
-`RoleAll` also satisfies — `RoleAll` with the queue off is today's production config and
-must keep booting). Covered by `TestRequireSchedulerOwnsSync`'s extended table (now also
-exercising `RoleAPI`) and a separately labelled
-`TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`.
+`RoleAll` also satisfies. **Corrected 2026-12-26:** the reason first given here — that `RoleAll` with the queue off is "today's production config and must keep booting" — was wrong twice over. The live deploy sets `QUEUE_ENABLED`, default `true` (`docker-compose.cohost.yml`, `deploy/.env.example`), and that sets both `OwnsSync` and `RunsWorkers`, so production runs `RoleAll` with `OwnsSync` **true**; and a `RoleAll` process with the queue genuinely off does not boot either, because `SyncScheduler.Start` unconditionally errors (`sync_scheduler.go:57-59`, ADR-073). `RoleAll` is excluded because its misconfiguration already fails loudly there, naming `QUEUE_ENABLED` — the variable a single-server operator actually sets — and refusing it again here under `QUEUE_OWNS_SYNC` would send them after the wrong setting. Covered by `TestRequireSchedulerOwnsSync`'s extended
+table (now also exercising `RoleAPI`) and `TestRoleAllWithQueueOffIsNotRefused`.
 
 **Mutations run and reverted** (verbatim in
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`): (a) removing

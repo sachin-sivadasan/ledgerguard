@@ -1764,8 +1764,14 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `role == RoleAPI && !ownsSync` case, mirroring the existing `RoleScheduler` case in
       shape and comment style. `scheduler_sync_guard_test.go`'s table-driven test extended
       to cover `RoleAPI` across `allRoles()`; added
-      `TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression` as the explicit,
-      separately-labelled regression test for `ROLE=all` + `OwnsSync=false`.
+      `TestRoleAllWithQueueOffIsNotRefused`, pinning that the guard refuses the two
+      dedicated roles and nothing else. **Corrected 2026-12-26:** it was first named
+      ...`ProductionConfigRegression` and described as the regression test for today's
+      production config. It is not. The live deploy sets `QUEUE_ENABLED` (default
+      `true`), which sets `OwnsSync`, so production is `RoleAll` with `OwnsSync` **true**;
+      and `RoleAll` with the queue genuinely off does not boot either, failing at
+      `SyncScheduler.Start` (ADR-073). The test pins the guard's scope, not a working
+      configuration.
 - [x] **M6** — noted in `future.md` (not actioned): `verifyVersion` returns `nil` on a
       dirty schema, safe only because `migrate` exits non-zero and every role gates boot
       on a successful migration path today.

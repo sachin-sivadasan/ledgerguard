@@ -26,11 +26,14 @@ func TestRequireSchedulerOwnsSync(t *testing.T) {
 			// 2026-12-26). See requireSchedulerOwnsSync's own comment in
 			// roles.go for why the predicates are the literal role values
 			// and not role.RunsSchedulers() / role.ServesHTTP() (RoleAll
-			// satisfies both of those but must stay accepted — today's
-			// production config sets neither ROLE nor QUEUE_OWNS_SYNC).
+			// satisfies both of those but must stay un-refused HERE).
 			//
-			// "all/ownsSync=false" below is the regression test for that
-			// exact production config: it must NOT want an error.
+			// "all/ownsSync=false" below pins that RoleAll is not refused by
+			// THIS guard. Corrected 2026-12-26: it does not pin a bootable
+			// process — RoleAll with the queue off still fails at
+			// SyncScheduler.Start (ADR-073) — and it is not production's
+			// config, which sets QUEUE_ENABLED=true and so has OwnsSync
+			// true.
 			wantError := (role == RoleScheduler || role == RoleAPI) && !ownsSync
 
 			name := string(role) + "/ownsSync=" + boolString(ownsSync)
@@ -52,18 +55,28 @@ func TestRequireSchedulerOwnsSync(t *testing.T) {
 	}
 }
 
-// TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression is the
-// explicit, separately-labelled regression test the I4 review asked for: a
-// plain single-server Hetzner deploy sets no ROLE (parses to RoleAll) and no
-// QUEUE_OWNS_SYNC (defaults to false). Re-keying the I4 guard on anything
-// RoleAll also satisfies — role.RunsSchedulers(), role.ServesHTTP(),
-// role.RunsWorkers() are all true for RoleAll — would make this exact
-// config refuse to boot.
-func TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression(t *testing.T) {
+// TestRoleAllWithQueueOffIsNotRefused pins that requireSchedulerOwnsSync
+// refuses the two dedicated roles and nothing else: re-keying it onto any
+// predicate RoleAll also satisfies — RunsSchedulers(), ServesHTTP(),
+// RunsWorkers() are all true for RoleAll — would widen it to a role whose
+// misconfiguration is already loud elsewhere.
+//
+// Renamed and rewritten 2026-12-26. It was called
+// ...ProductionConfigRegression and claimed RoleAll with the queue off was
+// "today's production config" that "must keep booting". Both halves were
+// wrong: the live deploy sets QUEUE_ENABLED, whose default is true
+// (docker-compose.cohost.yml, deploy/.env.example), so production runs with
+// OwnsSync TRUE; and a RoleAll process with the queue genuinely off does not
+// boot at all, because SyncScheduler.Start unconditionally errors
+// (sync_scheduler.go:57-59, ADR-073). What this test pins is the guard's
+// scope, not a working configuration.
+func TestRoleAllWithQueueOffIsNotRefused(t *testing.T) {
 	if err := requireSchedulerOwnsSync(RoleAll, false); err != nil {
 		t.Fatalf("requireSchedulerOwnsSync(RoleAll, false) = %v, want nil — "+
-			"this is today's production config (no ROLE, no QUEUE_OWNS_SYNC set) "+
-			"and must keep booting", err)
+			"this guard refuses only the dedicated scheduler and api roles; "+
+			"a misconfigured RoleAll already fails loudly at "+
+			"SyncScheduler.Start naming QUEUE_ENABLED, and refusing it here "+
+			"under a different variable name would misdirect the operator", err)
 	}
 }
 

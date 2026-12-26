@@ -164,14 +164,39 @@ func (r Role) RunsSchedulers() bool {
 //   - config.go defaults cfg.Queue.OwnsSync to false.
 //
 // Keying either check on a predicate RoleAll also satisfies would therefore
-// make today's production configuration refuse to boot. RoleAll with the
-// queue off is the legitimate legacy in-process sync path (SyncScheduler,
-// gated elsewhere on !OwnsSync && !RunsWorkers) — it has a fallback neither
-// a dedicated scheduler nor a dedicated api process has, which is exactly
-// why only the literal RoleScheduler and RoleAPI values are refused here,
-// never RoleAll. See TestRequireSchedulerOwnsSync's
-// "all/ownsSync=false" case, labelled as the regression test for exactly
-// this production config.
+// refuse a RoleAll process over a variable it does not need.
+//
+// Corrected 2026-12-26. Two claims that stood here until now were false, and
+// both were mine:
+//
+//   - "RoleAll with the queue off is the legitimate legacy in-process sync
+//     path … a fallback neither a dedicated scheduler nor a dedicated api
+//     process has." There is no fallback. RoleAll with the queue off takes
+//     the SAME `!OwnsSync && !RunsWorkers` branch in main.go, constructs the
+//     legacy SyncScheduler, and SyncScheduler.Start unconditionally returns
+//     an error (sync_scheduler.go:57-59, ADR-073) — so that process does not
+//     boot either. The path was deliberately closed, not preserved.
+//
+//   - "today's production configuration" meaning RoleAll with OwnsSync=false.
+//     The live deploy sets QUEUE_ENABLED with a default of true
+//     (docker-compose.cohost.yml, `${QUEUE_ENABLED:-true}`; deploy/.env.example
+//     sets it explicitly), and QUEUE_ENABLED sets BOTH OwnsSync and
+//     RunsWorkers. Production therefore runs RoleAll with OwnsSync=TRUE and
+//     never reaches any of this.
+//
+// The exclusion of RoleAll is still right, for a reason neither claim gave:
+// a RoleAll process misconfigured this way already fails loudly, at
+// SyncScheduler.Start, with a message naming the variable an operator of a
+// single-server deploy actually sets (QUEUE_ENABLED). Refusing it a second
+// time here, under a different variable name (QUEUE_OWNS_SYNC), would send
+// that operator after the wrong setting. RoleScheduler and RoleAPI get this
+// guard because their failures are NOT loud: the scheduler's is silent
+// (boots healthy, never runs the nightly) and the api's is a crash loop with
+// nothing naming the cause.
+//
+// See TestRequireSchedulerOwnsSync's "all/ownsSync=false" case: it pins that
+// RoleAll is not refused HERE. It does not pin a bootable configuration, and
+// it is not a production config.
 func requireSchedulerOwnsSync(role Role, ownsSync bool) error {
 	if role == RoleScheduler && !ownsSync {
 		return fmt.Errorf("ROLE=scheduler requires QUEUE_OWNS_SYNC=true: without it, " +

@@ -188,11 +188,16 @@ literal (a bare literal is resolved once at config load and cached forever,
 so it would never load-balance across replicas no matter how many you run).
 **That change has never been checked against checkoutmate's actual nginx
 config for a collision** — a duplicate `resolver` directive, a `$lg_api`
-name clash, or a conflicting `server_name`. README §4d's three greps
-(`resolver`, `\$lg_api`, `server_name api.ledgerspear.com` against
-`/opt/checkoutmate/deploy/nginx.conf`) are that check. Run them, read the
-output, and resolve any hit before appending or re-appending the block —
-do not skip this because the block was appended once before.
+name clash, or a conflicting `server_name`. By this point LedgerGuard's
+block is already appended, so this is always the **re-append** case in
+§4d, not the first-install one — use §4d's marker-strip-then-grep
+procedure (`sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' ... | grep
+...`), not a plain grep against the live file: a plain grep would hit on
+LedgerGuard's own previous append every time, which is exactly the
+always-true-and-useless failure mode §4d was rewritten to avoid (Finding 1,
+2026-12-26). Run the pre-check, read the output, and resolve any hit before
+re-appending the block — do not skip this because the block was appended
+once before.
 
 ### Confirming distribution — and its limitation
 

@@ -1,3 +1,14 @@
+// Run with `go test -count=1 ./internal/infrastructure/config/...` (or
+// `make test` / CI, which already pass -count=1 for this reason) when
+// iterating on deploy/cohost/nginx-ledgerguard.conf or
+// docker-compose.cohost.yml. loadNginxConf/loadComposeFiles read those
+// files with os.ReadFile, which Go's build/test system does not track as
+// a dependency the way it tracks source files it compiled — so `go test`
+// run bare can replay a cached PASS from before you edited the conf.
+// Confirmed 2026-12-26 (Finding 3): break
+// TestNginxConfHasResolverForDynamicProxyPass by hand-editing the nginx
+// conf, run `go test ./...` with no flags, and it still prints `ok ...
+// (cached)`; `-count=1` reruns it for real and reports the failure.
 package config
 
 import (
@@ -723,10 +734,29 @@ func loadNginxConf(t *testing.T) (raw string, proxyPassTargets []string) {
 // at config-parse time. Without `$request_uri` appended explicitly, every
 // request is sent to the upstream's `/` regardless of what the client
 // requested. The required form is therefore: a target with a variable (has
-// `$`) MUST also carry `$request_uri` (exact substring; it is the only
-// construct that reproduces the bare-literal passthrough byte-for-byte —
-// see the file's own comment above `set $lg_api` for why `$uri` is not an
-// acceptable substitute).
+// `$`) MUST also carry `$request_uri` as its TRAILING element — i.e. the
+// target string must end with the literal text `$request_uri`, with
+// nothing appended after it. A substring check (`strings.Contains`) is not
+// enough: it would accept `$request_uri/extra`, which still has the
+// re-resolve behavior but appends `/extra` to every request path — a
+// correctly-detected-resolver, correctly-present-substring config that is
+// nonetheless broken. Requiring the trailing position permits any prefix
+// before it (host, port, path segments the location itself adds) but
+// forbids anything after, which is exactly the shape that reproduces the
+// bare-literal form's passthrough byte-for-byte — see the file's own
+// comment above `set $lg_api` for why `$uri` is not an acceptable
+// substitute.
+//
+// That `$uri` rejection is a property of THIS config, not a general
+// nginx-correctness rule: `$uri$is_args$args` is a legitimate, widely used
+// nginx idiom in general, and the general-correctness objection to it
+// (percent-decoding the path) is often an acceptable trade elsewhere. It
+// is wrong HERE specifically because two routes this file proxies
+// (`/api/v1/sync/enqueue/{appID}` and `/api/v1/apps/{appID}/metrics/trend?...`)
+// need an unmodified, non-percent-decoded path with the query string
+// intact — see the conf's own comment for the reasoning. Do not lift this
+// test's rejection of `$uri$is_args$args` as a general nginx lint; it is
+// scoped to this file's two routes, not a universal rule.
 func TestNginxConfHasResolverForDynamicProxyPass(t *testing.T) {
 	raw, targets := loadNginxConf(t)
 
@@ -749,19 +779,74 @@ func TestNginxConfHasResolverForDynamicProxyPass(t *testing.T) {
 			continue
 		}
 
-		// A variable target with no `$request_uri` keeps the re-resolve
-		// behavior but silently mangles every request's path: nginx
-		// cannot replay its "strip the location prefix, splice in the
-		// configured URI" logic once the target is a variable, so with no
-		// URI appended explicitly the upstream sees `/` for every request
-		// instead of the client's actual path and query string.
-		if !strings.Contains(target, "$request_uri") {
-			t.Errorf("proxy_pass target %q in %q routes through a variable but has no "+
-				"`$request_uri`; nginx's automatic original-URI passthrough does not apply "+
-				"once the target contains a variable, so every request would be sent to the "+
-				"upstream's `/` regardless of the client's actual path and query string — "+
-				"append $request_uri to reproduce the bare-literal form's behavior",
+		// A variable target with no trailing `$request_uri` keeps the
+		// re-resolve behavior but either drops the client's path entirely
+		// (no `$request_uri` at all — upstream sees `/` for every request)
+		// or appends extra text after it (`$request_uri/extra` — upstream
+		// sees the right path plus junk). `strings.HasSuffix`, not
+		// `strings.Contains`, is the check: $request_uri must be the last
+		// thing in the target, with nothing after it.
+		if !strings.HasSuffix(target, "$request_uri") {
+			t.Errorf("proxy_pass target %q in %q routes through a variable but does not end "+
+				"with `$request_uri`; nginx's automatic original-URI passthrough does not apply "+
+				"once the target contains a variable, so the client's actual path and query "+
+				"string must be reproduced by appending $request_uri as the target's trailing "+
+				"element — either it is missing (every request would be sent to the upstream's "+
+				"`/`) or something follows it (every request would have that extra text appended "+
+				"to its path)",
 				target, nginxConfPath)
 		}
 	}
+}
+
+// ledgerguardBeginMarkerRE and ledgerguardEndMarkerRE find the managed-block
+// markers documented in nginx-ledgerguard.conf's own header comment and in
+// README.md §4d: `# BEGIN ledgerguard` / `# END ledgerguard`. §4d's
+// re-append procedure strips everything between them (`sed '/# BEGIN
+// ledgerguard/,/# END ledgerguard/d'`) from checkoutmate's real nginx
+// config before running the three collision greps, so that LedgerGuard's
+// own previous append of this block is never mistaken for a genuine
+// checkoutmate collision. That procedure is only sound if the markers
+// are (a) present and (b) correctly paired — exactly one BEGIN, exactly
+// one END, BEGIN before END — in the file that actually gets appended.
+// An unpaired or missing marker makes the strip either a no-op (a real
+// LedgerGuard block stays in and keeps tripping the greps, reproducing
+// Finding 1) or silently deletes the wrong range (everything from an
+// orphaned BEGIN to EOF, or everything up to an orphaned END).
+var (
+	ledgerguardBeginMarkerRE = regexp.MustCompile(`(?m)^# BEGIN ledgerguard\s*$`)
+	ledgerguardEndMarkerRE   = regexp.MustCompile(`(?m)^# END ledgerguard\s*$`)
+)
+
+func TestNginxConfHasPairedLedgerguardMarkers(t *testing.T) {
+	raw := loadRawNginxConfIncludingComments(t)
+
+	begins := ledgerguardBeginMarkerRE.FindAllStringIndex(raw, -1)
+	ends := ledgerguardEndMarkerRE.FindAllStringIndex(raw, -1)
+
+	if len(begins) != 1 {
+		t.Fatalf("expected exactly one `# BEGIN ledgerguard` marker in %q, found %d — "+
+			"the re-append procedure in README.md §4d strips everything between BEGIN/END "+
+			"and cannot do that safely with zero or more than one BEGIN", nginxConfPath, len(begins))
+	}
+	if len(ends) != 1 {
+		t.Fatalf("expected exactly one `# END ledgerguard` marker in %q, found %d — "+
+			"same reasoning as the BEGIN check above", nginxConfPath, len(ends))
+	}
+	if begins[0][0] >= ends[0][0] {
+		t.Fatalf("`# BEGIN ledgerguard` must appear before `# END ledgerguard` in %q; "+
+			"found BEGIN at byte offset %d and END at %d", nginxConfPath, begins[0][0], ends[0][0])
+	}
+}
+
+// loadRawNginxConfIncludingComments reads nginx-ledgerguard.conf without
+// stripping comments — unlike loadNginxConf, the marker guard above needs
+// to see the `#`-prefixed marker lines themselves.
+func loadRawNginxConfIncludingComments(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(nginxConfPath)
+	if err != nil {
+		t.Fatalf("failed to read nginx config at %q: %v", nginxConfPath, err)
+	}
+	return string(data)
 }

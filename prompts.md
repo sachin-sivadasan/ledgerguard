@@ -2709,3 +2709,32 @@ since no Go code is expected to change in this task.
 See `IMPLEMENTATION_LOG.md` "Task 13", `verification.md` "Task 13", `TEST_PLAN.md` "Task 13",
 and `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-13-report.md` for the full
 report.
+
+## Task 12 fix 2 (2026-12-26)
+
+**Original prompt (from caller agent):** Fix three review findings against Task 12's
+multi-instance nginx work: (1) the §4d operator pre-check cries wolf from its second use
+because LedgerGuard's own prior append is indistinguishable from a real checkoutmate
+collision; (2) `TestNginxConfHasResolverForDynamicProxyPass`'s `$request_uri` check is a
+substring match that accepts `$request_uri/extra`; (3) the stale-cache claim about
+`go test` serving a cached PASS for `loadNginxConf`/`loadComposeFiles` after the conf
+changes was documented but never verified — verify it, and if true, defend at the
+invocation level (Makefile/CI), not with an in-test checksum. Safety constraint: never
+touch anything running (no SSH, no `docker exec`/`compose`/`nginx -t|-s reload` against
+real infra); the nginx change stays deliberately unapplied.
+
+**Executed as:** delimited the re-appendable `listen 443 ssl` block in
+`nginx-ledgerguard.conf` with `# BEGIN ledgerguard`/`# END ledgerguard` markers; split
+README §4d into separate first-install and re-append (strip-marked-range-then-grep)
+procedures, each stating what a clean grep result does and does not prove; added
+`TestNginxConfHasPairedLedgerguardMarkers` to guard the markers' presence/pairing;
+changed the `$request_uri` check from `strings.Contains` to `strings.HasSuffix` with a doc
+comment scoping the `$uri$is_args$args` rejection to this file; reproduced the stale-cache
+claim by hand (broke the conf, ran bare `go test`, got a cached PASS; `-count=1` correctly
+failed) and fixed it by adding `-count=1` to the Makefile `test` target and both GitHub
+Actions workflows, plus a doc comment on the test file for manual runs. All mutations run
+and reverted, `git status --porcelain` clean throughout.
+
+See `IMPLEMENTATION_LOG.md` "Task 12 fix 2", `verification.md` "Task 12 fix 2", and
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix2-report.md` for the full
+report.

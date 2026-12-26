@@ -105,16 +105,36 @@ resolved first, dangling if that container is later replaced.
 collision — a duplicate `resolver` directive, a `$lg_api` variable-name clash, or a
 conflicting `server_name api.ledgerspear.com`. That file (`/opt/checkoutmate/deploy/nginx.conf`)
 exists only on the box, not in this repo, so the check could not be done here and was not
-done. Run the pre-check below on the box, before appending or re-appending this block,
-every time:
+done.
+
+**The pre-check below is NOT the same procedure on first install vs. a later re-append,
+and treating it as one procedure is a bug (Finding 1, 2026-12-26).** After the first
+append, the real file permanently contains LedgerGuard's own `resolver`, `$lg_api`, and
+`server_name api.ledgerspear.com` lines — indistinguishable from a genuine checkoutmate
+collision to a plain grep. From the second run on, the three greps below would hit on
+every run regardless of whether a real collision exists, training whoever runs this to
+treat "any output" as normal noise instead of a stop signal. To keep the check meaningful
+on every run, `nginx-ledgerguard.conf`'s re-appendable block (the `listen 443 ssl` server,
+which is also the only part §4d ever re-applies) is bracketed with `# BEGIN ledgerguard`
+/ `# END ledgerguard` markers — see the comment at the top of that block in
+`nginx-ledgerguard.conf`. `backend/internal/infrastructure/config/deploy_guard_test.go`'s
+`TestNginxConfHasPairedLedgerguardMarkers` guards that these markers stay present and
+correctly paired (exactly one BEGIN, exactly one END, BEGIN before END) in the committed
+file, since a missing or unpaired marker makes the strip step below either a no-op or a
+deletion of the wrong range.
+
+**First install** (nothing of LedgerGuard's is in the real file yet): run the three greps
+directly against `/opt/checkoutmate/deploy/nginx.conf`, unmodified. Any hit here can only
+mean a genuine checkoutmate collision, because there is nothing of LedgerGuard's to
+produce a false one.
 ```bash
-# 1. An existing `resolver` directive outside this block would mean checkoutmate's own
-#    nginx already declares one (at http{} or server{} scope) — two `resolver` directives
-#    in scope of the same server block is at minimum redundant and, depending on where
-#    the existing one lives relative to where this block gets appended, can shadow or
-#    conflict with the one ledgerguard's block adds. A hit means read the surrounding
-#    context and decide whether ledgerguard's `resolver 127.0.0.11 valid=10s;` line is
-#    even needed, or needs to move/merge.
+# 1. An existing `resolver` directive would mean checkoutmate's own nginx already
+#    declares one (at http{} or server{} scope) — two `resolver` directives in scope of
+#    the same server block is at minimum redundant and, depending on where the existing
+#    one lives relative to where this block gets appended, can shadow or conflict with
+#    the one ledgerguard's block adds. A hit means read the surrounding context and
+#    decide whether ledgerguard's `resolver 127.0.0.11 valid=10s;` line is even needed,
+#    or needs to move/merge.
 grep -n 'resolver' /opt/checkoutmate/deploy/nginx.conf
 
 # 2. An existing `$lg_api` means checkoutmate already uses that variable name somewhere
@@ -133,16 +153,41 @@ grep -n '\$lg_api' /opt/checkoutmate/deploy/nginx.conf
 #    stale block before appending ledgerguard's, rather than appending on top of it.
 grep -n 'server_name api.ledgerspear.com' /opt/checkoutmate/deploy/nginx.conf
 ```
-No output from any of the three greps means no collision found for that check; proceed.
-Any output means stop and resolve it first — do not append on top of a hit.
+No output from any of the three greps means those three specific collisions are absent;
+proceed with 4a–4c above. **A clean result is not a general safety guarantee** — it rules
+out only these three named collisions, nothing else about the appended block. Any output
+means stop and resolve it first; do not append on top of a hit.
 
-If `nginx-ledgerguard.conf`'s already-appended block in
-`/opt/checkoutmate/deploy/nginx.conf` needs updating to pick this up (re-copy the changed
-`server { listen 443 ssl; ... }` block over the one already there), re-run the same
-test-then-reload pair used above:
+**Re-append / update** (LedgerGuard's `listen 443 ssl` block is already appended and
+needs to pick up a change to `nginx-ledgerguard.conf`): grepping the real file directly
+would now always hit on LedgerGuard's own previous append, so strip that marked range
+first — into a *temporary* copy, not the real file — and run the same three greps against
+the stripped copy instead:
 ```bash
+# Produces a copy of checkoutmate's real config with LedgerGuard's own previously
+# appended block removed, WITHOUT touching the real file yet.
+sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' \
+  /opt/checkoutmate/deploy/nginx.conf > /tmp/checkoutmate-nginx-stripped.conf
+
+grep -n 'resolver' /tmp/checkoutmate-nginx-stripped.conf
+grep -n '\$lg_api' /tmp/checkoutmate-nginx-stripped.conf
+grep -n 'server_name api.ledgerspear.com' /tmp/checkoutmate-nginx-stripped.conf
+```
+A hit here means the same thing it would on first install — a genuine checkoutmate
+collision — because LedgerGuard's own block has already been excluded before the grep
+runs. **It still only rules out these three named collisions, not general safety.** No
+output on all three means it's safe to replace the real file's marked range and
+re-append the fresh block:
+```bash
+cp /tmp/checkoutmate-nginx-stripped.conf /opt/checkoutmate/deploy/nginx.conf
+cat /opt/ledgerguard/deploy/cohost/nginx-ledgerguard.conf >> /opt/checkoutmate/deploy/nginx.conf
 docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload
 ```
+This is also the correct way to re-apply an edited vhost in general, independent of the
+collision check — it replaces the stale block rather than appending a second copy
+alongside it, which duplicating `server_name api.ledgerspear.com` (and everything else in
+the block) on top of the old one would otherwise do.
+
 **After reloading, check:**
 - `nginx -t` printed `syntax is ok` / `test is successful` — if it didn't, the reload did
   not happen (nginx refuses `-s reload` on an invalid config and keeps running the old one,

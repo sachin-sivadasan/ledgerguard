@@ -1648,3 +1648,46 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       updated per CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new
       deferred by this task.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Task 12 fix 2 (2026-12-26) — nginx re-append pre-check, `$request_uri` substring bug, stale-cache claim
+
+- [x] Finding 1: §4d split into first-install vs. re-append procedures; re-append strips
+      LedgerGuard's own `# BEGIN ledgerguard`/`# END ledgerguard`-marked block into a
+      temporary copy before running the three collision greps, so a hit can only mean a
+      genuine checkoutmate collision, not LedgerGuard's own prior append. Both procedures
+      state explicitly that a clean result rules out only those three named collisions.
+      `docs/runbooks/scale-worker-and-api.md` updated to point at the re-append procedure.
+- [x] `TestNginxConfHasPairedLedgerguardMarkers` (new) asserts exactly one BEGIN, exactly
+      one END, BEGIN before END, in `nginx-ledgerguard.conf`. Mutated: BEGIN marker
+      deleted → FAIL (`found 0`); duplicate BEGIN inserted → FAIL (`found 2`); reverted —
+      `git diff` clean after each.
+- [x] Finding 2: `$request_uri` check changed from `strings.Contains` to
+      `strings.HasSuffix` in `TestNginxConfHasResolverForDynamicProxyPass`. Doc comment
+      added stating the `$uri$is_args$args` rejection is scoped to this file's two routes,
+      not a general nginx-correctness rule.
+- [x] Mutations against `deploy/cohost/nginx-ledgerguard.conf`, each reverted, `git status
+      --porcelain` clean after each and at the end:
+      - `$request_uri/extra` appended → FAIL: `deploy_guard_test.go:779: proxy_pass target
+        "http://$lg_api:8080$request_uri/extra" ... does not end with \`$request_uri\`...`
+      - `$request_uri` as trailing element (unmodified file) → PASS.
+      - Bare literal (`http://ledgerguard-api:8080;`, no variable) → FAIL:
+        `deploy_guard_test.go:765: proxy_pass target "http://ledgerguard-api:8080" ... is a
+        bare literal with no nginx variable...`
+      - `resolver 127.0.0.11 valid=10s;` line deleted → FAIL: `deploy_guard_test.go:754:
+        nginx config ... has no \`resolver\` directive...`
+      - `# BEGIN ledgerguard` deleted → FAIL: `deploy_guard_test.go:817: expected exactly
+        one \`# BEGIN ledgerguard\` marker ... found 0 ...`
+      - Duplicate `# BEGIN ledgerguard` inserted → FAIL: `... found 2 ...`
+- [x] Finding 3: claim verified empirically, not just documented. Broke the nginx conf,
+      ran `go test ./internal/infrastructure/config/...` with no flags → printed `ok ...
+      (cached)` despite the conf being broken (stale PASS reproduced). Same broken conf
+      with `-count=1` → correctly FAILed. Fixed at the invocation level: `Makefile`'s
+      `test` target, `.github/workflows/ci.yml`, `.github/workflows/deploy.yml` all now
+      pass `-count=1` for backend `go test`, each with an explanatory comment; matching
+      comment added at the top of `deploy_guard_test.go`. No in-test checksum scheme
+      added.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1696 `--- PASS`/`=== RUN` lines (1695 at BASE `114a269` + 1 new test), 0 failures.
+- [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
+      CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing deferred.
+- [x] No attribution/session trailers added to any file or commit message.

@@ -6430,3 +6430,74 @@ Files: `docs/derivations/rate-limit-budget.md` (new), `docs/derivations/README.m
 `IMPLEMENTATION_LOG.md`.
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-13-report.md`.
+
+## Task 12 fix 2 (2026-12-26) — nginx re-append pre-check, `$request_uri` substring bug, stale-cache claim
+
+Three review findings against Task 12's multi-instance nginx work, fixed without touching
+any running infrastructure (no SSH, no `docker exec`/`compose`/`nginx -t|-s reload` against
+anything real — `deploy/cohost/nginx-ledgerguard.conf`'s change stays deliberately
+unapplied).
+
+**Finding 1 — the §4d operator pre-check cries wolf from its second run.** After the first
+append, checkoutmate's real nginx config permanently contains LedgerGuard's own
+`resolver`, `$lg_api`, and `server_name api.ledgerspear.com` lines, so the three greps hit
+on every later run whether or not a real checkoutmate collision exists — "any output means
+stop" degenerates to always-true.
+
+Fixed by bracketing the re-appendable block (the `listen 443 ssl` server — the only part
+§4d ever re-applies) with `# BEGIN ledgerguard` / `# END ledgerguard` markers in
+`nginx-ledgerguard.conf`, and splitting §4d in `deploy/cohost/README.md` into two explicit
+procedures:
+- **First install** — grep the real file directly; any hit is necessarily a genuine
+  checkoutmate collision (nothing of LedgerGuard's exists yet to produce a false one).
+- **Re-append / update** — strip the marked range into a *temporary* copy first
+  (`sed '/^# BEGIN ledgerguard$/,/^# END ledgerguard$/d' ... > /tmp/...`), grep the
+  stripped copy, and only then replace the real file's marked range and re-append —
+  which also happens to be the correct way to re-apply an edited vhost in general
+  (replace, don't duplicate alongside the stale copy).
+
+Both procedures now say explicitly that a clean result rules out only those three named
+collisions, not general safety. `docs/runbooks/scale-worker-and-api.md` (Task 13, which
+reuses §4d) updated to point at the re-append procedure specifically, since by the time
+scaling happens the block is always already appended.
+
+`TestNginxConfHasPairedLedgerguardMarkers` (new, `deploy_guard_test.go`) guards that the
+committed conf carries exactly one BEGIN and one END, BEGIN before END — an unpaired or
+missing marker would make the strip step either a no-op (reproducing Finding 1) or delete
+the wrong range.
+
+**Finding 2 — `TestNginxConfHasResolverForDynamicProxyPass`'s `$request_uri` check was a
+substring match.** `strings.Contains(target, "$request_uri")` accepted
+`$lg_api:8080$request_uri/extra` — `$request_uri` present, re-resolve behavior intact, but
+every request gets `/extra` appended to its path. Changed to `strings.HasSuffix`:
+`$request_uri` must be the target's trailing element, nothing after it. Bare-literal
+rejection and the discovery properties (proxy_pass scan, comment-stripping, `t.Fatalf` on
+zero matches) are unchanged. Added a doc comment stating explicitly that the test's
+rejection of `$uri$is_args$args` is scoped to this file's two routes (percent-decoding +
+dropped query string would break `/api/v1/sync/enqueue/{appID}` and
+`/api/v1/apps/{appID}/metrics/trend?...` specifically) and is not a general nginx-lint rule
+— `$uri$is_args$args` is legitimate nginx elsewhere.
+
+**Finding 3 — the stale-cache claim (Go's test cache serving a stale PASS for
+`loadNginxConf`/`loadComposeFiles`'s `os.ReadFile` reads unless `-count=1` is passed) was
+verified, not just documented.** Edited the nginx conf to break
+`TestNginxConfHasResolverForDynamicProxyPass`, ran `go test ./internal/infrastructure/config/...`
+with no flags: printed `ok ... (cached)` / PASS despite the conf now being broken.
+`-count=1` on the same broken conf correctly failed. The claim holds. Fixed at the
+invocation level — `Makefile`'s `test` target, `.github/workflows/ci.yml`, and
+`.github/workflows/deploy.yml` now all pass `-count=1` for the backend `go test`
+invocation, each with a comment explaining why, and a matching doc comment was added at
+the top of `deploy_guard_test.go` for anyone running the package by hand. No in-test
+checksum scheme added (would itself be cached).
+
+**Verification.** `go build ./... && go vet ./... && go test ./... -count=1` green from
+`backend/`. 1696 `--- PASS`/`=== RUN` lines (1695 at BASE `114a269` + 1 new test,
+`TestNginxConfHasPairedLedgerguardMarkers`), 0 failures.
+
+Files: `deploy/cohost/nginx-ledgerguard.conf`, `deploy/cohost/README.md`,
+`backend/internal/infrastructure/config/deploy_guard_test.go`,
+`docs/runbooks/scale-worker-and-api.md`, `Makefile`, `.github/workflows/ci.yml`,
+`.github/workflows/deploy.yml`, `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md`.
+
+Full report:
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix2-report.md`.

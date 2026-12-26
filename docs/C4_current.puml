@@ -14,7 +14,7 @@ System_Ext(mixpanel, "Mixpanel", "Analytics event tracking")
 ' ADR-067.
 System_Ext(frankfurter, "Frankfurter (ECB)", "Daily FX reference rates")
 ContainerDb_Ext(postgres, "PostgreSQL", "Data storage")
-ContainerDb_Ext(redis_ext, "Redis", "Job queue, progress, locks")
+ContainerDb_Ext(redis_ext, "Redis", "Job queue, progress, locks, fleet-wide Partner API rate-limit budget (ADR-079)")
 
 ' ==========================================================================
 ' Process topology (multi-instance phase 2, 2026-12-26). One container
@@ -34,9 +34,9 @@ Container(role_scheduler, "scheduler", "Go 1.22+, ROLE=scheduler", "Runs every s
 Container(role_migrate, "migrate", "Go 1.22+, --migrate-only", "One-shot: applies migrations to completion, logs the resulting schema version, and exits. Every role depends_on this with condition: service_completed_successfully.")
 
 Rel(role_api, postgres, "SQL -- pool sized DB_MAX_CONNS=15")
-Rel(role_api, redis_ext, "Publish admin triggers, enqueue sync jobs")
+Rel(role_api, redis_ext, "Publish admin triggers, enqueue sync jobs, Wait/Penalize on the shared Partner API rate-limit bucket (AppHandler's own org-less calls, ADR-079 decision 6)")
 Rel(role_worker, postgres, "SQL -- pool sized DB_MAX_CONNS=10")
-Rel(role_worker, redis_ext, "BRPOP sync queue (arbitrates delivery across N workers)")
+Rel(role_worker, redis_ext, "BRPOP sync queue (arbitrates delivery across N workers); Wait/Penalize on the shared, per-org Partner API rate-limit bucket every full_sync's status wave draws against (ADR-079) -- this is what makes a second worker replica correctness-safe, not just the lock/queue machinery already there")
 Rel(role_scheduler, postgres, "SQL -- pool sized DB_MAX_CONNS=5")
 Rel(role_scheduler, redis_ext, "Acquire/renew scheduler lease; BRPOP admin-trigger queue")
 Rel(role_migrate, postgres, "migrator.Up() -- one transient connection, not a pool")
@@ -448,6 +448,7 @@ Rel(read_model_builder, sub_repo_if, "Read subscriptions")
 Rel(firebase_auth, firebase, "Admin SDK")
 Rel(shopify_oauth, shopify, "OAuth 2.0")
 Rel(partner_client, shopify, "GraphQL API")
+Rel(partner_client, redis_ext, "Wait/Penalize -- fleet-wide, per-org token bucket (RedisRateLimiter, ADR-079); falls back to an in-process bucket only when no Redis is configured")
 Rel(openai_client, openai, "API calls")
 Rel(user_repo, postgres, "SQL")
 Rel(partner_repo, postgres, "SQL")

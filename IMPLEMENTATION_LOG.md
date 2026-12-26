@@ -6343,3 +6343,90 @@ passing subtests (unchanged from BASE `d06666a` — no new top-level test or `t.
 subtests added, only the existing guard's assertions tightened).
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix1-report.md`.
+
+## Task 13: Scale, and read the numbers — documentation only (multi-instance phase 2/3, final task of phase 3, 2026-12-26)
+
+Steps 1-3 of the brief (raise `worker` to 2 replicas and watch one night, raise `api` to 2
+and confirm nginx distributes) require a running fleet on the operator's shared Hetzner VPS
+and were explicitly out of scope for this session — no SSH, no `docker compose`, no
+`docker exec`. This task's deliverable is (A) step 4's documentation and (B) a written
+runbook so the measurement in steps 1-3 has a procedure and a place for its numbers instead
+of being improvised later.
+
+**New derivation: `docs/derivations/rate-limit-budget.md`.** Explains why the Shopify
+Partner API rate limiter moved from a bucket per process to one bucket per partner org
+shared over Redis (ADR-079), and why that move forced `childWaitTimeout` to be re-derived
+(ADR-080) rather than left alone. Eight steps, citing
+`internal/infrastructure/external/partner_rate_limiter.go`,
+`internal/infrastructure/external/shopify_partner_client.go`,
+`internal/infrastructure/queue/processors/status_processor.go`, and
+`internal/infrastructure/queue/processors/full_sync_processor.go`. The `CONSUMER:` line
+names `childWaitTimeout` per the brief's own requirement. Centrepiece section states
+plainly that `singleAppWaveDurationAtN1` (40 minutes) has never been measured and everything
+in the chain's arithmetic multiplies that unverified number — the same correction already
+made in the code comment and ADR-080, carried into this document rather than silently
+repeated as fact. `scripts/verify-citations.sh` run against it: all file:line citations
+resolve; three are marked SUSPECT (land on comment text rather than a bare statement) and
+were spot-checked by eye against the source — each is a deliberate citation of the decision
+comment it claims to document, not a miscite. Added to `docs/derivations/README.md`'s
+index table.
+
+**`docs/C4_current.puml` updated, container count unchanged.** The fleet-wide Redis rate
+limiter does not add a box — Redis was already a `ContainerDb_Ext` in this diagram — it
+changes what the existing `role_api`/`role_worker` → `redis_ext` relationships and the
+`partner_client` component's own (previously absent) relationship to Redis mean. Updated:
+`redis_ext`'s own label (now names the rate-limit budget alongside the job queue/locks it
+already held), `role_api`/`role_worker` → `redis_ext` relationship text (now names the
+shared bucket each role's calls draw against), and a new `Rel(partner_client, redis_ext,
+...)` line — the component that actually calls `Wait`/`Penalize` had no Redis relationship
+drawn at all before this task. Checked with `plantuml -checkonly docs/C4_current.puml` —
+parses cleanly, no errors.
+
+**ADR check: no new ADR written.** `DECISIONS.md` ADR-079 ("The Shopify Partner API rate
+limiter moves to Redis, fleet-wide per org") already records all eight of Task 10's
+decisions in its own numbered table (Redis error handling, burst scope, initial fill, wait
+strategy, 429 feedback, empty org id, rate source, cost accounting) — verified against the
+brief's own eight-item framing before concluding this. ADR-080 (the `childWaitTimeout`
+re-derivation, Task 11) is the current last entry in the file. Writing a ninth ADR here
+would have duplicated ADR-079, which is exactly the mistake this programme's own history
+(the ADR-061/079 renumbering collision) warns against repeating.
+
+**Per-phase doc checklist:** `prompts.md`, `verification.md`, `TEST_PLAN.md` (this entry),
+updated per CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new is being
+deferred by this task; the out-of-scope items the brief names were already filed there by
+earlier tasks.
+
+**Runbook: `docs/runbooks/scale-worker-and-api.md`**, referenced from
+`deploy/cohost/README.md`'s new "Scaling runbook" section rather than inlined into the
+README directly — the README is a standing deployment guide (steps 1-5, redeploy,
+rollback/teardown); this is a one-time measurement exercise with its own baseline table,
+a prediction to confirm or contradict, and per-replica `/metrics` commands that would bloat
+the README's existing structure if inlined. Covers: exact `docker compose --scale` commands
+for `worker` and `ledgerguard-api` (and back down); that a pure scale needs no
+`--build`/disk-hygiene step, versus a redeploy that does; `/metrics` reachability per
+replica given neither service publishes a host port and neither has a pinned
+`container_name` (uses the project's own documented compose-derived container-name
+convention, `docker exec <container> wget --header="X-Internal-Key: ..." ...`); the two
+series to read by exact Prometheus metric name
+(`ledgerguard_partner_api_rate_limit_wait_seconds_total`,
+`ledgerguard_full_sync_duration_seconds`); an empty baseline table with an explicit
+instruction to read it BEFORE scaling; the step-2 prediction stated up front (shared budget
+binding → wall-clock flat, wait time up) so a good-looking result cannot be quietly
+reinterpreted as success without checking it against the prediction; that the current
+`childWaitTimeout`'s 40-minute input has never been measured and this runbook's reading is
+what would replace it; the §4d nginx pre-check restated as a must-run-every-time, not
+once-at-install, step; and the open-source-nginx no-`health_check` limitation (an
+up-but-broken replica keeps its traffic share).
+
+**Verification.** `go build ./... && go vet ./... && go test ./... -count=1` green from
+`backend/` — no Go code touched by this task. 1695 `=== RUN` invocations (test functions +
+subtests), 0 failures, matching BASE `201b20f` exactly (counted via `go test ./... -count=1
+-v | grep -c '^=== RUN'`, not `--- PASS` alone, since a `t.Run` subtest's own completion line
+is what the prior tasks' reported figure counts).
+
+Files: `docs/derivations/rate-limit-budget.md` (new), `docs/derivations/README.md`,
+`docs/C4_current.puml`, `docs/runbooks/scale-worker-and-api.md` (new),
+`deploy/cohost/README.md`, `prompts.md`, `verification.md`, `TEST_PLAN.md`,
+`IMPLEMENTATION_LOG.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-13-report.md`.

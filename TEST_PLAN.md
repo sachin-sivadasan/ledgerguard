@@ -2129,3 +2129,22 @@ See ADR-079 (`DECISIONS.md`) for the eight decisions and
 
 Full suite: `go build ./... && go vet ./... && go test ./... -count=1` green, 1694 passing
 subtests (BASE `fb6281e`: 1690; +4 new top-level tests, no new `t.Run` subtests).
+
+## Task 13: Scale, and read the numbers — documentation only (multi-instance phase 2/3)
+
+No Go code changed; no new tests. Verification for this task is the existing suite staying
+green plus the derivation's own citation check:
+
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green, 1695
+  `=== RUN` invocations, 0 failures, matching BASE `201b20f` exactly.
+- `./scripts/verify-citations.sh docs/derivations/rate-limit-budget.md` — every citation
+  resolves (no MISSING); three flagged SUSPECT (citing a decision comment rather than a bare
+  statement) were read by eye against the cited source and confirmed to land correctly.
+- `plantuml -checkonly docs/C4_current.puml` — parses with no errors after the Redis
+  relationship-text edits.
+
+The actual measurement this task's own steps 1-3 would produce (single-instance baseline,
+then worker=2 reading, for `partner_api_rate_limit_wait_seconds_total` and
+`full_sync_duration_seconds`) is NOT run here — see
+`docs/runbooks/scale-worker-and-api.md`'s baseline table, left intentionally blank for the
+operator to fill in on the real fleet.

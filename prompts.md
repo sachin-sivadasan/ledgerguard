@@ -2679,3 +2679,33 @@ comparative (old vs. new), not a one-sided list of new risks, since the old form
 See `IMPLEMENTATION_LOG.md` "Task 12 (fix1)", `verification.md` "Task 12 (fix1)", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix1-report.md` for the full
 report.
+
+## 2026-12-26 — Task 13: Scale, and read the numbers (multi-instance phase 2/3, final task of phase 3)
+
+**Original prompt (orchestrator-dispatched, abbreviated):** Implement Task 13 from
+`task-13-brief.md`. Steps 1-3 (raise `worker` to 2, watch one night, raise `api` to 2,
+confirm nginx distributes) require a running fleet on the operator's shared VPS — no SSH,
+no `docker compose`, no `docker exec`, no touching a container. Deliver (A) step 4's
+documentation — `docs/derivations/rate-limit-budget.md` (CONSUMER line must name
+`childWaitTimeout`), `C4_current.puml`, the ADRs from Task 10's eight decisions (check
+DECISIONS.md first — if ADR-079 already records them, say so rather than duplicating), and
+the per-phase doc checklist — and (B) a runbook for steps 1-3 so the measurement has a
+written procedure and a place for its numbers. Every behavioral claim must cite a file:line
+read in this commit; state the step-2 prediction (shared budget binding → wall-clock flat,
+wait time up) as a prediction, not a reinterpreted-after-the-fact success.
+
+**Improved prompt:** Same scope, made explicit: (1) read `docs/derivations/process-topology.md`
+first since it is the declared closest neighbour and must not be duplicated or contradicted —
+confirmed it says nothing about rate limiting, so no overlap; (2) verify ADR-079 against
+DECISIONS.md's own eight-row decision table before concluding "no new ADR needed", rather
+than trusting the brief's framing; (3) run `scripts/verify-citations.sh` on the new
+derivation and read every line of its output, including the SUSPECT ones, by eye against
+the actual source rather than treating `ok` as sufficient; (4) decide runbook placement
+(new `docs/runbooks/` file vs. inlining into `deploy/cohost/README.md`) and state the reason
+in both the report and the file itself; (5) confirm `go build ./... && go vet ./... && go
+test ./... -count=1` still green and report the passing-subtest count against BASE's 1695,
+since no Go code is expected to change in this task.
+
+See `IMPLEMENTATION_LOG.md` "Task 13", `verification.md` "Task 13", `TEST_PLAN.md` "Task 13",
+and `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-13-report.md` for the full
+report.

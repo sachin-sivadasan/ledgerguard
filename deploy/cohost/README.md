@@ -197,6 +197,17 @@ docker compose --env-file /opt/ledgerguard/.env -f deploy/cohost/docker-compose.
 docker exec checkoutmate-nginx-1 nginx -t && docker exec checkoutmate-nginx-1 nginx -s reload
 ```
 
+## Scaling runbook (multi-instance phase 2/3, Task 13)
+Raising `worker` to 2 replicas, reading the rate-limit/full-sync metrics across
+a night, and raising `api` to 2 replicas to confirm nginx distributes is a
+one-time measurement exercise, not a standing deploy step — it has its own
+baseline table to fill in and a prediction to confirm or contradict. Kept as
+a separate file rather than inlined here so it does not get lost among the
+steps above the next time this README is skimmed for "how do I deploy":
+see **[`docs/runbooks/scale-worker-and-api.md`](../../docs/runbooks/scale-worker-and-api.md)**.
+It reuses the exact commands and prerequisites below (§4d's nginx pre-check
+in particular) rather than restating them.
+
 ## Notes
 - Keep GCP running in parallel during the POC — instant rollback, zero downtime.
 - Memory caps (api 768m / worker 512m / scheduler 384m / pg 512m / redis 256m) protect

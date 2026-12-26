@@ -1597,3 +1597,54 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] No attribution/session trailers added to any file or commit message.
 - [x] `IMPLEMENTATION_LOG.md`, `verification.md`, `future.md`, `deploy/cohost/README.md`
       updated per CLAUDE.md's pre-commit checklist.
+
+## Task 13: Scale, and read the numbers — documentation only (multi-instance phase 2/3, final task of phase 3, 2026-12-26)
+
+- [x] Read `task-13-brief.md` and its "Out of scope — do not build these" list; nothing in
+      that list was touched.
+- [x] Steps 1-3 of the brief treated as out of scope for this session per the orchestrator's
+      explicit scope ruling: no SSH, no `docker compose`, no `docker exec`, no live Redis/DB
+      connection. Delivered as a written runbook instead.
+- [x] `docs/derivations/rate-limit-budget.md` written per the `derivations` skill's form
+      (one monospace slab, `WANT → need → ADD`, hazards in `<details>` toggles, `file:line`
+      cites inside the slab, `## The reusable core = N pieces`, `## What this does not
+      include`). `CONSUMER:` line names `childWaitTimeout`, per the brief's explicit
+      requirement.
+      - [x] Read `docs/derivations/process-topology.md` (declared closest neighbour) first —
+            confirmed no overlap or contradiction; it does not mention rate limiting at all.
+      - [x] `./scripts/verify-citations.sh docs/derivations/rate-limit-budget.md` run; output
+            read in full. No MISSING citations. Three SUSPECT citations
+            (`partner_rate_limiter.go:30-41`, `shopify_partner_client.go:371-392`,
+            `full_sync_processor.go:116-138`) spot-checked by eye against the actual source —
+            each correctly lands on the decision comment it claims to document (two also
+            span real code in the same range), not a miscite.
+- [x] `docs/C4_current.puml` updated: `redis_ext`'s label, `role_api`/`role_worker` → Redis
+      relationship text, and a new `Rel(partner_client, redis_ext, ...)` line. Container
+      count unchanged — verified by reading the diff rather than assuming; no `Container(...)`
+      line added or removed.
+      - [x] `plantuml -checkonly docs/C4_current.puml` run; no errors.
+- [x] `DECISIONS.md` checked for Task 10's eight decisions before writing anything new.
+      ADR-079 already records all eight in its own table — confirmed by reading the table,
+      not by trusting the brief's framing. No duplicate ADR written. ADR-080 remains the
+      last entry in the file.
+- [x] Runbook written at `docs/runbooks/scale-worker-and-api.md`, referenced from
+      `deploy/cohost/README.md`'s new "Scaling runbook" section. Covers: exact scale-up/
+      scale-down commands; disk hygiene only applies after `--build`, not a pure scale
+      (stated explicitly); per-replica `/metrics` reachability given no published host port
+      and no pinned `container_name` on `worker`/`ledgerguard-api`; the two metric series by
+      exact Prometheus name; an empty baseline table with an explicit "read this BEFORE
+      scaling" instruction, since no single-instance baseline has ever been recorded; the
+      step-2 prediction (shared budget binding → wall-clock flat, wait up) stated as a
+      prediction before any reading exists, per the brief's "say so plainly ... rather than
+      declaring success"; the 40-minute unmeasured baseline cross-reference so the first real
+      reading has a place to go; the §4d nginx pre-check restated as run-every-time; the
+      open-source-nginx no-`health_check` limitation; rollback commands and an "it went
+      wrong" description for each step.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1695 `=== RUN` invocations, 0 failures (counted via `go test ./... -count=1 -v | grep
+      -c '^=== RUN'`), matching BASE `201b20f`'s reported figure exactly. No Go code
+      touched by this task.
+- [x] `prompts.md`, `verification.md` (this entry), `TEST_PLAN.md`, `IMPLEMENTATION_LOG.md`
+      updated per CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new
+      deferred by this task.
+- [x] No attribution/session trailers added to any file or commit message.

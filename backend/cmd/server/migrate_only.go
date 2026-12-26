@@ -39,8 +39,7 @@ func runMigrateOnly(cfg *config.Config) error {
 	// hung, not like something was waiting on a lock. This line is the fix:
 	// it is logged before Up() is invoked, not after, so the wait itself is
 	// visible even if it never returns.
-	zap.L().Info("waiting for migration lock (pg_advisory_lock held by golang-migrate); " +
-		"this blocks indefinitely if another migrator process holds the lock")
+	zap.L().Info(migrationLockWaitLogMsg)
 
 	if err := migrator.Up(); err != nil {
 		return fmt.Errorf("failed to run migrations: %w", err)

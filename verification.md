@@ -1797,3 +1797,48 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `docs/runbooks/scale-worker-and-api.md` all updated per CLAUDE.md's pre-commit
       checklist.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Last three findings from the multi-instance phase 2 review (2026-12-27)
+
+- [x] **I-worker** — `requireSchedulerOwnsSync` (`cmd/server/roles.go`), renamed to
+      `requireBootableRoleConfig`, extended with a `role == RoleWorker && !ownsSync &&
+      !runsWorkers` case. Not "`OwnsSync` false" alone — `main.go`'s queue gate is
+      `OwnsSync || RunsWorkers`, and `OwnsSync=false, RunsWorkers=true` is a legitimate
+      worker config; only both-false skips the gate entirely. Keyed on the literal role
+      value, never `role.RunsWorkers()` (`RoleAll` also satisfies that). Renamed across
+      `roles.go`, `main.go`, `scheduler_sync_guard_test.go`, and the comment in
+      `internal/infrastructure/config/deploy_guard_test.go`; left unrenamed in dated prior
+      entries in `DECISIONS.md`/`IMPLEMENTATION_LOG.md`/`prompts.md`/this file above, which
+      record what the function was called at the time.
+- [x] **M-log-dup** — hoisted the duplicated "waiting for migration lock..." string
+      (`main.go:172`, `migrate_only.go:42`) to `migrationLockWaitLogMsg`
+      (`cmd/server/log_messages.go`, new). Checked whether
+      `TestNormalBootLogsBeforeMigratorUp` still matched afterward: it did not (ran it
+      unmodified post-hoist — "found no ... call ... mentioning pg_advisory_lock", i.e. it
+      would have reported the still-present log line as missing). Fixed the guard to parse
+      every file in the package, resolve package-level string constants, and follow an
+      `Ident` argument back to its value before testing for the substring.
+- [x] **M-cutover-prune** — added `docker builder prune -f && docker image prune -f`
+      immediately after the cutover section's `up -d --build` in
+      `deploy/cohost/README.md`, with the `docker system prune -af` prohibition (shared
+      box; would delete checkoutmate's images) stated inline rather than only in the later
+      "Redeploy" section.
+- [x] **Mutation 1** (I-worker): removed the `RoleWorker` case from
+      `requireBootableRoleConfig` →
+      `TestRequireBootableRoleConfig/worker/ownsSync=false/runsWorkers=false` failed:
+      "requireBootableRoleConfig(worker, false, false) = nil, want an error". Reverted.
+- [x] **Mutation 2** (I-worker): re-keyed the new case onto `role.RunsWorkers()` (true for
+      `RoleAll` too) → `TestRequireBootableRoleConfig/all/ownsSync=false/runsWorkers=false`
+      failed, proving the case must stay keyed on the literal role. Reverted.
+- [x] **Mutation 3** (M-log-dup): removed the post-hoist
+      `zap.L().Info(migrationLockWaitLogMsg)` call from `main.go`'s normal-boot path →
+      `TestNormalBootLogsBeforeMigratorUp` failed with the same "found no ... call ...
+      mentioning pg_advisory_lock" message, confirming the fixed guard still fires.
+      Reverted.
+- [x] `git status --porcelain` confirmed clean before each mutation was reverted and again
+      before the final commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1706 `--- PASS` lines (including subtests), 0 failures. stdlib assertions only.
+- [x] `DECISIONS.md` (ADR-081 amended), `IMPLEMENTATION_LOG.md`, `prompts.md`,
+      `verification.md` (this entry), `deploy/cohost/README.md` all updated.
+- [x] No attribution/session trailers added to any file or commit message.

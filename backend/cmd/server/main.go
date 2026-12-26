@@ -94,9 +94,11 @@ func run() error {
 	// A dedicated scheduler process that never constructs the daily catch-up
 	// scheduler would otherwise boot healthy, pass its health probe and
 	// acquire the scheduler lease, while the nightly catch-up silently never
-	// fires — see requireSchedulerOwnsSync's own comment for why the
-	// predicate here is role == RoleScheduler and must stay that way.
-	if err := requireSchedulerOwnsSync(role, cfg.Queue.OwnsSync); err != nil {
+	// fires; a dedicated worker with neither queue flag set would otherwise
+	// boot healthy and drain nothing — see requireBootableRoleConfig's own
+	// comment for why the predicates are the literal role values and must
+	// stay that way.
+	if err := requireBootableRoleConfig(role, cfg.Queue.OwnsSync, cfg.Queue.RunsWorkers); err != nil {
 		return err
 	}
 
@@ -169,8 +171,7 @@ func run() error {
 				// a fast no-op; against one a migration is actively
 				// applying to, it blocks on this same lock, silently, like
 				// a hung boot, unless this line says so first.
-				zap.L().Info("waiting for migration lock (pg_advisory_lock held by golang-migrate); " +
-					"this blocks indefinitely if another migrator process holds the lock")
+				zap.L().Info(migrationLockWaitLogMsg)
 				migrateErr := migrator.Up()
 				var verifyErr error
 				if migrateErr == nil {

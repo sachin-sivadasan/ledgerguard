@@ -3333,3 +3333,83 @@ clean before committing.
 **Out of scope:** M6 (`verifyVersion` returns `nil` on a dirty schema, safe only because
 of what gates it today) — noted in `future.md`, not actioned; no live defect currently
 reaches it.
+
+---
+
+**Amended 2026-12-27 — the last three findings from the same review (I-worker, M-log-dup,
+M-cutover-prune).**
+
+**I-worker — the boot guard had the same hole for `ROLE=worker` it had just closed for
+`scheduler` and `api`.** `main.go`'s queue construction gate is `cfg.Queue.OwnsSync ||
+cfg.Queue.RunsWorkers` — an OR, because a worker legitimately runs with `OwnsSync=false`
+and `RunsWorkers=true`. The condition that makes a worker useless is therefore **not**
+"`OwnsSync` false" the way it is for `scheduler`/`api` above; it is **both flags false at
+once**. With both false the whole gate is skipped — no worker pools, no recovery service —
+and the process serves `/health` forever, passing its health probe while draining nothing,
+with nothing in the log naming either missing variable. Production's compose sets
+`QUEUE_RUNS_WORKERS: "true"` on the worker service, so this was not hit today, but nothing
+refused the misconfiguration. **Decision:** added a third case to the guard, keyed on the
+literal `role == RoleWorker && !ownsSync && !runsWorkers` — same discipline as the existing
+two cases (never a predicate `RoleAll` also satisfies; `RoleAll.RunsWorkers()` is true, so
+keying on that predicate instead would have refused a `RoleAll` process over a variable it
+does not need).
+
+**Renamed `requireSchedulerOwnsSync` → `requireBootableRoleConfig`** (same file, same call
+site in `main.go`, same test file) because the old name named only the first of what are now
+three cases over two config flags. Updated across `cmd/server/roles.go`,
+`cmd/server/main.go`, `cmd/server/scheduler_sync_guard_test.go`, and the one comment
+referencing it by name in `internal/infrastructure/config/deploy_guard_test.go`. Left the
+name as-is in this ADR's own I4 paragraph above and in `IMPLEMENTATION_LOG.md`/
+`prompts.md`/`verification.md`'s I4 entries — those are dated records of what the function
+was called *at the time*, and editing them to the new name would misrepresent history
+rather than correct it.
+
+**M-log-dup — one log string, two literals.** `cmd/server/main.go:172` and
+`cmd/server/migrate_only.go:42` both held the same `"waiting for migration lock
+(pg_advisory_lock held by golang-migrate)..."` string as independent literals, and the I2
+AST guard (`TestNormalBootLogsBeforeMigratorUp`) only ever checked `main.go`'s copy — a
+reword of one and not the other would drift silently. **Decision:** hoisted the message to
+`migrationLockWaitLogMsg` in a new `cmd/server/log_messages.go`, used by both call sites.
+This changed the guard's target from a string literal to a bare identifier, which the
+guard's original `containsStringLit` (literals and `+`-concatenations only) cannot see
+into — proven by running it unmodified after the hoist: it reported "found no ... call ...
+mentioning pg_advisory_lock", i.e. it would have called the still-present, correctly-placed
+log line *missing*, not merely stopped checking its wording. Fixed by having the guard parse
+every file in the package (not just `main.go`), collect top-level string constants by name,
+and resolve an `Ident` argument back to its literal value before testing for
+`"pg_advisory_lock"`. Re-ran the guard's own mutation afterward (deleting the
+`zap.L().Info(migrationLockWaitLogMsg)` call from `main.go`'s normal-boot path): it still
+fails, with the same "found no ... call" message, confirming the fix did not weaken what the
+guard catches.
+
+**M-cutover-prune — the cutover section had no disk hygiene.** `deploy/cohost/README.md`'s
+"Cutover from the pre-rename stack" section ended at `up -d --build` and never told the
+operator to prune; the project's standard post-build hygiene
+(`docker builder prune -f && docker image prune -f`) appeared only in the later "Redeploy"
+section, and the cutover is written to be run on its own. **Decision:** added the same two
+prunes immediately after the cutover's `up -d --build`, and restated the standing
+prohibition on `docker system prune -af` on this shared box right there (it would delete
+images belonging to the co-hosted **checkoutmate** service), rather than relying on the
+reader to have also read the Redeploy section further down.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`): (a) removing
+the new `RoleWorker` case from `requireBootableRoleConfig` →
+`TestRequireBootableRoleConfig/worker/ownsSync=false/runsWorkers=false` failed with
+"requireBootableRoleConfig(worker, false, false) = nil, want an error"; (b) re-keying that
+case onto `role.RunsWorkers()` (true for `RoleAll` too) →
+`.../all/ownsSync=false/runsWorkers=false` failed, proving the case must stay keyed on the
+literal role; (c) deleting the post-hoist `zap.L().Info(migrationLockWaitLogMsg)` call from
+`main.go` → `TestNormalBootLogsBeforeMigratorUp` failed with "found no ... call ...
+mentioning pg_advisory_lock", confirming the guard still fires after being changed to
+resolve the constant. All three reverted; `git status --porcelain` confirmed clean before
+committing.
+
+**Files (this amendment):** `backend/cmd/server/roles.go`,
+`backend/cmd/server/main.go`, `backend/cmd/server/migrate_only.go`,
+`backend/cmd/server/log_messages.go` (new),
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go`,
+`backend/internal/infrastructure/config/deploy_guard_test.go` (comment only),
+`deploy/cohost/README.md`, `DECISIONS.md` (this amendment), `IMPLEMENTATION_LOG.md`,
+`verification.md`, `prompts.md`.

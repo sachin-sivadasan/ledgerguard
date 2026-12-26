@@ -120,9 +120,10 @@ func (r Role) RunsSchedulers() bool {
 	}
 }
 
-// requireSchedulerOwnsSync refuses to boot a process role that is configured
-// in a way that makes it silently fail to do its one job, or crash-loop with
-// no diagnostic. Two independent cases, both keyed on QUEUE_OWNS_SYNC:
+// requireBootableRoleConfig refuses to boot a process role that is
+// configured in a way that makes it silently fail to do its one job, or
+// crash-loop with no diagnostic. Three independent cases, over the two
+// operator-set queue flags QUEUE_OWNS_SYNC and QUEUE_RUNS_WORKERS:
 //
 //   - ROLE=scheduler without QUEUE_OWNS_SYNC=true: a dedicated scheduler
 //     process is configured in a way that makes its nightly catch-up sync
@@ -147,24 +148,41 @@ func (r Role) RunsSchedulers() bool {
 //     restart: unless-stopped crash-loops it forever with nothing in the log
 //     naming the missing variable.
 //
-// Both are exactly the silent/undiagnosed-failure shape this whole programme
-// (multi-instance phase 2) exists to remove, so both are refused at boot
-// instead, before any of the construction that would otherwise paper over
-// or crash on the misconfiguration.
+//   - ROLE=worker with neither QUEUE_OWNS_SYNC=true nor
+//     QUEUE_RUNS_WORKERS=true (I-last, 2026-12-26): main.go's queue
+//     construction gate (main.go:1134) is `cfg.Queue.OwnsSync ||
+//     cfg.Queue.RunsWorkers` — an OR, because a worker legitimately runs
+//     with OwnsSync=false and RunsWorkers=true (it drains the queue but does
+//     not enqueue the nightly catch-up itself). So the condition that makes
+//     a worker useless is NOT "OwnsSync false" the way it is for scheduler
+//     and api above — it is both flags false at once. With both false, the
+//     entire gate is skipped: no worker pools, no recovery service, nothing
+//     constructed. Unlike the api case, there is no legacy fallback to
+//     crash on — the process just serves /health forever, passes its
+//     health probe, and drains nothing, with nothing in the log naming
+//     either missing variable. Production's compose sets
+//     QUEUE_RUNS_WORKERS: "true" on the worker service, so this is not hit
+//     today, but nothing before this refused the misconfiguration.
 //
-// Both predicates deliberately check the role by exact value — `role ==
-// RoleScheduler`, `role == RoleAPI` — NOT a predicate like
-// `role.RunsSchedulers()` or `role.ServesHTTP()`. This is NOT an oversight
-// and must not be "corrected" to use either predicate:
+// All three are exactly the silent/undiagnosed-failure shape this whole
+// programme (multi-instance phase 2) exists to remove, so all three are
+// refused at boot instead, before any of the construction that would
+// otherwise paper over, silently no-op, or crash on the misconfiguration.
+//
+// All three predicates deliberately check the role by exact value — `role ==
+// RoleScheduler`, `role == RoleAPI`, `role == RoleWorker` — NOT a predicate
+// like `role.RunsSchedulers()`, `role.ServesHTTP()`, or `role.RunsWorkers()`.
+// This is NOT an oversight and must not be "corrected" to use any of them:
 //   - RoleAll answers true to RunsSchedulers(), RunsWorkers(), AND
 //     ServesHTTP() — there is no predicate here RoleAll does not satisfy.
 //   - The live single-server Hetzner deploy sets no ROLE at all, so it
 //     parses to RoleAll (parseRole's documented default) with no
-//     QUEUE_OWNS_SYNC set either.
-//   - config.go defaults cfg.Queue.OwnsSync to false.
+//     QUEUE_OWNS_SYNC or QUEUE_RUNS_WORKERS set either.
+//   - config.go defaults cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers to
+//     false.
 //
-// Keying either check on a predicate RoleAll also satisfies would therefore
-// refuse a RoleAll process over a variable it does not need.
+// Keying any of the three checks on a predicate RoleAll also satisfies would
+// therefore refuse a RoleAll process over a variable it does not need.
 //
 // Corrected 2026-12-26. Two claims that stood here until now were false, and
 // both were mine:
@@ -201,10 +219,14 @@ func (r Role) RunsSchedulers() bool {
 // (boots healthy, never runs the nightly) and the api's is a crash loop with
 // nothing naming the cause.
 //
-// See TestRequireSchedulerOwnsSync's "all/ownsSync=false" case: it pins that
-// RoleAll is not refused HERE. It does not pin a bootable configuration, and
-// it is not a production config.
-func requireSchedulerOwnsSync(role Role, ownsSync bool) error {
+// See TestRequireBootableRoleConfig's "all/ownsSync=false/runsWorkers=false"
+// case: it pins that RoleAll is not refused HERE. It does not pin a bootable
+// configuration, and it is not a production config.
+//
+// Named requireBootableRoleConfig, not requireSchedulerOwnsSync (its name
+// through I4): the function now covers three roles and two independent
+// flags, and "SchedulerOwnsSync" named only the first case it ever had.
+func requireBootableRoleConfig(role Role, ownsSync, runsWorkers bool) error {
 	if role == RoleScheduler && !ownsSync {
 		return fmt.Errorf("ROLE=scheduler requires QUEUE_OWNS_SYNC=true: without it, " +
 			"the dailyCatchupScheduler is never constructed, so this process boots " +
@@ -218,6 +240,14 @@ func requireSchedulerOwnsSync(role Role, ownsSync bool) error {
 			"error, the process exits non-zero, and it crash-loops forever under " +
 			"restart: unless-stopped with no diagnostic naming the missing variable; " +
 			"set QUEUE_OWNS_SYNC=true")
+	}
+	if role == RoleWorker && !ownsSync && !runsWorkers {
+		return fmt.Errorf("ROLE=worker requires QUEUE_OWNS_SYNC=true or " +
+			"QUEUE_RUNS_WORKERS=true: without either, main.go's queue construction " +
+			"gate is skipped entirely, so this process boots healthy, passes its " +
+			"health probe, and drains nothing — no worker pools, no recovery service; " +
+			"set QUEUE_RUNS_WORKERS=true (or QUEUE_OWNS_SYNC=true if this instance " +
+			"should also own the nightly catch-up sync)")
 	}
 	return nil
 }

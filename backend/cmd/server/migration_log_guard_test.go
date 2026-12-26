@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -27,26 +28,122 @@ import (
 // required mutation) makes this test fail because the "before Up()" log
 // call this test looks for is gone entirely, not because of what the log
 // line happens to say.
+//
+// The message itself moved to the migrationLockWaitLogMsg constant
+// (log_messages.go, 2026-12-26) once main.go and migrate_only.go turned out
+// to carry the same string as two independent literals with nothing keeping
+// them in sync. That changed the call's argument from a string literal to a
+// plain identifier, which the original containsStringLit (BasicLit /
+// BinaryExpr only) does not see into — parsing main.go alone, this guard
+// would find zero matching log calls and fail outright (proven by deleting
+// the constant's string content: it fails the same "found no ... call" way
+// as deleting the log line entirely, so it is not a silently-stopped-working
+// guard, but it would also wrongly report the line as MISSING, not reworded,
+// on every normal run). So this guard now parses every .go file in the
+// package (not just main.go), collects top-level string constants by name,
+// and resolves an Ident argument back to its literal value before checking
+// for "pg_advisory_lock" — an Ident whose constant cannot be resolved, or
+// whose value no longer mentions pg_advisory_lock, is treated as "no match"
+// exactly like a bare literal would be.
 func TestNormalBootLogsBeforeMigratorUp(t *testing.T) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "main.go", nil, 0)
+	pkgs, err := parser.ParseDir(fset, ".", nil, 0)
 	if err != nil {
-		t.Fatalf("parse main.go: %v", err)
+		t.Fatalf("parse package directory: %v", err)
+	}
+	pkg, ok := pkgs["main"]
+	if !ok {
+		t.Fatalf("found no \"main\" package in the directory; found %v", mapKeys(pkgs))
 	}
 
-	run := findFuncDecl(file, "run")
+	consts := packageStringConsts(pkg)
+	if len(consts) == 0 {
+		t.Fatal("found no top-level string constants anywhere in the package — the " +
+			"discovery has drifted and the Ident-resolution path below would be untested")
+	}
+
+	var mainFile *ast.File
+	for name, f := range pkg.Files {
+		if strings.HasSuffix(name, "main.go") {
+			mainFile = f
+		}
+	}
+	if mainFile == nil {
+		t.Fatal("found no main.go among the parsed package files — the discovery pattern has drifted")
+	}
+
+	run := findFuncDecl(mainFile, "run")
 	if run == nil {
 		t.Fatal("found no top-level func run() in main.go — the discovery pattern has drifted")
 	}
 
 	upPos := findOnlyUpCallPos(t, run)
-	logPos := findOnlyAdvisoryLockLogPos(t, run)
+	logPos := findOnlyAdvisoryLockLogPos(t, run, consts)
 
 	if logPos >= upPos {
 		t.Fatalf("the pg_advisory_lock log line is at or after the call to migrator.Up() " +
 			"inside run(); it must be logged BEFORE Up() is invoked, so a replica blocked " +
 			"on the lock is visible as waiting rather than looking hung")
 	}
+}
+
+// mapKeys returns the keys of a string-keyed map, for an error message.
+func mapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// packageStringConsts returns every top-level string constant declared
+// anywhere in pkg, by name, resolved to its literal value. Only plain string
+// literals and "+"-concatenations of them are resolved (the same shape
+// containsStringLit already understands); anything else is skipped rather
+// than guessed at.
+func packageStringConsts(pkg *ast.Package) map[string]string {
+	consts := map[string]string{}
+	for _, file := range pkg.Files {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range vs.Names {
+					if i >= len(vs.Values) {
+						continue
+					}
+					if lit := stringLitValue(vs.Values[i]); lit != "" {
+						consts[name.Name] = lit
+					}
+				}
+			}
+		}
+	}
+	return consts
+}
+
+// stringLitValue returns the concatenated string value of expr if it is a
+// plain string literal or a "+"-chain of them, else "".
+func stringLitValue(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			if v, err := strconv.Unquote(e.Value); err == nil {
+				return v
+			}
+		}
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD {
+			return stringLitValue(e.X) + stringLitValue(e.Y)
+		}
+	}
+	return ""
 }
 
 // findOnlyUpCallPos finds the position of the single `migrator.Up()` call
@@ -83,9 +180,11 @@ func findOnlyUpCallPos(t *testing.T, fn *ast.FuncDecl) token.Pos {
 }
 
 // findOnlyAdvisoryLockLogPos finds the position of the single zap.L().Info(...)
-// call inside fn whose argument text mentions "pg_advisory_lock", failing
-// loudly if it is missing or ambiguous.
-func findOnlyAdvisoryLockLogPos(t *testing.T, fn *ast.FuncDecl) token.Pos {
+// call inside fn whose argument text mentions "pg_advisory_lock" — either
+// directly as a string literal, or indirectly through a package-level string
+// constant (resolved via consts) — failing loudly if it is missing or
+// ambiguous.
+func findOnlyAdvisoryLockLogPos(t *testing.T, fn *ast.FuncDecl, consts map[string]string) token.Pos {
 	t.Helper()
 
 	var pos token.Pos
@@ -100,7 +199,8 @@ func findOnlyAdvisoryLockLogPos(t *testing.T, fn *ast.FuncDecl) token.Pos {
 			return true
 		}
 		for _, arg := range call.Args {
-			if containsStringLit(arg, "pg_advisory_lock") {
+			if containsStringLit(arg, "pg_advisory_lock") ||
+				containsConstMentioning(arg, consts, "pg_advisory_lock") {
 				pos = call.Pos()
 				count++
 				break
@@ -134,4 +234,21 @@ func containsStringLit(expr ast.Expr, substr string) bool {
 		return containsStringLit(e.X, substr) || containsStringLit(e.Y, substr)
 	}
 	return false
+}
+
+// containsConstMentioning reports whether expr is a plain identifier naming
+// a package-level string constant (from consts) whose resolved value
+// contains substr. It does not recurse into binary expressions — an
+// identifier is either the whole argument or it is handled by
+// containsStringLit's literal/concatenation case above.
+func containsConstMentioning(expr ast.Expr, consts map[string]string, substr string) bool {
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	val, ok := consts[ident.Name]
+	if !ok {
+		return false
+	}
+	return strings.Contains(val, substr)
 }

@@ -65,7 +65,17 @@ docker ps -a --filter "name=ledgerguard-" --format '{{.Names}}'      # expect: e
 docker volume ls | grep lg_                                    # after: unchanged from above
 docker compose --env-file /opt/ledgerguard/.env \
   -f deploy/cohost/docker-compose.cohost.yml up -d --build
+docker builder prune -f && docker image prune -f
 ```
+This `up -d --build` is itself a `--build`, same as the plain redeploy in "Redeploy
+(update to latest)" below, so it leaves the same orphaned build cache and dangling images
+behind — the two prunes above are that section's disk hygiene, repeated here because this
+section is written to be run on its own, not only after reading further down. **Never**
+`docker system prune -af` on this box — `-a` deletes images not tied to a *running*
+container, which can wipe a stopped **checkoutmate** service's base image; this is a
+shared box and that prohibition applies regardless of which section you got the prune
+command from.
+
 `--remove-orphans` is what removes the pre-rename `postgres`/`redis`/`api` containers (no
 longer declared in the current file) along with whatever the current file's own services
 leave behind. **Explicitly without `-v`** — see below for why `-v` is the one flag that

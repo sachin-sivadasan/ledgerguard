@@ -6643,3 +6643,58 @@ Files: `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
 `DECISIONS.md`, `future.md`, `verification.md`, `prompts.md`, `IMPLEMENTATION_LOG.md`.
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`.
+
+---
+
+**2026-12-27 — last three findings from the same whole-branch review.**
+
+**I-worker (Important, code).** `requireSchedulerOwnsSync` refused `ROLE=scheduler` and
+`ROLE=api` without `QUEUE_OWNS_SYNC=true` but had no equivalent for `ROLE=worker`. Unlike
+the other two, a worker's failure condition is NOT "`OwnsSync` false" — `main.go`'s queue
+construction gate is `OwnsSync || RunsWorkers`, and a worker legitimately runs with
+`OwnsSync=false, RunsWorkers=true`. What makes a worker useless is **both** false at once:
+the gate is skipped entirely, no worker pools or recovery service are built, and the
+process serves `/health` forever while draining nothing. Added a third case to the guard,
+keyed on the literal `role == RoleWorker && !ownsSync && !runsWorkers` (never
+`role.RunsWorkers()`, which `RoleAll` also satisfies). **Renamed the function**
+`requireSchedulerOwnsSync` → `requireBootableRoleConfig` across `roles.go`, `main.go`,
+`scheduler_sync_guard_test.go`, and the one comment naming it in
+`internal/infrastructure/config/deploy_guard_test.go` — it now covers three roles and two
+flags, not one scheduler-specific flag. (Earlier entries in this log above keep the old
+name; they are dated records of what the function was called at the time.)
+
+**M-log-dup (Minor, code).** `main.go:172` and `migrate_only.go:42` held the same
+"waiting for migration lock..." string as two independent literals, and the I2 AST guard
+(`TestNormalBootLogsBeforeMigratorUp`) checked only `main.go`'s copy. Hoisted to
+`migrationLockWaitLogMsg` in a new `cmd/server/log_messages.go`, used by both. This broke
+the guard's own string-literal matching (it now sees a bare identifier) — confirmed by
+running it unmodified post-hoist: it reported the log line MISSING, not just unchecked.
+Fixed the guard to parse the whole package, resolve package-level string constants, and
+follow an `Ident` argument back to its value. Re-ran the guard's removal mutation
+afterward; it still fails the same way.
+
+**M-cutover-prune (Minor, docs).** `deploy/cohost/README.md`'s one-time cutover section
+ended at `up -d --build` with no prune step, unlike the later "Redeploy" section. Added
+`docker builder prune -f && docker image prune -f` right after the cutover's `up -d
+--build`, plus the `docker system prune -af` prohibition inline (it would delete the
+co-hosted checkoutmate service's images) rather than relying on the reader having also
+read the Redeploy section.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`): removing
+the new `RoleWorker` case, re-keying it onto `role.RunsWorkers()`, and removing the
+post-hoist `zap.L().Info(migrationLockWaitLogMsg)` call. Each failed its corresponding
+test; all three reverted, `git status --porcelain` confirmed clean before committing.
+
+**Verification (Go).** `go build ./... && go vet ./... && go test ./... -count=1` green
+from `backend/`. 1706 `--- PASS` lines (including subtests), 0 failures.
+
+Files: `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
+`backend/cmd/server/migrate_only.go`, `backend/cmd/server/log_messages.go` (new),
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go`,
+`backend/internal/infrastructure/config/deploy_guard_test.go` (comment only),
+`deploy/cohost/README.md`, `DECISIONS.md`, `verification.md`, `prompts.md`,
+`IMPLEMENTATION_LOG.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`.

@@ -608,8 +608,9 @@ func TestEveryRoleServiceSetsConnectionBudget(t *testing.T) {
 // Task 5b: QUEUE_OWNS_SYNC=true on every role service. main.go only
 // constructs the queue wiring when (OwnsSync || RunsWorkers), so
 // ROLE=scheduler without it never constructs the nightly catch-up
-// scheduler and requireSchedulerOwnsSync refuses to boot in that exact
-// case — loudly for scheduler. For api, a missing flag is NOT loud: api
+// scheduler and requireBootableRoleConfig (cmd/server/roles.go, formerly
+// requireSchedulerOwnsSync) refuses to boot in that exact case — loudly
+// for scheduler. For api, a missing flag is NOT loud: api
 // needs OwnsSync=true to refuse the legacy sync routes, and nothing else
 // enforces that one, so this guard covers all three role services rather
 // than relying on scheduler's own boot-time refusal to catch the mistake

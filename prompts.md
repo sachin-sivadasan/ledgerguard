@@ -2815,3 +2815,44 @@ test with the recorded message, `git status --porcelain` clean before and after 
 `IMPLEMENTATION_LOG.md`, `verification.md`, `future.md` (I3 note + M6).
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`.
+
+---
+
+**Original prompt (2026-12-27):** closing the last three findings on
+`feat/multi-instance-phase2` (BASE `faa7543`) — Finding 1 (Important): `ROLE=worker` has
+the same silent-boot hole the boot guard just closed for `scheduler`/`api`, since
+`QUEUE_RUNS_WORKERS` is not covered and the worker-useless condition is not simply
+"OwnsSync false"; extend the guard, keep literal-role keying per its own comment, rename
+the function if cleanly doable across call sites. Finding 2 (Minor): the same
+"waiting for migration lock..." log string is duplicated verbatim in `main.go` and
+`migrate_only.go`, and the AST guard checks only one copy. Finding 3 (Minor): the cutover
+section in `deploy/cohost/README.md` ends at `up -d --build` with no disk-hygiene prune,
+unlike the later Redeploy section, and should carry the `docker system prune -af`
+prohibition with it. Constraints: `go build/vet/test` green from `backend/`, stdlib-only
+assertions, no attribution trailers, `fix:`-prefixed commit, docs updated per the
+pre-commit checklist, mutation evidence verbatim, full report to a named path.
+
+**Executed as:** Finding 1 — worked out that `main.go`'s queue construction gate is
+`OwnsSync || RunsWorkers`, so a worker is useless only when BOTH are false (not when
+`OwnsSync` alone is false, since `OwnsSync=false, RunsWorkers=true` is a legitimate
+worker). Added that case, keyed on the literal `role == RoleWorker` per the existing
+comment's discipline (never `role.RunsWorkers()`, which `RoleAll` also satisfies — proven
+by the re-keying mutation). Renamed `requireSchedulerOwnsSync` →
+`requireBootableRoleConfig` across `roles.go`, `main.go`, `scheduler_sync_guard_test.go`,
+and the one comment naming it in `deploy_guard_test.go`; left dated historical mentions in
+`DECISIONS.md`/`IMPLEMENTATION_LOG.md`/`prompts.md`/`verification.md` unrenamed as records
+of what the function was called at the time. Finding 2 — hoisted the string to
+`migrationLockWaitLogMsg` in a new `cmd/server/log_messages.go`; confirmed the AST guard
+broke (string literal → bare `Ident`) by running it unmodified post-hoist, then fixed it
+to parse the whole package and resolve constants, re-proving its removal mutation still
+fails. Finding 3 — added the two prunes right after the cutover's `up -d --build`, with
+the `docker system prune -af` prohibition stated inline.
+
+Ran and reverted two I-worker mutations (remove the case; re-key onto `RunsWorkers()`)
+and one M-log-dup mutation (remove the post-hoist log call), each failing its
+corresponding test with the recorded message, `git status --porcelain` clean before and
+after each. `go build ./... && go vet ./... && go test ./... -count=1` green: 1706
+`--- PASS` lines (including subtests), 0 failures. Logged to `DECISIONS.md` (ADR-081
+amended), `IMPLEMENTATION_LOG.md`, `verification.md`, `deploy/cohost/README.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`.

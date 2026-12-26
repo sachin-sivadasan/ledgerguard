@@ -17,6 +17,106 @@ checkoutmate is appending a vhost to its nginx config + one cert — both additi
 
 ---
 
+## Cutover from the pre-rename stack (ONE-TIME — NOT YET PERFORMED)
+
+**Read this before running §3 on a box that already has a running LedgerGuard stack from
+before the service-key rename (Finding 1, 2026-12-26: `postgres`/`redis`/`api` →
+`ledgerguard-db`/`ledgerguard-redis`/`ledgerguard-api`).** This section has not been run
+against the real box — it is written ahead of that cutover, not a record of it. Skip it
+entirely on a fresh install with no prior LedgerGuard containers; go straight to §1.
+
+**Why the plain redeploy in §3 fails on the first command, mid-deploy, with no
+instructions.** Compose matches "existing container for this service" by the
+`com.docker.compose.service` label, not by `container_name`. `main`'s compose put
+`container_name: ledgerguard-db` on the service key `postgres`; this branch puts the
+*same* `container_name` on the service key `ledgerguard-db`. Compose looks for a container
+labelled `com.docker.compose.service=ledgerguard-db`, finds none (the running container is
+labelled `postgres`), and tries to **create** a new container literally named
+`ledgerguard-db` — which the Docker daemon refuses because a container by that name already
+exists (the old `postgres`-keyed one). Nothing starts. The same shape applies to
+`redis`→`ledgerguard-redis` and `api`→`ledgerguard-api`.
+
+**What the conflict looks like**, so you recognise it if you hit it without having read
+this section first:
+```
+Error response from daemon: Conflict. The container name "/ledgerguard-db" is already in
+use by container "<id>". You have to remove (or rename) that container to be able to reuse
+that name.
+```
+
+**Do NOT reach for `down && up` as the fix without `--remove-orphans`.** `docker compose
+down` removes only services declared **in the compose file you pass it** — the file on
+disk *now* says `ledgerguard-db`/`ledgerguard-redis`/`ledgerguard-api`/`migrate`/`worker`/
+`scheduler`, so a plain `down` on the renamed file has nothing to match the still-running
+`postgres`/`redis`/`api` containers against and leaves them running as orphans. A stale
+orphaned `api` container keeps its network alias `ledgerguard-api` on
+`checkoutmate_default` (set by the pre-rename compose file, which also pinned that alias),
+so nginx's per-request DNS resolution (§4d) would round-robin between the new `api`
+container and the stale one still running old code against the old schema — silently,
+since both answer `/health`.
+
+**The correct sequence:**
+```bash
+cd /opt/ledgerguard
+docker volume ls | grep lg_                                    # before: note what exists
+docker compose --env-file /opt/ledgerguard/.env \
+  -f deploy/cohost/docker-compose.cohost.yml down --remove-orphans   # explicitly WITHOUT -v
+docker ps -a --filter "name=ledgerguard-" --format '{{.Names}}'      # expect: empty
+docker volume ls | grep lg_                                    # after: unchanged from above
+docker compose --env-file /opt/ledgerguard/.env \
+  -f deploy/cohost/docker-compose.cohost.yml up -d --build
+```
+`--remove-orphans` is what removes the pre-rename `postgres`/`redis`/`api` containers (no
+longer declared in the current file) along with whatever the current file's own services
+leave behind. **Explicitly without `-v`** — see below for why `-v` is the one flag that
+would destroy data here.
+
+**The data survives the rename. Three facts make that true, each verified against the
+files in this repo before writing this paragraph, not assumed:**
+1. **The volume keys are unchanged.** `docker-compose.cohost.yml`'s `volumes:` block still
+   declares `lg_pgdata:` and `lg_redisdata:` — identical to `main`'s compose file — and
+   `ledgerguard-db`/`ledgerguard-redis`'s own `volumes:` entries still mount
+   `lg_pgdata:/var/lib/postgresql/data` and the redis equivalent. Only the *service key*
+   (`postgres` → `ledgerguard-db`) changed; the volume name a service mounts is independent
+   of the service's own key.
+2. **The compose project name is still derived from the `cohost` directory.** Nothing in
+   this repo passes `-p`/`--project-name` or sets `COMPOSE_PROJECT_NAME` in the deploy
+   commands shown in this file. Compose's default project name is the basename of the
+   directory containing the compose file you pass to `-f` — here, `deploy/cohost/`, i.e.
+   `cohost` — regardless of where `--env-file` points. That project name has not changed
+   across the rename (the compose file is still at the same path), so Compose still prefixes
+   volumes the same way it always did.
+3. **No top-level `name:` key was added.** `docker-compose.cohost.yml` has no top-level
+   `name:` field (checked: the file's only top-level keys are `services:`, `networks:`, and
+   `volumes:`). A top-level `name:` would override the directory-derived project name
+   above and change the volume prefix; its absence is what makes fact 2 actually hold.
+
+Put together: the real volume on disk is `cohost_lg_pgdata` (project `cohost` + volume key
+`lg_pgdata`) both before and after this rename, because none of the three things that could
+have changed it — the volume key, the project name, or an explicit override — did. **This is
+exactly why `-v` must not be added to the `down` above**: `-v` drops every volume declared
+in the compose file, including `lg_pgdata`/`lg_redisdata`, and there is no renamed-service
+reason to need it — the data the renamed services need is the same `cohost_lg_pgdata` they
+already have.
+
+**Caveat — this reasoning assumes `COMPOSE_PROJECT_NAME` is not set in the operator's
+shell.** If it is, the project name (and therefore the volume prefix) is that value
+instead of `cohost`, independent of which directory the compose file lives in, and fact 2
+above does not hold as written. Check before running any of the above:
+```bash
+echo "COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-<unset>}"
+```
+If it prints anything other than `<unset>`, stop and work out what project name is actually
+in play (e.g. `docker compose -f deploy/cohost/docker-compose.cohost.yml config
+--format json | jq -r .name` once the file parses) before trusting that the volumes line up
+the way this section describes.
+
+**This is one-time.** Once the stack has been cut over to the renamed services, this
+section does not apply again — the normal redeploy in §3 and "Redeploy (update to latest)"
+below are what to use from then on.
+
+---
+
 ## Steps (run on the box unless noted)
 
 ### 1. Safety net — add 2 GB swap (box currently has none)
@@ -42,7 +142,18 @@ cd /opt/ledgerguard
 docker compose --env-file /opt/ledgerguard/.env -f deploy/cohost/docker-compose.cohost.yml up -d --build
 # `migrate` runs migrations to completion and exits; every role service
 # (api/worker/scheduler) waits on it (depends_on: condition:
-# service_completed_successfully) instead of racing Up() at its own boot.
+# service_completed_successfully) before its first boot in THIS `up -d`.
+#
+# Corrected 2026-12-26 (I2): this used to say role services wait on
+# `migrate` "instead of racing Up() at its own boot" — false. Every role
+# still calls migrator.Up() itself on every normal boot; the wait above
+# only orders this one-shot job's completion before that first boot within
+# a single deploy. A replica added later with `docker compose --scale
+# ledgerguard-api=2` calls Up() on its own boot with nothing ordering it
+# against anything else. Against an already-current schema that call is a
+# fast no-op; against one mid-migration it blocks on Postgres's
+# pg_advisory_lock, and now logs that it is waiting before it does (see
+# cmd/server/main.go, I2) instead of just looking hung.
 # confirm from inside the shared network:
 docker exec checkoutmate-nginx-1 wget -qO- http://ledgerguard-api:8080/health
 # expect {"status":"ok","database":"connected"}

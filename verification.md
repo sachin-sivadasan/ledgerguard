@@ -1734,3 +1734,60 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `prompts.md`, `verification.md` (this entry), `IMPLEMENTATION_LOG.md` updated per
       CLAUDE.md's pre-commit checklist. `future.md` not touched — nothing new deferred.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Final fix wave for the multi-instance phase 2 whole-branch review (C1, I2, I3, I4) — 2026-12-26
+
+- [x] **C1** — "Cutover from the pre-rename stack" section added to
+      `deploy/cohost/README.md`, placed before §1, marked ONE-TIME / NOT YET PERFORMED.
+      Contains: the container-name-conflict mechanism and literal error text; the correct
+      sequence (`down --remove-orphans` without `-v`, then `up -d --build`); before/after
+      `docker volume ls | grep lg_` and `docker ps -a --filter name=ledgerguard-` checks;
+      the data-survives paragraph backed by three facts checked against the actual
+      compose file (`lg_pgdata`/`lg_redisdata` volume keys unchanged; no
+      `-p`/`COMPOSE_PROJECT_NAME` in any documented command, so the project name is still
+      the `cohost` directory basename; no top-level `name:` key in the file — confirmed
+      by grepping top-level keys: only `services:`, `networks:`, `volumes:`); the
+      `COMPOSE_PROJECT_NAME`-unset caveat with its own check command; explicit note that
+      the section is one-time.
+- [x] **I2** — false "instead of N instances each racing migrator.Up() at boot" claim
+      corrected in `docker-compose.cohost.yml` and `README.md` §3 to state the deploy-only
+      scope of the race removal. Pre-`Up()` "waiting for migration lock" log line added to
+      the normal boot path in `cmd/server/main.go` (previously only under
+      `--migrate-only`). New test `TestNormalBootLogsBeforeMigratorUp`
+      (`cmd/server/migration_log_guard_test.go`) — AST guard asserting the log call
+      precedes the `Up()` call inside `run()`. `docs/runbooks/scale-worker-and-api.md`
+      Step 1 given a matching caveat about the new worker replica's own `Up()` call.
+- [x] **I3** — ADR-079 amended with a "Consequences, amended 2026-12-26 (I3)" paragraph;
+      matching entry added to `future.md`. No code or test change — this finding is
+      documentation-only by design (behaviour is correct as chosen, just under-recorded).
+- [x] **I4** — `requireSchedulerOwnsSync` (`cmd/server/roles.go`) extended with a
+      `role == RoleAPI && !ownsSync` case, mirroring the existing `RoleScheduler` case in
+      shape and comment style. `scheduler_sync_guard_test.go`'s table-driven test extended
+      to cover `RoleAPI` across `allRoles()`; added
+      `TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression` as the explicit,
+      separately-labelled regression test for `ROLE=all` + `OwnsSync=false`.
+- [x] **M6** — noted in `future.md` (not actioned): `verifyVersion` returns `nil` on a
+      dirty schema, safe only because `migrate` exits non-zero and every role gates boot
+      on a successful migration path today.
+- [x] **Mutation 1** (I4): removed the `RoleAPI` case from `requireSchedulerOwnsSync` →
+      `TestRequireSchedulerOwnsSync/api/ownsSync=false` failed:
+      `requireSchedulerOwnsSync(api, false) = nil, want an error`. Reverted.
+- [x] **Mutation 2** (I4): re-keyed the new case onto `role.ServesHTTP()` (true for both
+      `RoleAPI` and `RoleAll`) → `TestRequireSchedulerOwnsSync/all/ownsSync=false` failed,
+      returning the api error message for `RoleAll` — proving the guard must stay keyed
+      on the literal role, not a shared predicate. Reverted.
+- [x] **Mutation 3** (I2): removed the pre-`Up()` log line from the normal boot path →
+      `TestNormalBootLogsBeforeMigratorUp` failed: "found no zap.L().Info(...) call
+      inside run() mentioning \"pg_advisory_lock\"". Asserted by source shape (AST), not
+      by provoking the actual lock wait — stated explicitly in the test's own comment.
+      Reverted.
+- [x] `git status --porcelain` confirmed clean (only intended changes staged) before each
+      mutation was reverted and again before the final commit.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+      1698 `--- PASS` lines (1696 at BASE `c15c86a` + 2 new top-level tests), 0 failures.
+      stdlib assertions only — no testify added anywhere in this wave.
+- [x] `DECISIONS.md` (new ADR-081 + amended ADR-079 consequences), `IMPLEMENTATION_LOG.md`,
+      `future.md`, `prompts.md`, `verification.md` (this entry), `deploy/cohost/README.md`,
+      `docs/runbooks/scale-worker-and-api.md` all updated per CLAUDE.md's pre-commit
+      checklist.
+- [x] No attribution/session trailers added to any file or commit message.

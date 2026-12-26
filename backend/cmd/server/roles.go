@@ -120,38 +120,72 @@ func (r Role) RunsSchedulers() bool {
 	}
 }
 
-// requireSchedulerOwnsSync refuses to boot a dedicated scheduler process that
-// is configured in a way that makes its nightly catch-up sync silently never
-// run.
+// requireSchedulerOwnsSync refuses to boot a process role that is configured
+// in a way that makes it silently fail to do its one job, or crash-loop with
+// no diagnostic. Two independent cases, both keyed on QUEUE_OWNS_SYNC:
 //
-// cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers (main.go's construction gate
-// for queueSyncService / queueSyncHandler / dailyCatchupScheduler) are
-// independently operator-set env vars with nothing deriving them from ROLE.
-// So ROLE=scheduler without QUEUE_OWNS_SYNC=true boots healthy, passes its
-// health probe, and acquires the scheduler lease — but dailyCatchupScheduler
-// is never constructed, so the nightly catch-up silently never fires. That is
-// exactly the silent-failure shape this whole programme (multi-instance
-// phase 2) exists to remove, so it is refused at boot instead.
+//   - ROLE=scheduler without QUEUE_OWNS_SYNC=true: a dedicated scheduler
+//     process is configured in a way that makes its nightly catch-up sync
+//     silently never run.
 //
-// The predicate deliberately checks `role == RoleScheduler`, NOT
-// `role.RunsSchedulers()`. This is NOT an oversight and must not be
-// "corrected" to use the predicate:
-//   - RoleAll also answers true to RunsSchedulers().
+//     cfg.Queue.OwnsSync and cfg.Queue.RunsWorkers (main.go's construction
+//     gate for queueSyncService / queueSyncHandler / dailyCatchupScheduler)
+//     are independently operator-set env vars with nothing deriving them
+//     from ROLE. So ROLE=scheduler without QUEUE_OWNS_SYNC=true boots
+//     healthy, passes its health probe, and acquires the scheduler lease —
+//     but dailyCatchupScheduler is never constructed, so the nightly
+//     catch-up silently never fires.
+//
+//   - ROLE=api without QUEUE_OWNS_SYNC=true (I4, 2026-12-26): an api
+//     instance's RunsWorkers is never true (queue_flags_test.go pins
+//     OwnsSync=true/RunsWorkers=false for the api role's QUEUE_OWNS_SYNC-only
+//     configs), so OwnsSync=false here also makes RunsWorkers=false, and
+//     main.go's queue-wiring gate `!cfg.Queue.OwnsSync &&
+//     !cfg.Queue.RunsWorkers` falls through to the legacy SyncScheduler.
+//     SyncScheduler.Start always errors (ADR-073 — SyncService has no lock
+//     manager), run() returns that error, the process exits non-zero, and
+//     restart: unless-stopped crash-loops it forever with nothing in the log
+//     naming the missing variable.
+//
+// Both are exactly the silent/undiagnosed-failure shape this whole programme
+// (multi-instance phase 2) exists to remove, so both are refused at boot
+// instead, before any of the construction that would otherwise paper over
+// or crash on the misconfiguration.
+//
+// Both predicates deliberately check the role by exact value — `role ==
+// RoleScheduler`, `role == RoleAPI` — NOT a predicate like
+// `role.RunsSchedulers()` or `role.ServesHTTP()`. This is NOT an oversight
+// and must not be "corrected" to use either predicate:
+//   - RoleAll answers true to RunsSchedulers(), RunsWorkers(), AND
+//     ServesHTTP() — there is no predicate here RoleAll does not satisfy.
 //   - The live single-server Hetzner deploy sets no ROLE at all, so it
-//     parses to RoleAll (parseRole's documented default).
+//     parses to RoleAll (parseRole's documented default) with no
+//     QUEUE_OWNS_SYNC set either.
 //   - config.go defaults cfg.Queue.OwnsSync to false.
 //
-// Keying this check on RunsSchedulers() would therefore make today's
-// production configuration refuse to boot. RoleAll with the queue off is the
-// legitimate legacy in-process sync path (SyncScheduler, gated elsewhere on
-// !OwnsSync && !RunsWorkers) — it has a fallback a dedicated scheduler
-// process does not, which is exactly why only RoleScheduler is refused here.
+// Keying either check on a predicate RoleAll also satisfies would therefore
+// make today's production configuration refuse to boot. RoleAll with the
+// queue off is the legitimate legacy in-process sync path (SyncScheduler,
+// gated elsewhere on !OwnsSync && !RunsWorkers) — it has a fallback neither
+// a dedicated scheduler nor a dedicated api process has, which is exactly
+// why only the literal RoleScheduler and RoleAPI values are refused here,
+// never RoleAll. See TestRequireSchedulerOwnsSync's
+// "all/ownsSync=false" case, labelled as the regression test for exactly
+// this production config.
 func requireSchedulerOwnsSync(role Role, ownsSync bool) error {
 	if role == RoleScheduler && !ownsSync {
 		return fmt.Errorf("ROLE=scheduler requires QUEUE_OWNS_SYNC=true: without it, " +
 			"the dailyCatchupScheduler is never constructed, so this process boots " +
 			"healthy, passes its health probe, and acquires the scheduler lease, but " +
 			"the nightly catch-up sync silently never runs; set QUEUE_OWNS_SYNC=true")
+	}
+	if role == RoleAPI && !ownsSync {
+		return fmt.Errorf("ROLE=api requires QUEUE_OWNS_SYNC=true: without it, this " +
+			"process falls through to the legacy SyncScheduler, whose Start() always " +
+			"errors (ADR-073 — SyncService has no lock manager); run() returns that " +
+			"error, the process exits non-zero, and it crash-loops forever under " +
+			"restart: unless-stopped with no diagnostic naming the missing variable; " +
+			"set QUEUE_OWNS_SYNC=true")
 	}
 	return nil
 }

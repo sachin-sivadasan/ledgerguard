@@ -3123,6 +3123,28 @@ yet); draining/compacting `lg:ratelimit:partner:*` keys for orgs that stop synci
 hour TTL (refreshed on every call) already bounds this, so it was not treated as a gap worth
 a dedicated mechanism.
 
+**Consequences, amended 2026-12-26 (I3) — the blast radius of decision 1 (fail closed)
+widened from syncing to the interactive api surface, and this was not said plainly above.**
+`RedisRateLimiter.Wait` returns an error on any Redis failure
+(`partner_rate_limiter.go:267`), and `executeWithRetry` aborts the whole request on a
+non-nil `Wait` error (`shopify_partner_client.go:326`). Before task 10, the `api` role's
+`AppHandler` flows — connecting a Shopify store, listing apps, anything that calls through
+`ShopifyPartnerClient` outside a sync — used the in-process `legacyInProcessLimiter`, which
+has no Redis dependency at all; a Redis outage left these interactive flows unaffected.
+Which limiter implementation a `ShopifyPartnerClient` gets is selected once, at boot
+(`main.go:376-386`: `redisClient != nil` installs `RedisRateLimiter` via
+`WithPartnerRateLimiter`, otherwise the legacy adapter), not re-evaluated per call — so a
+Redis blip **after** boot does not fall back to the in-process bucket; it fails closed, on
+every call through that client, for as long as the outage lasts. This is deliberate and is
+not being changed here: decision 1 above already chose fail-closed over fail-open for the
+reason stated (Redis is already a hard dependency for syncing — locks, queue, heartbeats —
+so letting Partner API calls through unlimited on a Redis hiccup risks the access the whole
+product depends on). What changed with task 10 is scope: that same fail-closed policy now
+also covers `AppHandler`'s synchronous, user-facing calls, which previously had no Redis
+dependency to fail on. An operator during a Redis outage should expect "connect a Shopify
+store" / "list apps" to start erroring, not just syncing to pause — see the matching note in
+`future.md`.
+
 ## ADR-080: Re-derive `childWaitTimeout` for the fleet-wide Partner API rate limiter, and keep it unequal to `lockTTL`
 
 **Date:** 2026-12-26 · **Status:** Accepted · **Closes:** the failure mode task 10
@@ -3230,3 +3252,86 @@ fields `Config.Validate()` warns about) — when `RateLimitRPS <= 0`, covered by
 hand-derived constant — would close the "operator changes the rate and the constant goes
 stale" failure mode named above, but is a larger change (the constant would need to become a
 value threaded through `NewFullSyncProcessor`) than this task's scope.
+
+## ADR-081: Final fix wave for the multi-instance phase 2 whole-branch review (C1, I2, I4)
+
+**Date:** 2026-12-26 · **Status:** Accepted · **Closes:** four independent findings from
+the whole-branch review of `feat/multi-instance-phase2` against BASE `c15c86a`
+
+**C1 — undocumented, failing cutover.** `main`'s compose pins `container_name:
+ledgerguard-db` on service key `postgres`; this branch pins the same `container_name` on
+service key `ledgerguard-db`. Compose matches existing containers by the
+`com.docker.compose.service` label, not `container_name`, so the rename makes `up -d`
+try to create a container named `ledgerguard-db` while the pre-rename one (labelled
+`postgres`) still holds that name — "Conflict. The container name /ledgerguard-db is
+already in use", nothing starts, mid-deploy, with no written procedure. **Decision:**
+document the cutover in `deploy/cohost/README.md` as a one-time, not-yet-performed
+section, placed before the normal deploy steps: `down --remove-orphans` (explicitly
+without `-v`) then `up -d --build`, a before/after `docker volume ls | grep lg_` and
+`docker ps` check, and a data-survives-the-rename paragraph backed by three verified
+facts (volume keys `lg_pgdata`/`lg_redisdata` unchanged; project name still derived from
+the `cohost` directory, no `-p`/`COMPOSE_PROJECT_NAME` in any documented command; no
+top-level `name:` added to the compose file) plus the `COMPOSE_PROJECT_NAME`-unset
+caveat. No code change — this is a documentation-only fix for an operational gap.
+
+**I2 — a false claim, and the silent failure behind it.** `docker-compose.cohost.yml` and
+`README.md` §3 both claimed the one-shot `migrate` job + `depends_on: condition:
+service_completed_successfully` means migrations "run exactly once per deploy instead of
+N instances each racing migrator.Up() at boot." False: `cmd/server/main.go` still calls
+`migrator.Up()` on every role's every normal boot; the `depends_on` wait only serialises
+the *deploy* case (ordering `migrate`'s completion before the first boot in the same
+`up -d`), not a replica added later via `docker compose --scale ledgerguard-api=2` — the
+exercise this whole branch exists to enable. **Decision:** (1) corrected both claims in
+`docker-compose.cohost.yml` and `README.md` §3 to state what is actually true — the race
+is removed for the deploy path only, every role still calls `Up()` at boot, and that call
+is a fast no-op against a current schema but blocks on Postgres's `pg_advisory_lock` if a
+migration is in flight. (2) Moved `runMigrateOnly`'s pre-`Up()` log line
+("waiting for migration lock...") into the normal boot path in `main.go` as well (it
+previously existed only under `--migrate-only`), so a replica blocked on the lock during
+a normal boot says so instead of looking hung. Guarded by a new AST test,
+`TestNormalBootLogsBeforeMigratorUp` (`cmd/server/migration_log_guard_test.go`), which
+asserts the log call's source position precedes the `Up()` call's inside `run()`.
+
+**I3 — record the widened blast radius (no behaviour change).** `RedisRateLimiter.Wait`
+fails closed on any Redis error (ADR-079 decision 1, deliberately unchanged), and the
+limiter implementation is selected once at boot — so a Redis blip after boot does not
+fall back to the in-process bucket for `AppHandler`'s interactive flows (connecting
+Shopify, listing apps), which previously had no Redis dependency at all. **Decision:**
+record this in ADR-079's own "Consequences, amended 2026-12-26 (I3)" paragraph and in
+`future.md`, rather than changing the fail-closed policy — it is the correct policy per
+ADR-079 decision 1's own reasoning, just under-documented in scope.
+
+**I4 — an asymmetric boot guard.** `requireSchedulerOwnsSync` (`cmd/server/roles.go`)
+refused `ROLE=scheduler` without `QUEUE_OWNS_SYNC=true`, but had no equivalent for
+`ROLE=api` with `QUEUE_OWNS_SYNC` unset, which falls through `main.go`'s queue-wiring gate
+to the legacy `SyncScheduler`, whose `Start()` unconditionally errors (ADR-073) — `run()`
+returns that error, the process exits non-zero, and `restart: unless-stopped` crash-loops
+it forever with nothing naming the missing variable. **Decision:** extended
+`requireSchedulerOwnsSync` with a second, independent case keyed on the literal `role ==
+RoleAPI` (never a predicate like `ServesHTTP()` or `RunsSchedulers()`, both of which
+`RoleAll` also satisfies — `RoleAll` with the queue off is today's production config and
+must keep booting). Covered by `TestRequireSchedulerOwnsSync`'s extended table (now also
+exercising `RoleAPI`) and a separately labelled
+`TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`): (a) removing
+the I4 `RoleAPI` case → `TestRequireSchedulerOwnsSync/api/ownsSync=false` failed with
+"requireSchedulerOwnsSync(api, false) = nil, want an error"; (b) re-keying the I4 guard on
+`role.ServesHTTP()` (true for both `RoleAPI` and `RoleAll`) → `.../all/ownsSync=false`
+failed with the api error message returned for `RoleAll`, proving the guard must not use a
+predicate `RoleAll` also satisfies; (c) removing the I2 pre-`Up()` log line from the
+normal boot path → `TestNormalBootLogsBeforeMigratorUp` failed, asserted by source shape
+(AST: a `zap.L().Info(...)` call inside `run()` mentioning `"pg_advisory_lock"`, not by
+actually provoking the lock wait). All three reverted; `git status --porcelain` confirmed
+clean before committing.
+
+**Files:** `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go` (new), `deploy/cohost/README.md`,
+`deploy/cohost/docker-compose.cohost.yml`, `docs/runbooks/scale-worker-and-api.md`,
+`DECISIONS.md` (this entry + the ADR-079 amendment), `future.md`.
+
+**Out of scope:** M6 (`verifyVersion` returns `nil` on a dirty schema, safe only because
+of what gates it today) — noted in `future.md`, not actioned; no live defect currently
+reaches it.

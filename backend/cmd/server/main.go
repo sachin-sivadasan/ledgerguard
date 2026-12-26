@@ -151,6 +151,26 @@ func run() error {
 				// never checked its own schema.
 				return fmt.Errorf("failed to initialize migrator: %w", migratorErr)
 			} else {
+				// I2 (2026-12-26): logged before Up() is invoked, not
+				// after, for the same reason runMigrateOnly logs this —
+				// golang-migrate's Up() takes a Postgres advisory lock
+				// (pg_advisory_lock) before applying anything and blocks on
+				// it INDEFINITELY if another migrator process already holds
+				// it. EVERY role calls Up() here on every normal boot, not
+				// only the one-shot "migrate" compose job: depends_on:
+				// condition: service_completed_successfully only serialises
+				// the DEPLOY case, where every role service waits on that
+				// job's own Up() to finish first. It does nothing for a
+				// replica started afterwards — `docker compose --scale
+				// ledgerguard-api=2`, the exact exercise multi-instance
+				// phase 2 exists to enable — whose new instance calls this
+				// Up() itself, racing whatever else might be migrating.
+				// Against a schema already at ExpectedSchemaVersion this is
+				// a fast no-op; against one a migration is actively
+				// applying to, it blocks on this same lock, silently, like
+				// a hung boot, unless this line says so first.
+				zap.L().Info("waiting for migration lock (pg_advisory_lock held by golang-migrate); " +
+					"this blocks indefinitely if another migrator process holds the lock")
 				migrateErr := migrator.Up()
 				var verifyErr error
 				if migrateErr == nil {

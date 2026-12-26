@@ -56,6 +56,16 @@ catch-up window (the scheduler's `daily_catchup` — see
 `docs/derivations/process-topology.md` ⑥) so at least one real wave runs
 under contention.
 
+**The new `worker` replica calls `migrator.Up()` on its own boot (I2,
+2026-12-26)** — this is not special to `--scale`, every role does this on
+every normal boot, and `depends_on: condition: service_completed_successfully`
+on the `migrate` job only orders a *deploy's* first boot, not a replica added
+afterwards like this one. Against a schema already at the binary's expected
+version it is a fast no-op, which is what you should see here. If instead the
+new replica's logs show "waiting for migration lock (pg_advisory_lock held by
+golang-migrate)" and stay unhealthy, a migration is genuinely in flight
+elsewhere — do not treat it as a hung scale-up.
+
 ### What to read, and where
 
 `/metrics` is mounted on **every role**, gated by the internal key —

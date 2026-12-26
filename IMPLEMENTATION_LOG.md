@@ -6570,3 +6570,74 @@ Files: `deploy/cohost/README.md`, `docs/runbooks/scale-worker-and-api.md`,
 `prompts.md`, `verification.md`, `IMPLEMENTATION_LOG.md`.
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md`.
+
+## Final fix wave for the multi-instance phase 2 whole-branch review (C1, I2, I3, I4) — 2026-12-26
+
+Four independent findings from a whole-branch review of `feat/multi-instance-phase2`
+against BASE `c15c86a`. See `ADR-081` (and the amended `ADR-079` consequences paragraph)
+in `DECISIONS.md` for the full decision record; this entry is the build summary.
+
+**C1 (Critical, docs only).** The service-key rename (`postgres`/`redis`/`api` →
+`ledgerguard-db`/`ledgerguard-redis`/`ledgerguard-api`) makes a plain `up -d` on a box
+still running the pre-rename stack fail on container-name conflict, mid-deploy, with no
+written procedure. Added a "Cutover from the pre-rename stack (ONE-TIME — NOT YET
+PERFORMED)" section to `deploy/cohost/README.md`, placed before the normal deploy steps:
+correct sequence (`down --remove-orphans`, explicitly without `-v`, then `up -d --build`),
+the conflict error text to recognise, before/after `docker volume ls`/`docker ps` checks,
+a data-survives-the-rename paragraph backed by three facts verified against the compose
+file itself (unchanged volume keys, directory-derived project name with no
+`-p`/`COMPOSE_PROJECT_NAME` in any documented command, no top-level `name:` key), the
+`COMPOSE_PROJECT_NAME`-unset caveat, and a note that the section is one-time.
+
+**I2 (Important, docs + code).** Corrected the false "migrations run exactly once per
+deploy instead of N instances each racing migrator.Up() at boot" claim in
+`docker-compose.cohost.yml` and `README.md` §3 — every role still calls `migrator.Up()` on
+every normal boot; `depends_on: condition: service_completed_successfully` only serialises
+the deploy case. Moved the "waiting for migration lock (pg_advisory_lock held by
+golang-migrate)" log line (previously only under `--migrate-only`, in
+`cmd/server/migrate_only.go`) into the normal boot path (`cmd/server/main.go`, inside
+`run()`, immediately before `migrator.Up()`). New AST guard
+`TestNormalBootLogsBeforeMigratorUp` (`cmd/server/migration_log_guard_test.go`) pins that
+the log call's position in `run()` precedes `Up()`'s. Added a matching caveat to
+`docs/runbooks/scale-worker-and-api.md` Step 1 (the `worker=2` scale-up).
+
+**I3 (Important, docs only).** No behaviour change — ADR-079 decision 1 (fail closed on
+Redis errors) is correct as chosen. Documented that the blast radius widened from syncing
+to `AppHandler`'s interactive flows (connect Shopify, list apps), because the limiter
+implementation is selected once at boot and a post-boot Redis blip does not fall back to
+the in-process bucket. Amended in `DECISIONS.md` (ADR-079's own consequences) and noted in
+`future.md` with what an operator would observe.
+
+**I4 (Important, code).** Extended `requireSchedulerOwnsSync` (`cmd/server/roles.go`) with
+a second case: `ROLE=api` without `QUEUE_OWNS_SYNC=true` now refuses to boot, naming
+`QUEUE_OWNS_SYNC`, the same way the existing `ROLE=scheduler` case does — closing a
+crash-loop with no diagnostic (falls through to the legacy `SyncScheduler`, whose
+`Start()` unconditionally errors per ADR-073). Both cases are keyed on the literal role
+value, never a predicate like `ServesHTTP()`/`RunsSchedulers()` that `RoleAll` also
+satisfies — `RoleAll` with the queue off is today's production config and must keep
+booting. `scheduler_sync_guard_test.go`'s table extended to cover `RoleAPI`, plus a
+separately labelled `TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`.
+
+**M6 (not actioned, filed to `future.md`).** `verifyVersion` (`schema_version.go:41`)
+returns `nil` on a dirty schema — safe only because `migrate` exits non-zero and every
+role gates its boot on a successful migration path today; no live defect reaches it.
+
+**Mutations run and reverted** (verbatim in
+`.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`): removing the
+I4 `RoleAPI` case, re-keying the I4 guard onto `ServesHTTP()` (which also catches
+`RoleAll` — the regression case), and removing the I2 pre-`Up()` log line. Each failed its
+corresponding test with the error/failure message recorded in the report; all three
+reverted, `git status --porcelain` confirmed clean before committing.
+
+**Verification (Go).** `go build ./... && go vet ./... && go test ./... -count=1` green
+from `backend/`. 1698 `--- PASS` lines (1696 at BASE + 2 new top-level tests:
+`TestNormalBootLogsBeforeMigratorUp`,
+`TestRoleAllWithQueueOffIsNotRefused_ProductionConfigRegression`), 0 failures.
+
+Files: `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
+`backend/cmd/server/scheduler_sync_guard_test.go`,
+`backend/cmd/server/migration_log_guard_test.go` (new), `deploy/cohost/README.md`,
+`deploy/cohost/docker-compose.cohost.yml`, `docs/runbooks/scale-worker-and-api.md`,
+`DECISIONS.md`, `future.md`, `verification.md`, `prompts.md`, `IMPLEMENTATION_LOG.md`.
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`.

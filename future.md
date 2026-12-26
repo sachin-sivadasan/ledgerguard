@@ -1347,3 +1347,40 @@ Not actioned beyond documenting it: `proxy_next_upstream` has nothing to fail ov
 a single upstream name, and widening the window further (health-checked pool, multiple
 named upstreams) is the same scope as the "no health_check directive" limitation above —
 deferred with it.
+
+## Redis-backed rate limiter fail-closed now covers the interactive api surface, not just sync (2026-12-26, I3)
+
+Known operational characteristic, not a bug to fix: ADR-079 (task 10) moved the Shopify
+Partner API rate limiter to a Redis-shared bucket per org, selected once at boot
+(`main.go:376-386`) and fail-closed on any Redis error (`partner_rate_limiter.go:267`,
+`shopify_partner_client.go:326`). Before that change, the `api` role's `AppHandler` flows
+(connecting a Shopify store, listing apps) used the in-process limiter, which has no Redis
+dependency — a Redis outage only paused syncing. Now those same interactive flows share the
+Redis-backed limiter and fail closed with it, because the choice of limiter is made once at
+boot and does not fall back mid-flight on a later Redis blip.
+
+**What an operator would observe during a Redis outage:** syncing stalls (expected, already
+true before task 10) AND "connect a Shopify store" / "list apps" in the live app starts
+returning errors (new — these previously degraded gracefully through the in-process
+bucket). Not actioned: this is decision 1 of ADR-079 (fail closed) working as chosen: Redis
+is already a hard dependency for syncing (locks, queue, heartbeats), so a per-call fallback
+to the in-process bucket would need its own design (how does it resync with the shared
+bucket when Redis comes back?) and was not part of task 10's scope. Revisit if interactive
+api availability during a Redis outage becomes a real incident rather than a documented
+characteristic.
+
+## M6: `verifyVersion` returns nil on a dirty schema — safe only because of what gates it (2026-12-26)
+
+`schema_version.go:41`'s `verifyVersion` returns `nil` (not a `SchemaBehindError`) when
+`dirty` is true, even though a dirty schema is not actually verified against anything. This
+is safe only as a consequence of two things happening to be true elsewhere, not because the
+function itself is safe in isolation: `migrate` (golang-migrate) exits non-zero on a dirty
+schema, and every role gates its own boot on a successful migration path (either its own
+`migrator.Up()` on normal boot, or the one-shot `migrate` compose job's exit code the
+deploy-time `depends_on: condition: service_completed_successfully` waits on). If a role is
+ever started standalone against an already-dirty schema — outside either of those gates, e.g.
+a manual `go run ./cmd/server` against a database some other process left dirty — it boots
+and serves on that schema, `verifyVersion` having said nothing. Not actioned: no code path in
+this repo currently reaches `VerifyVersion` with `dirty=true` and keeps running past it, so
+there is no live defect to point at, only a latent one. Revisit if a deployment shape is ever
+introduced where a role's boot is not gated on a migration step's own exit status.

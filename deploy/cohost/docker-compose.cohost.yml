@@ -102,9 +102,25 @@ services:
 
   # One-shot migration job: applies migrations to completion and exits.
   # Every service built from this app's source (api, worker, scheduler)
-  # depends_on this with condition: service_completed_successfully, so
-  # migrations run exactly once per deploy instead of N instances each
-  # racing migrator.Up() at boot.
+  # depends_on this with condition: service_completed_successfully.
+  #
+  # Corrected 2026-12-26 (I2): this used to say migrations "run exactly once
+  # per deploy instead of N instances each racing migrator.Up() at boot" —
+  # false as written. depends_on: condition: service_completed_successfully
+  # only serialises the DEPLOY case: it orders this job's own completion
+  # before api/worker/scheduler's first boot in the SAME `up -d`. cmd/server/
+  # main.go still calls migrator.Up() on every normal boot, for every role,
+  # unconditionally — including a replica started afterwards by
+  # `docker compose --scale ledgerguard-api=2` (the exercise this branch
+  # exists to enable; see docs/runbooks/scale-worker-and-api.md), which
+  # calls Up() itself and is not ordered against this job or any other
+  # replica at all. Against a schema already at ExpectedSchemaVersion that
+  # call is a fast no-op (golang-migrate finds nothing to apply); against one
+  # a migration is actively being applied to, it blocks on the same
+  # Postgres pg_advisory_lock golang-migrate takes before applying anything
+  # — silently, unless the replica's own boot log says so (see the
+  # pg_advisory_lock log line immediately before migrator.Up() in
+  # cmd/server/main.go, I2).
   # restart: "no" is deliberate — a one-shot job that restarted forever on
   # a migration failure would never surface as failed; `up -d` would just
   # loop it while every service waiting on service_completed_successfully

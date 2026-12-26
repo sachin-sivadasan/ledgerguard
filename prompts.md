@@ -2781,3 +2781,37 @@ live file.
 See `IMPLEMENTATION_LOG.md` "Task 12 fix 3", `verification.md` "Task 12 fix 3", and
 `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/task-12-fix3-report.md` for the full
 report.
+
+## Final fix wave for the multi-instance phase 2 whole-branch review (2026-12-26)
+
+**Original prompt (abridged):** apply the final fix wave from a whole-branch review of
+`feat/multi-instance-phase2` — four independent findings: C1 (Critical, undocumented and
+failing cutover from the pre-rename compose service keys), I2 (Important, a false "no
+more racing migrator.Up() at boot" claim plus the silent lock-wait behind it), I3
+(Important, record the widened Redis fail-closed blast radius — no behaviour change), I4
+(Important, an asymmetric boot guard: ROLE=scheduler is refused without
+QUEUE_OWNS_SYNC, ROLE=api is not, and crash-loops with no diagnostic). Plus M6 noted to
+`future.md`. Required: stdlib-only mutations with verbatim revert evidence for three
+specific changes, `go build/vet/test` green with the 1696-at-BASE count reported, no
+attribution trailers, full report to a named path in `.superpowers/sdd/...`.
+
+**Executed as:** C1 — added a one-time "Cutover from the pre-rename stack" section to
+`deploy/cohost/README.md` before the normal deploy steps, with the conflict mechanism,
+correct `down --remove-orphans`/`up -d --build` sequence, before/after volume and
+container checks, and a data-survives paragraph backed by three facts verified against
+the compose file (unchanged volume keys, directory-derived project name, no top-level
+`name:`), plus the `COMPOSE_PROJECT_NAME` caveat. I2 — corrected the false claim in
+`docker-compose.cohost.yml`/`README.md` §3, moved the pre-`Up()` "waiting for migration
+lock" log line into the normal boot path in `cmd/server/main.go`, added an AST guard
+test (`TestNormalBootLogsBeforeMigratorUp`) and a caveat to the scaling runbook. I3 —
+amended ADR-079's consequences and `future.md`, no code change. I4 — extended
+`requireSchedulerOwnsSync` in `cmd/server/roles.go` with a `role == RoleAPI` case,
+extended its test table, added a separately-labelled regression test for `ROLE=all`.
+Ran and reverted three mutations (remove the I4 guard; re-key it onto `ServesHTTP()`,
+which also catches `RoleAll`; remove the I2 log line), each failing its corresponding
+test with the recorded message, `git status --porcelain` clean before and after each.
+`go build ./... && go vet ./... && go test ./... -count=1` green: 1698 `--- PASS` lines
+(1696 at BASE + 2 new tests). Logged to `DECISIONS.md` (ADR-081 + amended ADR-079),
+`IMPLEMENTATION_LOG.md`, `verification.md`, `future.md` (I3 note + M6).
+
+Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/final-fix-report.md`.

@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,24 +48,22 @@ import (
 // whose value no longer mentions pg_advisory_lock, is treated as "no match"
 // exactly like a bare literal would be.
 func TestNormalBootLogsBeforeMigratorUp(t *testing.T) {
+	// parser.ParseDir and ast.Package are both deprecated, and staticcheck's
+	// SA1019 fails the build on the latter (it is golangci-lint's default set
+	// and this repo runs it in CI). Parsing the directory's files directly
+	// avoids both and needs no package-level type information: this guard
+	// only reads syntax.
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", nil, 0)
-	if err != nil {
-		t.Fatalf("parse package directory: %v", err)
-	}
-	pkg, ok := pkgs["main"]
-	if !ok {
-		t.Fatalf("found no \"main\" package in the directory; found %v", mapKeys(pkgs))
-	}
+	files := parsePackageFiles(t, fset, ".")
 
-	consts := packageStringConsts(pkg)
+	consts := packageStringConsts(files)
 	if len(consts) == 0 {
 		t.Fatal("found no top-level string constants anywhere in the package — the " +
 			"discovery has drifted and the Ident-resolution path below would be untested")
 	}
 
 	var mainFile *ast.File
-	for name, f := range pkg.Files {
+	for name, f := range files {
 		if strings.HasSuffix(name, "main.go") {
 			mainFile = f
 		}
@@ -87,23 +87,14 @@ func TestNormalBootLogsBeforeMigratorUp(t *testing.T) {
 	}
 }
 
-// mapKeys returns the keys of a string-keyed map, for an error message.
-func mapKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
 // packageStringConsts returns every top-level string constant declared
 // anywhere in pkg, by name, resolved to its literal value. Only plain string
 // literals and "+"-concatenations of them are resolved (the same shape
 // containsStringLit already understands); anything else is skipped rather
 // than guessed at.
-func packageStringConsts(pkg *ast.Package) map[string]string {
+func packageStringConsts(files map[string]*ast.File) map[string]string {
 	consts := map[string]string{}
-	for _, file := range pkg.Files {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
 			if !ok || gen.Tok != token.CONST {
@@ -251,4 +242,38 @@ func containsConstMentioning(expr ast.Expr, consts map[string]string, substr str
 		return false
 	}
 	return strings.Contains(val, substr)
+}
+
+// parsePackageFiles parses every non-test .go file in dir and returns them by
+// path. It replaces parser.ParseDir, which is deprecated and whose
+// map[string]*ast.Package result drags in ast.Package — deprecated too, and
+// a hard CI failure under staticcheck SA1019.
+//
+// Test files are skipped deliberately: this guard asserts about the package's
+// production source, and a constant declared only in a _test.go file must not
+// satisfy it.
+func parsePackageFiles(t *testing.T, fset *token.FileSet, dir string) map[string]*ast.File {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read package directory %q: %v", dir, err)
+	}
+	files := map[string]*ast.File{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		files[path] = f
+	}
+	if len(files) == 0 {
+		t.Fatalf("found no non-test .go files in %q — the discovery has drifted and this "+
+			"guard would check nothing", dir)
+	}
+	return files
 }

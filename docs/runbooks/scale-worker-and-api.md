@@ -59,7 +59,7 @@ under contention.
 ### What to read, and where
 
 `/metrics` is mounted on **every role**, gated by the internal key —
-`router.go:167` for `api`, `health_only.go:71` for the health-only mux
+`router.go:167` for `api`, `health_only.go:70` for the health-only mux
 `worker` and `scheduler` actually run (`ADR-078`, superseded entry). Each
 process scrapes its OWN registry; nothing aggregates across replicas, so
 read EACH worker replica separately.

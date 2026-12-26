@@ -178,11 +178,18 @@ func (r Role) RunsSchedulers() bool {
 //     boot either. The path was deliberately closed, not preserved.
 //
 //   - "today's production configuration" meaning RoleAll with OwnsSync=false.
-//     The live deploy sets QUEUE_ENABLED with a default of true
-//     (docker-compose.cohost.yml, `${QUEUE_ENABLED:-true}`; deploy/.env.example
-//     sets it explicitly), and QUEUE_ENABLED sets BOTH OwnsSync and
-//     RunsWorkers. Production therefore runs RoleAll with OwnsSync=TRUE and
-//     never reaches any of this.
+//     The CURRENTLY RUNNING co-host stack is main's compose, which sets no
+//     ROLE at all and sets QUEUE_ENABLED with a default of true
+//     (`${QUEUE_ENABLED:-true}`; deploy/.env.example sets it explicitly).
+//     QUEUE_ENABLED sets BOTH OwnsSync and RunsWorkers, so the box today runs
+//     RoleAll with OwnsSync=TRUE and never reaches any of this.
+//
+//     Sharpened 2026-12-26 after a reviewer read "production" as THIS
+//     branch's compose and concluded the opposite: after the cutover, none of
+//     this concerns RoleAll either, because HEAD's compose sets ROLE
+//     explicitly on all three services (:199, :315, :384) and no co-host
+//     process parses to RoleAll any more. Both readings are true of different
+//     moments; the word "production" was doing the damage.
 //
 // The exclusion of RoleAll is still right, for a reason neither claim gave:
 // a RoleAll process misconfigured this way already fails loudly, at

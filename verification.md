@@ -1771,7 +1771,7 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `true`), which sets `OwnsSync`, so production is `RoleAll` with `OwnsSync` **true**;
       and `RoleAll` with the queue genuinely off does not boot either, failing at
       `SyncScheduler.Start` (ADR-073). The test pins the guard's scope, not a working
-      configuration.
+      configuration. **Sharpened 2026-12-26:** "production" here means the **currently running** stack — `main`'s compose, which sets no `ROLE` (so `RoleAll`) and `QUEUE_ENABLED` defaulting to true (so `OwnsSync` true). After the cutover this stops concerning `RoleAll` at all: HEAD's compose sets `ROLE` explicitly on all three services, so no co-host process parses to `RoleAll`. A reviewer read the word the second way and reported the correction as wrong; both readings are true of different moments, and the unqualified word was the defect.
 - [x] **M6** — noted in `future.md` (not actioned): `verifyVersion` returns `nil` on a
       dirty schema, safe only because `migrate` exits non-zero and every role gates boot
       on a successful migration path today.

@@ -16,8 +16,23 @@ covered elsewhere and explicitly excluded below.
 >
 > ```bash
 > # on the OLD box, before retiring it
-> cd /opt/ledgerguard && ./scripts/backup/pg-backup.sh
-> # then copy the archive somewhere that is not that box, and verify it:
+> cd /opt/ledgerguard
+>
+> # pg-backup.sh REFUSES to run with BACKUP_REMOTE unset (scripts/backup/pg-backup.sh:108)
+> # — deliberately, because a backup that never leaves the box is how the September 2026
+> # loss happened. .env.example ships it empty, so on an old box it may never have been
+> # set. Check first, at a moment when you can still fix it:
+> grep -E '^BACKUP_REMOTE=' .env
+>
+> # If it is set and reachable:
+> ./scripts/backup/pg-backup.sh
+>
+> # If it is NOT set, do NOT just unset the guard and walk away. Either set BACKUP_REMOTE
+> # to a real destination, or take the local dump explicitly and copy it off yourself:
+> BACKUP_ALLOW_LOCAL_ONLY=1 ./scripts/backup/pg-backup.sh
+> #   ... then scp the archive somewhere that is not this box, before retiring it.
+>
+> # Verify whatever you produced actually restores:
 > ./scripts/backup/restore-check.sh
 > ```
 >
@@ -111,18 +126,29 @@ operator memory").
    `scheduler`). Follow those sections verbatim; nothing about them changes on a fresh
    box.
 
-3. **TLS certificate** — `deploy/cohost/README.md` §4a–4c, the two-phase sequence
-   (append the `listen 80` ACME block → obtain the cert via checkoutmate's certbot
-   container with `--entrypoint certbot` → append the `listen 443 ssl` block). Two-phase
+3. **Collision check and backup — BEFORE you touch checkoutmate's config at all.**
+   `deploy/cohost/README.md` §4d: run the preflight (on a fresh box it answers
+   **FIRST INSTALL**), then the First-install branch's three collision greps (`resolver`,
+   `$lg_api`, `server_name api.ledgerspear.com`) directly against
+   `/opt/checkoutmate/deploy/nginx.conf`, then back up that file with the README's exact
+   `cp ... .bak-$(date +%s)-$$` command. There is no undo otherwise.
+
+   > **The README's section numbers are not its execution order, and that is the trap.**
+   > §4d is printed *after* §4a–4c, but its own text says "run this first, every time,
+   > **before 4a/4c**" (`deploy/cohost/README.md:275`) and the First-install branch ends
+   > with "proceed with 4a–4c above" (`:367`). §4a and §4c each append a block to
+   > checkoutmate's live config and reload it. Doing those before the greps means you have
+   > already modified another product's production nginx twice by the time you check
+   > whether your directives collide with theirs — which is the single risk ADR-082 names
+   > as the accepted cost of co-hosting. **Corrected 2026-12-28:** an earlier version of
+   > this very list had §4a–4c as step 3 and the preflight as step 4, i.e. it instructed
+   > the mutation-before-check order the README exists to prevent.
+
+4. **TLS certificate and the vhost** — now run `deploy/cohost/README.md` §4a–4c in order:
+   append the `listen 80` ACME block → obtain the cert via checkoutmate's certbot
+   container with `--entrypoint certbot` → append the `listen 443 ssl` block. Two-phase
    because the cert cannot be issued until the ACME webroot block is live, and the TLS
    block cannot be appended until the cert exists to reference.
-
-4. **nginx vhost** — `deploy/cohost/README.md` §4d, running the **preflight first** as
-   described above, then the **First install** branch's three collision greps (`resolver`,
-   `$lg_api`, `server_name api.ledgerspear.com`) directly against
-   `/opt/checkoutmate/deploy/nginx.conf`. Back up the live file before any mutation (the
-   README gives the exact `cp ... .bak-$(date +%s)-$$` command) — there is no undo
-   otherwise.
 
 5. **Post-install verification that each role is actually doing its job** — see below.
    `deploy/cohost/README.md` §5 only checks `/health`; that is necessary but not
@@ -155,6 +181,12 @@ curl -s -X POST "https://api.ledgerspear.com/api/v1/sync/enqueue/<appID>?type=fu
 # worker — see deploy/cohost/docker-compose.cohost.yml's comment on why), then read its
 # /metrics (gated by INTERNAL_KEY, same as api):
 docker compose -f deploy/cohost/docker-compose.cohost.yml ps worker
+# NOTE: $INTERNAL_KEY is expanded by YOUR shell, not the container's. Export it first
+# (same value as .env's INTERNAL_KEY) or substitute it inline — unset, the header is sent
+# empty and InternalKeyMiddleware answers 401
+# (backend/internal/interfaces/http/middleware/auth.go:215), which looks like a broken
+# worker rather than a missing variable.
+export INTERNAL_KEY="$(grep -E '^INTERNAL_KEY=' .env | cut -d= -f2-)"
 docker exec <worker-container-name> wget -qO- --header="X-Internal-Key: $INTERNAL_KEY" \
   http://localhost:8080/metrics | grep -E 'full_sync_duration_seconds|partner_api_rate_limit_wait_seconds_total'
 ```
@@ -170,9 +202,16 @@ reuses.
 schedulers, not just holding `/health` open. Use the admin trigger endpoints
 (`backend/cmd/server/admin_triggers.go`), which publish to a Redis queue the scheduler
 role drains — this exercises the real wiring, not a direct function call:
+
+> There is no standalone admin secret to go looking for. The `/admin` surface is gated by
+> `AuthMW` **plus** `RequirePlatformAdmin`
+> (`backend/internal/interfaces/http/middleware/platform_admin.go:20`), so the bearer
+> token is an ordinary **Firebase ID token** belonging to a signed-in user whose email is
+> listed in the `PLATFORM_ADMIN_EMAILS` env var. Sign in to the app as that user and take
+> the token from the session. `INTERNAL_KEY` is a different thing and does not work here.
 ```bash
 curl -s -X POST "https://api.ledgerspear.com/api/v1/admin/sync/daily-catchup?lookback_days=1" \
-  -H "Authorization: Bearer <platform-admin-token>"
+  -H "Authorization: Bearer <firebase-id-token-of-a-PLATFORM_ADMIN_EMAILS-user>"
 # then tail the scheduler's logs for the trigger being picked up and run:
 docker compose -f deploy/cohost/docker-compose.cohost.yml logs scheduler | grep -i "admin trigger ran"
 ```

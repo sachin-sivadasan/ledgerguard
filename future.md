@@ -1384,3 +1384,26 @@ and serves on that schema, `verifyVersion` having said nothing. Not actioned: no
 this repo currently reaches `VerifyVersion` with `dirty=true` and keeps running past it, so
 there is no live defect to point at, only a latent one. Revisit if a deployment shape is ever
 introduced where a role's boot is not gated on a migration step's own exit status.
+
+## `.github/workflows/deploy.yml` — two dead jobs, one live one (noted 2026-12-28)
+
+Kept deliberately until the new Hetzner host exists; **not** a working deploy in the
+meantime. Four jobs:
+
+| Job | State |
+|---|---|
+| `test` | Live, fine. |
+| `deploy` (Hetzner) | **Dead.** SSHes to `/opt/ledgerspear/repo` and restarts systemd units `ledgerspear-api` / `ledgerspear-marketing` — the pre-ADR-043 arrangement decommissioned 2026-07-26. Fails on every push to `main` (currently at `Error: missing server host`, secrets unset). Setting `HETZNER_HOST`/`HETZNER_USER`/`HETZNER_SSH_KEY` would NOT revive it: the new box runs Docker Compose with three role services, not systemd. Every line of the script needs replacing. |
+| `deploy-staging` (GCP Cloud Run) | **Dead.** GCP (`ledgerspear`) was decommissioned in the same July migration and `scripts/gcp-deploy.sh` is retired. Quiet rather than red only because it fires on the `staging` branch. |
+| `deploy-frontend` (Firebase) | **Live and correct** — `frontend-flutter`, Flutter 3.38.7, `--dart-define=API_BASE_URL=https://api.ledgerspear.com`. This is why the file must not be deleted wholesale. |
+
+**Plan when the host is up:** replace the `deploy` job with a `workflow_dispatch` (manual
+button) rather than push-to-`main` auto-deploy. The box is shared with another product's
+production and three role services now restart together, so an unattended deploy that
+goes wrong takes down someone else's site. Flipping to auto-deploy later is cheap;
+unwinding a bad unattended deploy is not. `deploy-staging` can go at the same time —
+there is no staging backend any more (`app.ledgerspear.com` points at the same API as
+production).
+
+**Cost of leaving it as-is:** a red X on every merge to `main`, which trains whoever is
+watching to ignore CI results — the reason this was nearly deleted rather than parked.

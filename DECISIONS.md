@@ -3473,3 +3473,69 @@ no `ROLE` variable, no connection-budget variables, and `api` still pins `contai
 in a way that blocks `--scale`. Choosing co-host for budget does not retire that gap; it
 just means nobody has paid to close it yet. See that runbook's Path B section for the full
 list, verified against the file.
+
+## ADR-083: One error writer, emitting the documented codes — a doc-promise kept, not a breaking change (2026-12-28)
+
+**Decision.** `backend/pkg/apierror` is now the only code in the backend allowed to write
+the HTTP error envelope (`{"error":{"code":"...","message":"..."}}`). It replaces eight
+byte-identical hand-rolled helpers (`writeError`, `writeJSONErrorResponse`, three separate
+`writeJSONError` definitions, `writeExportError`, `writeOnboardingError`,
+`writeFeeError`) that all built the same JSON by hand and all emitted
+`"code": http.StatusText(status)` — `"Not Found"`, `"Unauthorized"` — instead of the
+SCREAMING_SNAKE vocabulary `docs/api/errors.mdx` has published since v1.0.0
+(`NOT_FOUND`, `UNAUTHORIZED`, ...). `apierror.Write` takes an explicit code for the cases
+where one status covers more than one condition a client must tell apart; `WriteStatus`
+derives the documented code from the status via a table (`apierror.statusCodes`) that is
+docs-first by construction — a code is added there only because it was already added to
+`docs/api/errors.mdx`/`openapi.yaml`.
+
+**Why changing a public response field is not a breaking change here.** The ordinary rule
+is that changing what goes out over the wire in a stable field is a breaking change,
+full stop. That rule assumes the old value was the contract. Here it was not: the
+contract — `docs/api/errors.mdx`, published since the v1.0.0 changelog entry — already
+promised `code` would be one of `NOT_FOUND`, `UNAUTHORIZED`, `RATE_LIMITED`,
+`BAD_REQUEST`, `FORBIDDEN`, `INTERNAL_ERROR` (and, after this change, seven more). Every
+handler instead emitted `http.StatusText(status)`. A consumer who wrote their integration
+against the published docs — the only correct way to integrate — was *already* broken;
+their `switch` on `error.code` never matched because the running server never emitted what
+the docs said. Changing the emission to match the docs fixes that consumer; it does not
+break a consumer who was reading the docs correctly, because no such consumer could have
+had working `code`-based branching before this change. The breaking change, if there was
+one, happened when the docs were published without the code ever being written to match —
+this ADR is the correction, not a second break. A consumer who built a workaround keyed to
+the old wrong strings (`"Not Found"`, `"Unauthorized"`) is the one real casualty, and the
+changelog entry (`docs/api/changelog.mdx`) says so explicitly so they can recognise their
+own situation.
+
+**First-party clients are unaffected, and here is why that's provable rather than
+assumed.** The Flutter apps (`frontend-flutter/`, Provider — live; `frontend/app/`, Bloc —
+stale) branch on HTTP **status** and read `error.message`. Neither app reads
+`error.code` anywhere. Since this change holds status and message fixed — **Task 2
+changed only the `code` string, per this plan's Global Constraints; no status code and no
+message text changed across any of the ~493 migrated call-site pairs** — nothing either
+Flutter app does differently before or after this change. This is worth writing down
+because it is the test for whether a *future* envelope change is safe: `code` is not
+load-bearing for either first-party client today, `status` and `message` are, for both.
+A change that touches `status` or `message` needs the scrutiny this one did not.
+
+**The rule going forward: docs-first.** A new error code is added to
+`docs/api/errors.mdx` (and `docs/api/openapi.yaml`) *before* it is added to
+`apierror.statusCodes` or emitted anywhere in the Go backend. This is not just a
+convention — `backend/pkg/apierror/drift_test.go`'s two-way guard enforces the direction:
+`TestDriftGuard_EveryEmittedCodeIsDocumented` fails if the Go side emits a code the docs
+don't have yet, so a backend-first code addition is a build-time failure, not a docs
+backlog item.
+
+**What this costs, accepted knowingly.** The drift guard resolves the status/code
+argument at every call site via `go/ast` — direct `http.StatusXxx` literals, local
+variable assignment, one hop of parameter forwarding, and the `appLookupError` struct-field
+pattern roughly 70 call sites share — and `t.Fatalf`s on any call site it cannot resolve,
+rather than silently skipping it (Task 1's route-comment guard went blind exactly this way
+on a reworded comment; Task 2 was written to fail loud instead, and mutation (d) proved
+it does). The cost is real: an error-writing call site shaped unusually enough that the
+guard can't trace its status argument back to a literal or a resolvable local stops the
+build, even if the emission is actually correct, until someone either reshapes the call
+site into something the guard can resolve or extends the guard's resolution to cover the
+new shape. That friction is deliberate — an emission the guard cannot see is exactly the
+kind of drift this package exists to prevent, so making it a build-time conversation
+instead of a silent gap is the point, not a bug to route around.

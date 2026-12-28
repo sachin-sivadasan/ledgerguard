@@ -2222,3 +2222,11 @@ New package: `backend/pkg/apierror/` (`apierror.go`, `apierror_test.go`,
 - Negative control: `go build ./... && go vet ./... && go test ./... -count=1` from
   `backend/` green, 1728 `--- PASS` lines (verbose), 0 failures — up from 1708 at BASE
   (Task 1's count), the +20 being this package's new subtests.
+
+## API error contract Task 3: record the conformance fix (documentation only, 2026-12-28)
+
+No new tests — this task is `DECISIONS.md` + `docs/api/changelog.mdx` + the pre-commit
+checklist, closing `docs/superpowers/plans/2026-12-28-api-error-contract.md`. Verified
+the existing suite stays green rather than adding to it:
+`go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green, no
+Go files changed by this task.

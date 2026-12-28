@@ -3,6 +3,46 @@ title: 'Changelog'
 description: 'API updates and changes'
 ---
 
+## December 2026
+
+### Error response `code` field now matches this documentation
+
+<Info>
+  Released: December 28, 2026
+</Info>
+
+<Warning>
+  If you wrote code that matches on the old `error.code` values below, read this
+  entry before upgrading — your matches will stop firing.
+</Warning>
+
+Every REST and GraphQL error response's `error.code` field previously returned the
+HTTP status **text** — `"Not Found"`, `"Unauthorized"`, `"Bad Request"`, `"Internal
+Server Error"`, and so on — instead of the constant this page has always documented
+for that status (`NOT_FOUND`, `UNAUTHORIZED`, `BAD_REQUEST`, `INTERNAL_ERROR`). This
+was a bug in the server, not a change to this page: the documented values above are
+unchanged from when they were first published. If you implemented error handling by
+following this page, your code was already not matching the server's actual response
+and this fixes that. If instead you built a workaround keyed to the human-readable
+status text (for example, matching on the literal string `"Not Found"`), that
+workaround will now see the documented constant `NOT_FOUND` and must be updated to
+match on the values in the [Error Reference](/errors) instead.
+
+**What did not change:**
+- The HTTP status code for every error (no response that returned `404` now returns
+  something else, and likewise for every other status).
+- The `error.message` field — identical text to before, for every error path.
+- The response envelope shape (`{"error": {"code": ..., "message": ...}}`).
+
+**What's new:** seven error codes that were already in use for statuses this page
+didn't yet document are now documented, each tied to a status already listed in [HTTP
+Status Codes](/errors#http-status-codes): `PAYMENT_REQUIRED` (402),
+`METHOD_NOT_ALLOWED` (405), `CONFLICT` (409), `GONE` (410), `NOT_IMPLEMENTED` (501),
+`BAD_GATEWAY` (502), `SERVICE_UNAVAILABLE` (503). See the [Error Reference](/errors)
+for the full, current code list.
+
+---
+
 ## February 2024
 
 ### v1.0.0 — Initial Release

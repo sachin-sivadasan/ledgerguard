@@ -2018,3 +2018,31 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `future.md`, `prompts.md`,
       `verification.md` (this entry) updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## API error contract Task 3: record the fix (2026-12-28)
+
+- [x] **Step 1: ADR.** ADR-083 in `DECISIONS.md` — checked the last ADR number
+      (`ADR-082`) first to avoid the duplicate-number renumbering this repo has already
+      paid for once. States the decision (one writer, `backend/pkg/apierror`), why
+      emitting the documented codes is a fix and not a breaking change (the published
+      contract already promised these values — the consumer who followed the docs was
+      already broken), that the first-party Flutter apps are unaffected and why (status
+      + `message`, never `code`), the docs-first rule for adding a new code, and what
+      the drift guard's `t.Fatalf`-on-unresolvable-call-site cost buys.
+- [x] **Step 2: Changelog entry.** `docs/api/changelog.mdx`, dated 2026-12-28 (confirmed
+      via `date +%Y-%m-%d`, not guessed), written for an external consumer: states
+      plainly that `error.code` used to return the HTTP status text and now returns the
+      documented constant, that `message` and the HTTP status are unchanged, and that
+      seven more codes are newly documented. Matches the file's existing entry format
+      (`##`/`###` headers, `<Info>`/`<Warning>` callouts already used elsewhere in
+      `docs/api/`).
+- [x] **Step 3: Commit.** `docs:`-prefixed, no attribution or session trailer.
+- [x] Pre-commit checklist: `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`
+      (this entry), `prompts.md` all updated.
+- [x] Plan marked complete: all three tasks' steps checked off in
+      `docs/superpowers/plans/2026-12-28-api-error-contract.md`, with a `**Status:**`
+      line naming the commits.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green; no Go files touched by this task, so this run reconfirms the baseline
+      Task 2 left green rather than proving anything new.
+- [x] No attribution/session trailers added to any file or commit message.

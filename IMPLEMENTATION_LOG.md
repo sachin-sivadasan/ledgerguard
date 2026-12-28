@@ -4,6 +4,56 @@ A chronological record of all features implemented with detailed summaries.
 
 ---
 
+## [2026-12-28] Docs: record the error-contract conformance fix (Task 3 of api-error-contract plan, final task)
+
+**Summary:**
+Closes `docs/superpowers/plans/2026-12-28-api-error-contract.md`. No code changes --
+this task records Tasks 1 and 2 (route-comment conformance, then the `apierror`
+consolidation and the documented-vocabulary fix) in `DECISIONS.md` and in the public
+changelog, and runs the repo's pre-commit checklist.
+
+### `DECISIONS.md` -- ADR-083
+
+Checked the last ADR number first (`ADR-082`, 2026-12-28, Hetzner co-host) to avoid the
+duplicate-number renumbering this repo has already had to do once. ADR-083 records:
+one error writer (`backend/pkg/apierror`) replacing eight duplicate helpers; why
+emitting the documented codes is a fix and not a breaking change -- the published
+contract already promised these values, so a consumer who followed `docs/api/errors.mdx`
+was broken before this change and fixed by it, not broken by it; that the first-party
+Flutter apps (live `frontend-flutter/`, stale `frontend/app/`) are unaffected because
+both branch on HTTP status and read `error.message` only, never `error.code`, and
+neither status nor message changed; the going-forward rule that a new code is added to
+`docs/api/` before it is added to `apierror.statusCodes`, which the drift guard enforces
+by failing on the reverse order; and the cost of that guard -- it `t.Fatalf`s on any
+call site whose status/code argument it cannot resolve via `go/ast`, turning an unusual
+emission shape into a build-time conversation rather than letting it drift silently,
+which is the deliberate trade, not an accident.
+
+### `docs/api/changelog.mdx`
+
+Added a December 2026 entry, written for an external API consumer: `error.code`
+previously returned the HTTP status text (`"Not Found"`) and now returns the
+documented constant (`NOT_FOUND`); `message` and the HTTP status are unchanged for
+every error path; seven additional codes (`PAYMENT_REQUIRED`, `METHOD_NOT_ALLOWED`,
+`CONFLICT`, `GONE`, `NOT_IMPLEMENTED`, `BAD_GATEWAY`, `SERVICE_UNAVAILABLE`) are newly
+documented. Flags explicitly that anyone who built a workaround matching the old status
+text needs to update it.
+
+### Plan closed
+
+`docs/superpowers/plans/2026-12-28-api-error-contract.md` -- all three tasks' steps
+checked off (`- [x]`) and a `**Status:**` line added recording completion and the
+commits for each task.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` -- green (no Go files touched by this task; this run reconfirms the baseline
+Task 2 left green). stdlib assertions only; no new tests, since this task is
+documentation-only.
+
+Files: `DECISIONS.md`, `docs/api/changelog.mdx`, `IMPLEMENTATION_LOG.md` (this entry),
+`TEST_PLAN.md`, `verification.md`, `prompts.md`,
+`docs/superpowers/plans/2026-12-28-api-error-contract.md`.
+
 ## [2026-12-28] Fix: HTTP error responses now emit the documented error codes (Task 2 of api-error-contract plan)
 
 **Summary:**

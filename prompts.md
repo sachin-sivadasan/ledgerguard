@@ -2990,3 +2990,34 @@ Full report:
   (this entry).
 - `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green,
   1728 `--- PASS` lines (verbose), 0 failures — up from 1708 at BASE.
+
+## [2026-12-28] API error contract Task 3: record the conformance fix (final task)
+
+**Original:**
+> Implement Task 3 of docs/superpowers/plans/2026-12-28-api-error-contract.md: an ADR
+> in DECISIONS.md, a changelog entry in docs/api/changelog.mdx, and the pre-commit
+> checklist.
+
+**Improved:**
+> Check the last ADR number before choosing one (a duplicate has already happened once
+> in this repo). Write the ADR so it states why changing a public response field is not
+> a breaking change here — the published contract already promised these values — and
+> why the first-party Flutter apps are unaffected (status + message, never code), not
+> just that they are. Write the changelog entry for an external consumer who may have
+> built a workaround against the old `http.StatusText` behaviour, dated with
+> `date +%Y-%m-%d` rather than guessed. Mark the plan itself complete using this repo's
+> own convention rather than inventing one. No attribution or session trailers in the
+> commit.
+
+**Result:**
+- `DECISIONS.md` ADR-083 (next after ADR-082, 2026-12-28 Hetzner co-host — no
+  duplicate).
+- `docs/api/changelog.mdx` December 2026 entry, dated 2026-12-28, stating the old
+  `error.code` behaviour, the fixed behaviour, what's unchanged (`message`, HTTP
+  status), and the 7 newly-documented codes.
+- `docs/superpowers/plans/2026-12-28-api-error-contract.md` — all three tasks' steps
+  checked off, `**Status:**` line added naming the commits for each task.
+- Pre-commit checklist: `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`,
+  `prompts.md` (this entry) updated.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green; no
+  Go files touched.

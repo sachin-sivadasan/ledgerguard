@@ -6823,3 +6823,90 @@ Files: `backend/internal/interfaces/http/router/doc_comment_routes_test.go` (new
 
 Full report:
 `.superpowers/sdd/2026-12-28-api-error-contract/task-1-report.md`.
+
+## Plan: API error-contract conformance — Task 1 fix-review (4 findings)
+
+Fixed four review findings against the Task 1 guard
+(`backend/internal/interfaces/http/router/doc_comment_routes_test.go`).
+
+**Finding 1 (Important) — guard went silent on a reworded comment.**
+`docCommentPattern` is anchored to the start of the comment text; a comment rewritten
+to add a leading word (the reviewer's repro: `// GET /x` → `// Route: GET /x`) stops
+being recognised as a route comment at all and simply vanishes from
+`discoverDocRouteComments`'s output — `TestHandlerDocCommentRoutesMatchRouter` only
+ever checks comments it found, so a dropped one is invisible to it and the suite
+passes clean. Fixed by inverting the discovery direction instead of widening the
+regex (a wider pattern has the same hole one rewording further out): added
+`TestEveryRoutedHandlerHasDocComment`, which starts from the 135 distinct handler keys
+`router.go`'s `New()` actually routes to and requires at least `minDocumentedRoutedHandlers`
+(119, the number of those routes that resolve to a recognised comment today — the
+other 16 are bare `http.HandlerFunc` Config fields or handler methods legitimately
+never annotated) to still resolve to one. A reworded comment now drops the count below
+119 and `t.Fatalf`s naming the shortfall and the full list of now-uncommented routed
+handlers. The original comment→route check (`TestHandlerDocCommentRoutesMatchRouter`)
+is kept — both directions matter; this new test only covers the direction it couldn't.
+
+**Finding 2 (Important) — guard's own header misdescribed its implementation.** The
+header claimed the handler key "lines up with the handler doc comment's key without
+needing to read the Config struct at all." False: `discoverConfigFieldTypes` and
+`resolveFieldType` always resolve through the parsed `Config` struct, precisely
+because `LedgerReconReportHandler *handler.LedgerReconciliationReportHandler` breaks
+the field-name/type-name convention — the false positive the guard had to fix in
+itself during Task 1 (see the `LedgerReconReportHandler` note in the Task 1 log entry
+above). Rewrote the header to say what the code does and why Config must be read,
+naming that handler as the reason, with a dated correction line in the repo's usual
+style.
+
+**Finding 3 (Minor) — latent false positives from unhandled route shapes.** Today's
+`router.go` has no `chi.Mount`, no route group built via a helper function, and no
+path built from a non-literal other than the one resolved package constant
+(`lgmw.WebhookTokenURLParam`), so the walk handles everything real — but it previously
+handled an unsupported shape by silently doing nothing, which would make a real route
+comment start failing as "no route calls X" the day one is added (a false positive,
+the way guards get deleted). Added a header note naming exactly which shapes the walk
+understands. Then went further than "note it" where cheap: `handleCall` now detects
+`r.Mount(...)`, `r.Route(...)` whose body isn't an inline `func(r chi.Router){}`
+literal (nor `nil`), and `r.Group(...)` likewise, and records each as unsupported;
+`discoverRouterRoutes` `t.Fatalf`s naming the call site instead of returning a route
+set that silently omits what that call would have added. Verified by temporarily
+inserting `r.Mount("/zzz-test-mount", http.NotFoundHandler())` into `router.go` — both
+router tests failed, naming `router.go:217: r.Mount(...)`; reverted.
+
+**Finding 4 (Minor) — self-identified postponed items never logged.** Task 1's own
+report called the dead `internal/revenue_api/interfaces/http/router/router.go` and the
+two unwired handlers (`SubscriptionHandler.GetDetail`, `WebhookHandler.GetStats`)
+"worth a future.md entry" and then no entry was written, violating CLAUDE.md Rule 1.
+Added both to `future.md`: the dead router's path-prefix and param-name divergence
+from the live router and the risk of someone wiring it in believing it's the public
+API; the two handlers' complete lack of callers and the finish-or-delete decision they
+need.
+
+**Required mutations (each reverted, `git status --porcelain` clean before commit):**
+1. Prefixed `subscription_status_handler.go:23`'s comment with `Route: ` (the
+   reviewer's exact repro) → `TestEveryRoutedHandlerHasDocComment` FAILed: "only 118 of
+   135 distinct routed handlers carry a recognised doc comment... below the floor of
+   119", naming `SubscriptionStatusHandler.GetByGID` in the missing list — a missing
+   comment for a routed handler, not a parse error.
+   `TestHandlerDocCommentRoutesMatchRouter` stayed green on its own, confirming this
+   was exactly the hole Finding 1 described.
+2. Reverted `api_key_handler.go:45`'s comment to the old wrong path (`POST
+   /v1/api-keys`) → `TestHandlerDocCommentRoutesMatchRouter` FAILed, naming
+   `api_key_handler.go:45` and the correct path `/api/v1/api-keys`.
+3. Changed `router.go`'s `r.Get("/", cfg.APIKeyHandler.List)` to `r.Get("/list", ...)`
+   → `TestHandlerDocCommentRoutesMatchRouter` FAILed, naming
+   `api_key_handler.go:104` and the now-wrong mounted path `/api/v1/api-keys/list`.
+4. Negative control: unmodified tree — both tests pass. Separately confirmed the
+   vacuous-pass guard still fires: replaced `docCommentPattern` with a pattern that
+   matches nothing → both tests `t.Fatalf`ed with "discovered zero \"// METHOD /path\"
+   doc comments in the handler packages — discovery has drifted and this guard would
+   pass vacuously." Reverted.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green, 1708 `--- PASS` lines (verbose run, including subtests), 0
+failures. stdlib assertions only.
+
+Files: `backend/internal/interfaces/http/router/doc_comment_routes_test.go`,
+`future.md`, `verification.md`, `prompts.md`, `IMPLEMENTATION_LOG.md` (this entry).
+
+Full report:
+`.superpowers/sdd/2026-12-28-api-error-contract/task-1-fix1-report.md`.

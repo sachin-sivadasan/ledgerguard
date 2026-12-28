@@ -1910,3 +1910,44 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `prompts.md`, `verification.md` (this
       entry) updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Plan: API error-contract conformance — Task 1 fix-review (4 findings)
+**Date:** 2026-12-28
+
+- [x] Finding 1: inverted discovery direction — `TestEveryRoutedHandlerHasDocComment`
+      derives the expected set from `router.go`'s routes (135 distinct handler keys),
+      not from the comments, and `t.Fatalf`s if fewer than `minDocumentedRoutedHandlers`
+      (119) still resolve to a recognised comment. Kept the original comment→route
+      check (`TestHandlerDocCommentRoutesMatchRouter`) alongside it.
+- [x] Finding 2: rewrote the guard's own header comment to describe what the code
+      actually does (resolves handler keys through the parsed `Config` struct) and why
+      (the `LedgerReconReportHandler` field/type-name exception), with a dated
+      correction line.
+- [x] Finding 3: documented which AST shapes the walk understands; made `handleCall`
+      detect `r.Mount(...)` and any `r.Route`/`r.Group` whose body isn't an inline
+      `func(r chi.Router){}` literal (or `nil`) and record it as unsupported, so
+      `discoverRouterRoutes` fails loudly instead of silently omitting the route.
+      Verified live with a temporary `r.Mount(...)` insertion — both router tests
+      failed naming the exact `router.go` line; reverted.
+- [x] Finding 4: logged the dead `revenue_api` router and the two unwired handlers
+      (`SubscriptionHandler.GetDetail`, `WebhookHandler.GetStats`) to `future.md`,
+      per CLAUDE.md Rule 1.
+- [x] **Mutation 1 (decisive):** prefixed a route comment with `Route: ` (reviewer's
+      exact repro) → `TestEveryRoutedHandlerHasDocComment` FAILed naming
+      `SubscriptionStatusHandler.GetByGID` as newly uncommented and the count dropping
+      below the floor; `TestHandlerDocCommentRoutesMatchRouter` stayed green on its
+      own, confirming the original hole. Reverted.
+- [x] **Mutation 2:** reverted a corrected comment to its old wrong path → FAILed,
+      naming file:line and the correct path. Reverted.
+- [x] **Mutation 3:** changed a route in `router.go` so it no longer matches a correct
+      comment → FAILed, naming file:line and the now-wrong mounted path. Reverted.
+- [x] **Mutation 4 (negative control):** unmodified tree passes; separately confirmed
+      the guard still `t.Fatalf`s on an empty discovered-comments set (temporarily
+      replaced `docCommentPattern` with a non-matching pattern). Reverted.
+- [x] `git status --porcelain` clean before committing (checked after every revert and
+      immediately before commit).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, 1708 `--- PASS` lines (verbose), 0 failures. stdlib assertions only.
+- [x] `IMPLEMENTATION_LOG.md`, `future.md`, `prompts.md`, `verification.md` (this
+      entry) updated.
+- [x] No attribution/session trailers added to any file or commit message.

@@ -1407,3 +1407,36 @@ production).
 
 **Cost of leaving it as-is:** a red X on every merge to `main`, which trains whoever is
 watching to ignore CI results — the reason this was nearly deleted rather than parked.
+
+## Dead `revenue_api` router + two unwired handlers — logged after Task 1 review (2026-12-28)
+
+Self-identified during `docs/superpowers/plans/2026-12-28-api-error-contract.md` Task 1
+and its fix-review, then never actually logged (CLAUDE.md Rule 1 violation, corrected
+here).
+
+**Dead router:** `backend/internal/revenue_api/interfaces/http/router/router.go` is never
+constructed anywhere in the repo — confirmed by grep: `cmd/server/main.go` is the only
+caller of `router.New` (the LIVE package, `internal/interfaces/http/router`), and nothing
+calls `revenue_api/interfaces/http/router.New`. It is not dead *inert* code, though: it
+mounts some of the SAME handler methods the live router also mounts —
+`APIKeyHandler.Create/List/Revoke`, `SubscriptionStatusHandler`, `UsageStatusHandler` —
+under a **different path prefix** (`/v1/...` instead of the live `/api/v1/...`), and at
+least one path param spells itself differently (`{keyID}` there vs. `{id}` in the live
+router). Risk: someone wires `revenue_api/.../router.New` into `main.go` believing it is
+"the" revenue API router (the name and the Config shape both invite that reading), and
+ships a second, incompatible path surface for the same handlers with no warning that the
+live one already exists under different paths. Decision needed: delete it, or finish
+wiring it in as an intentional second surface with its own doc/changelog entry — not leave
+it as an unreferenced file that looks live.
+
+**Two unwired handler methods**, found while building the Task 1 router-vs-doc-comment
+guard — they compile, have no route anywhere (live or dead router), and so can never be
+exercised by an HTTP request in this codebase:
+- `SubscriptionHandler.GetDetail`
+- `WebhookHandler.GetStats`
+
+Decision needed for each: finish wiring it to a route (and give it a doc comment the
+Task 1 guard can then check), or delete it. An annotation ("TODO: wire this up") is not
+an acceptable third option — it leaves dead code indistinguishable from live code to
+anyone reading the handler file, which is exactly the ambiguity the dead router above
+also creates.

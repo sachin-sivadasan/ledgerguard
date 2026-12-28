@@ -23,14 +23,46 @@
 // each r.<Method>(path, handlerExpr) / r.With(...).<Method>(path,
 // handlerExpr) / r.Method("VERB", path, handlerExpr) records one route
 // keyed by the handler expression's last two selector segments
-// ("<FieldName>.<MethodName>", e.g. "APIKeyHandler.Create") — which, by this
-// codebase's own convention, is also how every Config field is named after
-// its handler's type, so it lines up with the handler doc comment's
-// "<ReceiverType>.<FuncName>" key without needing to read the Config struct
-// at all.
+// ("<FieldName>.<MethodName>", e.g. "APIKeyHandler.Create").
+//
+// That field-name key is then resolved to its real TYPE name via the
+// Config struct, parsed separately by discoverConfigFieldTypes — it is NOT
+// assumed to equal the type name, even though for almost every field it
+// does. One field breaks that convention on purpose:
+// `LedgerReconReportHandler *handler.LedgerReconciliationReportHandler`.
+// Without reading Config, this guard would key that route as
+// "LedgerReconReportHandler.X" while the handler file's doc comment is
+// keyed as "LedgerReconciliationReportHandler.X" (the receiver's real
+// type), and they would never line up — a false positive this guard had to
+// fix in itself during development, which is the reason Config is parsed
+// at all rather than taking the two-segment selector text at face value.
+//
+// Corrected 2026-12-28 (review finding 2). This header previously claimed
+// the field-name key "lines up with the handler doc comment's key without
+// needing to read the Config struct at all" — stated as the codebase's
+// naming convention holding universally. It does not: `discoverConfigFieldTypes`
+// and `resolveFieldType` exist specifically because it doesn't, and
+// `LedgerReconReportHandler` is the counterexample that forced them in.
+//
+// AST shapes this walk understands, and what happens otherwise: a route
+// body given as an inline `func(r chi.Router) {...}` literal to `Route`/
+// `Group`; a path built from a string literal, "+"-concatenated literals,
+// or a package-qualified constant resolved by reading that package's
+// source (the only such case today is `lgmw.WebhookTokenURLParam`); and
+// r.Method/r.Get/r.Post/etc. with a literal verb and a `<field>.<method>`
+// handler selector. There is no `chi.Mount`, no route group built by
+// calling out to a helper function instead of an inline literal, and no
+// path built from anything else, anywhere in today's router.go, so this
+// walker has never had to handle them. If one of those shapes is added,
+// `handleCall` now records it as unsupported and `discoverRouterRoutes`
+// `t.Fatalf`s naming the call site, rather than silently omitting the
+// route it would have produced — a walk that goes quiet on an unfamiliar
+// shape is exactly the failure mode the rest of this file exists to avoid
+// (review finding 3).
 package router
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -38,6 +70,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -125,6 +158,82 @@ func TestHandlerDocCommentRoutesMatchRouter(t *testing.T) {
 					c.file, c.line, c.method+" "+c.path, c.handlerKey, c.method, sameMethodPaths, c.path)
 			}
 		}
+	}
+}
+
+// minDocumentedRoutedHandlers pins the floor for
+// TestEveryRoutedHandlerHasDocComment below (review finding 1): at this
+// commit, router.go's New() registers 135 distinct routed handler keys,
+// and 119 of them carry a recognised "// METHOD /path" doc comment that
+// TestHandlerDocCommentRoutesMatchRouter above can see and check. The
+// other 16 (e.g. bare http.HandlerFunc Config fields like cfg.ChatHandler,
+// and a handful of handler methods that were never annotated) legitimately
+// have no route comment today, and this plan task is not the place to
+// write 16 new ones.
+//
+// What this constant protects against is not "every handler has a
+// comment" but "the comment count never goes DOWN without someone
+// noticing" — which is exactly the hole the reviewer found: rewording a
+// comment's leading text (e.g. "GET /x" -> "Route: GET /x") makes
+// discoverDocRouteComments stop recognising it, so it silently drops out
+// of the "has one today" set instead of failing. Because
+// TestHandlerDocCommentRoutesMatchRouter only ever checks comments it
+// found, that drop is invisible to it. This test instead starts from the
+// ROUTES (routes always exist; a route can't quietly rename itself the way
+// a comment can) and requires that at least this many of them still
+// resolve to a recognised comment. Raise this number freely when a
+// missing comment is added for one of the 16; never lower it to make a
+// regression pass — that is the one thing this guard exists to catch.
+const minDocumentedRoutedHandlers = 119
+
+// TestEveryRoutedHandlerHasDocComment is the comment discovery direction
+// TestHandlerDocCommentRoutesMatchRouter does not cover: it starts from
+// the routes the live router registers, not from the doc comments found,
+// so a route whose comment was reworded into something docCommentPattern
+// no longer recognises shows up as a routed handler with NO matching
+// comment — a failure — instead of simply not appearing in either test's
+// input at all.
+func TestEveryRoutedHandlerHasDocComment(t *testing.T) {
+	routes := discoverRouterRoutes(t)
+	if len(routes) == 0 {
+		t.Fatalf("discovered zero routes from router.New() — route discovery has drifted and this guard would pass vacuously")
+	}
+
+	comments := discoverDocRouteComments(t, []string{
+		"../handler",
+		"../../../revenue_api/interfaces/http/handler",
+	})
+	if len(comments) == 0 {
+		t.Fatalf("discovered zero \"// METHOD /path\" doc comments in the handler packages — discovery has drifted and this guard would pass vacuously")
+	}
+
+	commentedKeys := map[string]bool{}
+	for _, c := range comments {
+		commentedKeys[c.handlerKey] = true
+	}
+
+	routedKeys := map[string]bool{}
+	for _, r := range routes {
+		routedKeys[r.handlerKey] = true
+	}
+
+	documented := 0
+	var missing []string
+	for k := range routedKeys {
+		if commentedKeys[k] {
+			documented++
+		} else {
+			missing = append(missing, k)
+		}
+	}
+	sort.Strings(missing)
+
+	if documented < minDocumentedRoutedHandlers {
+		t.Fatalf("only %d of %d distinct routed handlers carry a recognised doc comment, below the floor of %d — "+
+			"a route comment was very likely reworded or deleted rather than legitimately never written "+
+			"(docCommentPattern is anchored at the start of the comment text, so any leading prefix drops it "+
+			"out unnoticed); routed handlers currently with no recognised comment: %v",
+			documented, len(routedKeys), minDocumentedRoutedHandlers, missing)
 	}
 }
 
@@ -287,11 +396,16 @@ func discoverRouterRoutes(t *testing.T) []routeEntry {
 	fieldTypes := discoverConfigFieldTypes(t, f)
 
 	w := &routeWalker{
+		fset:        fset,
 		importMap:   importMap,
 		constsCache: map[string]map[string]string{},
 		fieldTypes:  fieldTypes,
 	}
 	w.walk("", newFn.Body.List)
+	if len(w.unsupported) > 0 {
+		t.Fatalf("router.go uses a route-registration shape this walk does not understand (review finding 3 — fail loudly instead of silently omitting the route):\n%s",
+			strings.Join(w.unsupported, "\n"))
+	}
 	return w.routes
 }
 
@@ -358,6 +472,12 @@ type routeWalker struct {
 	importMap   map[string]string
 	constsCache map[string]map[string]string
 	fieldTypes  map[string]string
+	fset        *token.FileSet
+	// unsupported collects a message per call site whose shape this walk
+	// does not know how to interpret (see handleCall). Non-empty means
+	// discoverRouterRoutes must fail loudly instead of returning a route
+	// set that silently omits whatever that call site would have added.
+	unsupported []string
 }
 
 var httpMethods = map[string]bool{
@@ -397,6 +517,8 @@ func (w *routeWalker) handleCall(prefix string, call *ast.CallExpr) {
 	method := sel.Sel.Name
 
 	switch {
+	case method == "Mount":
+		w.flagUnsupported(call, "r.Mount(...) — this walk has no case for Mount; the routes it mounts would be silently omitted")
 	case method == "Route":
 		if len(call.Args) != 2 {
 			return
@@ -404,17 +526,27 @@ func (w *routeWalker) handleCall(prefix string, call *ast.CallExpr) {
 		sub := w.resolveStringExpr(call.Args[0])
 		if lit, ok := call.Args[1].(*ast.FuncLit); ok {
 			w.walk(joinPath(prefix, sub), lit.Body.List)
+			return
 		}
+		if isNilIdent(call.Args[1]) {
+			return
+		}
+		w.flagUnsupported(call, "r.Route(...) whose body is not an inline func(r chi.Router) literal — likely a route group built via a helper function, which this walk does not follow")
 	case method == "Group":
 		if len(call.Args) != 1 {
 			return
 		}
 		if lit, ok := call.Args[0].(*ast.FuncLit); ok {
 			w.walk(prefix, lit.Body.List)
+			return
 		}
-		// Group(nil): no nested body — later calls on the returned
-		// router are just further statements in the same block,
-		// already covered by the enclosing walk().
+		if isNilIdent(call.Args[0]) {
+			// Group(nil): no nested body — later calls on the returned
+			// router are just further statements in the same block,
+			// already covered by the enclosing walk().
+			return
+		}
+		w.flagUnsupported(call, "r.Group(...) whose argument is neither nil nor an inline func(r chi.Router) literal — this walk does not follow it")
 	case httpMethods[method]:
 		if len(call.Args) != 2 {
 			return
@@ -445,11 +577,26 @@ func (w *routeWalker) handleCall(prefix string, call *ast.CallExpr) {
 			handlerKey: key,
 		})
 	}
-	// Use, Handle, HandleFunc, Mount, NotFound, With (as an outer call —
-	// it never is; With is always the receiver of a further chained
-	// call, which arrives here already as that call's Fun.X) are all
+	// Use, Handle, HandleFunc, NotFound, With (as an outer call — it
+	// never is; With is always the receiver of a further chained call,
+	// which arrives here already as that call's Fun.X) are all
 	// deliberately ignored: none of them carry a "<Field>.<Method>" doc
-	// comment to check against.
+	// comment to check against. Mount is handled above, not ignored.
+}
+
+// isNilIdent reports whether expr is the bare identifier "nil".
+func isNilIdent(expr ast.Expr) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == "nil"
+}
+
+// flagUnsupported records a route-registration shape handleCall does not
+// know how to interpret, with the call site's position, so
+// discoverRouterRoutes can fail loudly instead of returning a route set
+// that silently omits whatever this call would have added.
+func (w *routeWalker) flagUnsupported(call *ast.CallExpr, reason string) {
+	pos := w.fset.Position(call.Pos())
+	w.unsupported = append(w.unsupported, fmt.Sprintf("%s:%d: %s", pos.Filename, pos.Line, reason))
 }
 
 // joinPath concatenates a route prefix and a sub-path and normalizes the

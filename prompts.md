@@ -2923,3 +2923,33 @@ repo-owner instruction.
 
 Full report:
 `.superpowers/sdd/2026-12-28-api-error-contract/task-1-report.md`.
+
+### [2026-12-28] Fix four review findings on Task 1's route-comment guard
+
+**Original:**
+> Fix four review findings on Task 1 of the API error-contract plan: (1) the guard
+> goes silent when a doc comment is reworded, because the match pattern is anchored at
+> the comment's start and a dropped comment just vanishes rather than failing; (2) the
+> guard's own header comment claims it never needs to read the Config struct, which is
+> false; (3) the AST walk has no case for shapes not present today (`chi.Mount`, a
+> route group built via helper function) and would silently miss them if added later;
+> (4) two self-identified postponed items (a dead router, two unwired handlers) were
+> never logged to future.md as CLAUDE.md requires.
+
+**Improved:**
+> Same four findings, executed with: mutation-tested proof for each (the decisive one
+> being the reviewer's exact `Route: ` prefix repro), each mutation reverted with
+> `git status --porcelain` confirmed clean; Finding 1 fixed by inverting discovery
+> direction (derive the required set from the routes, with a numeric floor that can
+> only be raised) rather than widening the regex; Finding 3 fixed, not just noted,
+> where cheap (fail loudly on `Mount` / non-literal route bodies instead of silently
+> omitting them); no attribution/session trailers in the commit.
+
+**Result:**
+- Files changed: `backend/internal/interfaces/http/router/doc_comment_routes_test.go`,
+  `future.md`, `IMPLEMENTATION_LOG.md`, `verification.md`, `prompts.md` (this entry).
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green,
+  1708 `--- PASS` lines (verbose), 0 failures.
+
+Full report:
+`.superpowers/sdd/2026-12-28-api-error-contract/task-1-fix1-report.md`.

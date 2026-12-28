@@ -114,3 +114,33 @@ func TestNewOpenAIClient_CustomModel(t *testing.T) {
 		t.Errorf("expected model gpt-4o-mini, got %s", client.model)
 	}
 }
+
+// TestBuildCreateRequest_MaxTokensReachesProvider proves the per-completion spend cap
+// (chat.ChatCompletionRequest.MaxTokens, set by internal/chat.Handler on every
+// iteration of its tool-call loop) actually reaches the outgoing OpenAI request, not
+// just the provider-agnostic struct. Without this, the cap could exist on the wire
+// type and still never be read by the one implementation that talks to a real model.
+func TestBuildCreateRequest_MaxTokensReachesProvider(t *testing.T) {
+	createReq := buildCreateRequest("gpt-4o", chat.ChatCompletionRequest{
+		Messages:  []chat.ChatMessage{{Role: "user", Content: "hi"}},
+		MaxTokens: 256,
+	})
+
+	if createReq.MaxTokens != 256 {
+		t.Fatalf("GUARD FAILED TO DISCOVER ITS SUBJECT: MaxTokens = %d, want 256 — the "+
+			"cap did not reach the OpenAI request", createReq.MaxTokens)
+	}
+}
+
+// TestBuildCreateRequest_ZeroMaxTokensLeavesProviderDefault proves a zero/unset cap is
+// left alone (provider default) rather than being sent as a literal 0, which OpenAI's
+// API would treat as "generate nothing."
+func TestBuildCreateRequest_ZeroMaxTokensLeavesProviderDefault(t *testing.T) {
+	createReq := buildCreateRequest("gpt-4o", chat.ChatCompletionRequest{
+		Messages: []chat.ChatMessage{{Role: "user", Content: "hi"}},
+	})
+
+	if createReq.MaxTokens != 0 {
+		t.Fatalf("expected MaxTokens left at 0 (provider default) when not set, got %d", createReq.MaxTokens)
+	}
+}

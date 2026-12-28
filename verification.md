@@ -2046,3 +2046,65 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       green; no Go files touched by this task, so this run reconfirms the baseline
       Task 2 left green rather than proving anything new.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Chat AI-spend cap: rate limit + max-tokens (2026-12-28)
+
+- [x] Per-user, fleet-wide (Redis) rate limit on `POST /api/v1/chat` only
+      (`ChatRateLimiter`, default 20 req / 10 min, configurable via
+      `config.ChatConfig` / `CHAT_RATE_LIMIT_PER_USER` / `CHAT_RATE_LIMIT_WINDOW_SECONDS`).
+      Fails CLOSED on a store error, deliberately opposite ADR-079's Partner API
+      limiter, reasoning stated in code and in ADR-084.
+- [x] Per-call max-tokens cap (`ChatCompletionRequest.MaxTokens`, default 1024 via
+      `config.ChatConfig.MaxTokens` / `CHAT_MAX_TOKENS`), applied on every
+      `maxToolIterations` loop iteration, reaching every `AIClient` implementation
+      (provider-agnostic field) — currently only `OpenAIClient`, mapped via
+      `buildCreateRequest`.
+- [x] Reused `RateLimitStore`/`RedisRateLimitStore` (no reimplementation) — via a
+      locally-declared, structurally-identical `ChatRateLimitStore` interface to avoid
+      an import cycle through `internal/infrastructure/persistence` (documented in
+      `chat_rate_limiter.go`'s doc comment and ADR-084).
+- [x] Test proves the limit fires through the REAL router + REAL AuthMW, not a
+      handler called directly and not the limiter in isolation:
+      `TestChatRoute_PerUserRateLimit_FiresOnTheRealRoute`.
+- [x] Per-user isolation proven: `TestChatRoute_PerUserRateLimit_IsPerUser`.
+- [x] Fleet-wide sharing across two "instances" on one `miniredis` proven:
+      `TestChatRoute_RateLimit_SharesBudgetAcrossInstances`.
+- [x] Max-tokens reaching the provider proven without a network call:
+      `TestBuildCreateRequest_MaxTokensReachesProvider`,
+      `TestHandleChat_MaxTokensReachesProvider`,
+      `TestHandleChat_SetMaxTokensOverridesDefault`.
+- [x] **Mutation 1** — removed `ChatRateLimiterMW` from the `/chat` route
+      (`router.go`'s chat block reverted to the pre-fix shape, no sub-group, no
+      `cfg.ChatRateLimiterMW` use):
+      `TestChatRoute_PerUserRateLimit_FiresOnTheRealRoute` FAILed —
+      `chat_rate_limit_test.go:153: request 4 (over limit): status = 200, want 429`.
+      `TestChatRoute_PerUserRateLimit_IsPerUser` FAILed —
+      `chat_rate_limit_test.go:180: userA over-limit request: status = 200, want 429`.
+      `TestChatRoute_RateLimit_SharesBudgetAcrossInstances` FAILed — "GUARD FAILED TO
+      DISCOVER ITS SUBJECT: instance B answered 200 for a user whose budget instance A
+      already exhausted...". Reverted; `go test ./internal/interfaces/http/router/...
+      -run TestChatRoute` green again afterward.
+- [x] **Mutation 2 (the one that matters)** — swapped `middleware.NewChatRateLimiter`
+      for `revenueMiddleware.NewRateLimiter` (the existing API-key limiter) as the
+      middleware mounted on the chat route in
+      `TestChatRoute_PerUserRateLimit_FiresOnTheRealRoute`, everything else unchanged
+      (same `miniredis`, same store, same limit=3):
+      `chat_rate_limit_test.go:154: request 4 (over limit): status = 200, want 429` —
+      FAILed. This proves the test catches the silently-no-op version (the API-key
+      limiter reads `APIKeyFromContext`, which Firebase-authed chat callers never set,
+      so it lets every request through regardless of limit) rather than merely
+      confirming "a middleware is mounted." Reverted; confirmed green again.
+- [x] **Mutation 3** — removed `MaxTokens: h.maxTokens` from the
+      `ChatCompletionRequest` the handler builds in `handler.go`'s loop:
+      `TestHandleChat_MaxTokensReachesProvider` FAILed — "GUARD FAILED TO DISCOVER ITS
+      SUBJECT: MaxTokens sent to provider = 0, want default 1024". Reverted; `go test
+      ./internal/chat/... -count=1` green again afterward.
+- [x] `git status --porcelain` confirmed clean (only the intended fix files) before
+      each mutation and again before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, 1736 `=== RUN` lines (verbose, including subtests; baseline was 1728),
+      0 failures. stdlib assertions only, no new external dependency (`miniredis`,
+      `go-redis`, `uuid` were all already in use in this repo).
+- [x] `DECISIONS.md` (ADR-084), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`,
+      `future.md` updated.
+- [x] No attribution/session trailers added to any file or commit message.

@@ -18,6 +18,7 @@ type Config struct {
 	Shopify    ShopifyConfig    `yaml:"shopify"`
 	Encryption EncryptionConfig `yaml:"encryption"`
 	OpenAI     OpenAIConfig     `yaml:"openai"`
+	Chat       ChatConfig       `yaml:"chat"`
 	Razorpay   RazorpayConfig   `yaml:"razorpay"`
 	Redis      RedisConfig      `yaml:"redis"`
 	Queue      QueueConfig      `yaml:"queue"`
@@ -119,6 +120,20 @@ type OpenAIConfig struct {
 	Model  string `yaml:"model"` // default "gpt-4o"
 }
 
+// ChatConfig bounds the AI spend exposure on POST /api/v1/chat (see
+// internal/chat/handler.go and internal/interfaces/http/middleware/chat_rate_limiter.go).
+// Two independent bounds, both configurable rather than hardcoded:
+//   - RateLimitPerUser / RateLimitWindowSeconds: how many chat requests one
+//     authenticated user may issue per window, enforced fleet-wide via Redis.
+//   - MaxTokens: the completion-size cap sent to the AI provider on every call,
+//     including every iteration of the tool-call loop (maxToolIterations bounds the
+//     COUNT of paid calls; this bounds the SIZE of each one).
+type ChatConfig struct {
+	RateLimitPerUser       int `yaml:"rate_limit_per_user"`       // default 20
+	RateLimitWindowSeconds int `yaml:"rate_limit_window_seconds"` // default 600 (10 min)
+	MaxTokens              int `yaml:"max_tokens"`                // default 1024
+}
+
 type ServerConfig struct {
 	Port        string `yaml:"port"`
 	InternalKey string `yaml:"internal_key"` // Key for internal service authentication
@@ -204,6 +219,17 @@ func Load(configPath string) (*Config, error) {
 		},
 		OpenAI: OpenAIConfig{
 			Model: "gpt-4o",
+		},
+		Chat: ChatConfig{
+			// 20 requests / 10 minutes: generous enough for an interactive back-and-forth
+			// (a message every ~30s), tight enough to cut off a script hammering the
+			// endpoint at wire speed, each request being up to maxToolIterations (5) paid
+			// model calls. Deliberately not per-minute like the API-key limiter (60/60s) —
+			// that limit is sized for machine-to-machine polling, this one for a human
+			// typing.
+			RateLimitPerUser:       20,
+			RateLimitWindowSeconds: 600,
+			MaxTokens:              1024,
 		},
 		Queue: QueueConfig{
 			Enabled:               false,
@@ -372,6 +398,23 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("OPENAI_MODEL"); v != "" {
 		cfg.OpenAI.Model = v
+	}
+
+	// Chat (AI-spend bounds — see ChatConfig doc comment)
+	if v := os.Getenv("CHAT_RATE_LIMIT_PER_USER"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Chat.RateLimitPerUser = n
+		}
+	}
+	if v := os.Getenv("CHAT_RATE_LIMIT_WINDOW_SECONDS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Chat.RateLimitWindowSeconds = n
+		}
+	}
+	if v := os.Getenv("CHAT_MAX_TOKENS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Chat.MaxTokens = n
+		}
 	}
 
 	// Razorpay

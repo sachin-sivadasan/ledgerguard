@@ -1526,3 +1526,26 @@ path that returns the original response, which is the same shape as
 **The trigger to do it:** the first API consumer that retries a POST, or any write
 endpoint added that is not naturally guarded by resource state the way `EnqueueSync`
 is. Note the implementation is mostly solved — mirror `ClaimSend`.
+
+### Chat conversation-history growth is still an unbounded input-token cost
+
+**The state today (2026-12-28):** `backend/internal/chat/handler.go`'s tool-call loop
+now caps each completion's OUTPUT size (`ChatCompletionRequest.MaxTokens`, ADR-084), and
+`maxToolIterations` (5) caps how many paid calls one request can make. Neither bounds
+INPUT size: every iteration resends the full accumulated message history — the client's
+original `ChatRequest.Messages` plus every assistant/tool message the loop has appended
+so far — and `ChatRequest.Messages` itself has no length or size limit. A client that
+sends a very long conversation (or an adversarial client that pads it) pays in input
+tokens on every one of the up to 5 iterations, growing each time, with nothing in this
+fix bounding that.
+
+**Why deferred:** out of this task's explicit scope ("do not build cost accounting,
+per-tenant budgets, or usage billing"), and the honest fix is one of: (a) cap/validate
+incoming `ChatRequest.Messages` size or count before the loop starts, (b)
+truncate/summarize history once it crosses a token threshold, or (c) a real per-tenant
+token budget tracked across requests — the last of which is exactly the bigger feature
+this task was told not to start.
+
+**The trigger to do it:** the first chat bill driven primarily by prompt (input) tokens
+rather than completion tokens, or a client observed sending unusually large message
+histories.

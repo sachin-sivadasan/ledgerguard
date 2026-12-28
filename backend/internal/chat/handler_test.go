@@ -15,9 +15,13 @@ import (
 type mockAIClient struct {
 	responses []*ChatCompletionResponse
 	callIndex int
+	// gotRequests records every request this client received, so tests can
+	// assert on what the handler actually sent (e.g. MaxTokens).
+	gotRequests []ChatCompletionRequest
 }
 
 func (m *mockAIClient) ChatCompletion(ctx context.Context, req ChatCompletionRequest) (*ChatCompletionResponse, error) {
+	m.gotRequests = append(m.gotRequests, req)
 	if m.callIndex >= len(m.responses) {
 		return &ChatCompletionResponse{Content: "fallback"}, nil
 	}
@@ -124,6 +128,77 @@ func TestHandleChat_ToolCallLoop(t *testing.T) {
 	}
 	if events[len(events)-1].Type != "response" {
 		t.Errorf("expected last event 'response', got '%s'", events[len(events)-1].Type)
+	}
+}
+
+// TestHandleChat_MaxTokensReachesProvider proves the per-completion spend cap set on
+// the Handler is actually sent to the AIClient on every iteration, not just stored.
+// Default (no SetMaxTokens call) must still send defaultMaxCompletionTokens — the cap
+// is on by default, not opt-in.
+func TestHandleChat_MaxTokensReachesProvider(t *testing.T) {
+	reg := NewRegistry()
+	aiProviders := NewAIProviderRegistry("openai")
+	mock := &mockAIClient{
+		responses: []*ChatCompletionResponse{{Content: "ok"}},
+	}
+	aiProviders.Register("openai", mock)
+
+	handler := NewHandler(reg, aiProviders)
+
+	body, _ := json.Marshal(ChatRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.HandleChat(rec, req)
+
+	if len(mock.gotRequests) != 1 {
+		t.Fatalf("expected 1 provider request, got %d", len(mock.gotRequests))
+	}
+	if mock.gotRequests[0].MaxTokens != defaultMaxCompletionTokens {
+		t.Fatalf("GUARD FAILED TO DISCOVER ITS SUBJECT: MaxTokens sent to provider = %d, "+
+			"want default %d", mock.gotRequests[0].MaxTokens, defaultMaxCompletionTokens)
+	}
+}
+
+// TestHandleChat_SetMaxTokensOverridesDefault proves SetMaxTokens actually changes
+// what reaches the provider, including on later iterations of the tool-call loop
+// (where the message history has grown).
+func TestHandleChat_SetMaxTokensOverridesDefault(t *testing.T) {
+	stub := &stubModule{
+		name:   "risk",
+		tools:  []ToolDefinition{{Name: "get_risk_summary", Description: "test"}},
+		result: ToolResult{ToolCallID: "tc-1", Content: `{"ok":true}`},
+	}
+	reg := NewRegistry()
+	reg.Register(stub)
+
+	aiProviders := NewAIProviderRegistry("openai")
+	mock := &mockAIClient{
+		responses: []*ChatCompletionResponse{
+			{ToolCalls: []ToolCallRequest{{ID: "tc-1", Name: "risk__get_risk_summary", Arguments: `{}`}}},
+			{Content: "done"},
+		},
+	}
+	aiProviders.Register("openai", mock)
+
+	handler := NewHandler(reg, aiProviders)
+	handler.SetMaxTokens(64)
+
+	body, _ := json.Marshal(ChatRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.HandleChat(rec, req)
+
+	if len(mock.gotRequests) != 2 {
+		t.Fatalf("expected 2 provider requests (tool loop), got %d", len(mock.gotRequests))
+	}
+	for i, r := range mock.gotRequests {
+		if r.MaxTokens != 64 {
+			t.Errorf("request %d: MaxTokens = %d, want overridden 64", i, r.MaxTokens)
+		}
 	}
 }
 

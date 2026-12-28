@@ -27,21 +27,7 @@ func NewOpenAIClient(apiKey, model string) *OpenAIClient {
 }
 
 func (c *OpenAIClient) ChatCompletion(ctx context.Context, req chat.ChatCompletionRequest) (*chat.ChatCompletionResponse, error) {
-	messages := convertMessages(req.SystemPrompt, req.Messages)
-	tools := convertTools(req.Tools)
-
-	model := req.Model
-	if model == "" {
-		model = c.model
-	}
-
-	createReq := openai.ChatCompletionRequest{
-		Model:    model,
-		Messages: messages,
-	}
-	if len(tools) > 0 {
-		createReq.Tools = tools
-	}
+	createReq := buildCreateRequest(c.model, req)
 
 	resp, err := c.client.CreateChatCompletion(ctx, createReq)
 	if err != nil {
@@ -71,6 +57,32 @@ func (c *OpenAIClient) ChatCompletion(ctx context.Context, req chat.ChatCompleti
 	}
 
 	return result, nil
+}
+
+// buildCreateRequest converts the provider-agnostic request into the go-openai request
+// shape, including the MaxTokens cap (chat.ChatCompletionRequest.MaxTokens — see
+// ai_client.go and handler.go for why that field exists and where it's set). Split out
+// from ChatCompletion so it can be tested without a network call.
+func buildCreateRequest(defaultModel string, req chat.ChatCompletionRequest) openai.ChatCompletionRequest {
+	messages := convertMessages(req.SystemPrompt, req.Messages)
+	tools := convertTools(req.Tools)
+
+	model := req.Model
+	if model == "" {
+		model = defaultModel
+	}
+
+	createReq := openai.ChatCompletionRequest{
+		Model:    model,
+		Messages: messages,
+	}
+	if len(tools) > 0 {
+		createReq.Tools = tools
+	}
+	if req.MaxTokens > 0 {
+		createReq.MaxTokens = req.MaxTokens
+	}
+	return createReq
 }
 
 func convertMessages(systemPrompt string, messages []chat.ChatMessage) []openai.ChatCompletionMessage {

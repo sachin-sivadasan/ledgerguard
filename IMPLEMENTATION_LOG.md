@@ -7031,3 +7031,75 @@ Files: `backend/internal/interfaces/http/router/doc_comment_routes_test.go`,
 
 Full report:
 `.superpowers/sdd/2026-12-28-api-error-contract/task-1-fix1-report.md`.
+
+## 2026-12-28: Close unbounded AI-spend exposure on POST /api/v1/chat
+
+**Problem:** `/api/v1/chat` was mounted behind `AuthMW` only, with no rate limiting (the
+Redis `RateLimiter` is applied only to API-key routes, and keys on `APIKeyFromContext`
+— a silent no-op for Firebase-authenticated chat callers) and no token/cost cap of any
+kind in `internal/chat/*.go`. Any authenticated user could spend the operator's model
+budget at the rate they could issue requests, each request running up to 5 paid model
+calls (`maxToolIterations`).
+
+**Fix — two independent bounds (see ADR-084 for full reasoning):**
+1. `internal/interfaces/http/middleware/chat_rate_limiter.go` (`ChatRateLimiter`) — a
+   per-authenticated-user, Redis-backed (fleet-wide) rate limit on `POST /api/v1/chat`
+   only. Default 20 requests / 10 minutes (`config.ChatConfig`, env
+   `CHAT_RATE_LIMIT_PER_USER` / `CHAT_RATE_LIMIT_WINDOW_SECONDS`). Fails CLOSED on a
+   store error (the opposite of ADR-079's Partner API limiter, and documented why).
+2. `ChatCompletionRequest.MaxTokens` (provider-agnostic field,
+   `internal/chat/ai_client.go`) + `Handler.maxTokens`
+   (`internal/chat/handler.go`, default 1024, `config.ChatConfig.MaxTokens` / env
+   `CHAT_MAX_TOKENS`), applied on every tool-loop iteration. `OpenAIClient` maps it to
+   `openai.ChatCompletionRequest.MaxTokens` via an extracted, network-free
+   `buildCreateRequest`.
+
+Router wiring: `router.Config.ChatRateLimiterMW`, mounted only on the POST route (not
+`GET /chat/modules`) via a chi sub-group so the rate limiter runs after `AuthMW` and
+before the handler. `main.go` wires the Redis store (shared with the Revenue API
+limiter's store type, but reused via a locally-declared `ChatRateLimitStore` interface
+to avoid an import cycle through `internal/infrastructure/persistence`).
+
+**Explicitly not built (recorded in `future.md` instead, per task scope):** cost
+accounting, per-tenant budgets, usage billing, and bounding the conversation-history
+input-token growth across tool-loop iterations (the max-tokens cap bounds output size
+only; the client-supplied message history still grows every call's input tokens
+unbounded).
+
+**Tests (all stdlib, no testify):**
+- `internal/interfaces/http/router/chat_rate_limit_test.go` — drives real HTTP requests
+  through `router.New(Config{...})` with a real `AuthMiddleware` (fake Firebase
+  verifier + user repo) and a real `ChatRateLimiter` over `miniredis`: limit fires on
+  the real route; per-user isolation (user A's exhaustion doesn't block user B); budget
+  shared across two limiter "instances" sharing one `miniredis` (mirrors
+  `partner_rate_limiter_test.go`); a permanent negative control pinning the pre-fix
+  "no limiter → unbounded" baseline.
+- `internal/chat/handler_test.go` — max-tokens default and override reach the mock
+  `AIClient` on every tool-loop iteration.
+- `internal/infrastructure/external/openai_client_test.go` — `buildCreateRequest` maps
+  `MaxTokens` onto the OpenAI SDK request (and leaves it unset at 0, not literal 0)
+  without a network call.
+
+**Mutations run and reverted (verbatim in `verification.md`):**
+1. Remove `ChatRateLimiterMW` from the chat route → route tests fail.
+2. Mount the existing API-key `RateLimiter` instead → route test still fails (200 vs
+   429 expected) — proves the test catches the silently-no-op swap, which is the
+   defect class this task was explicitly warned about.
+3. Drop `MaxTokens` from the handler's request → max-tokens test fails.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. 1736 `=== RUN` lines (verbose run, including subtests; up from the
+1728-count baseline, consistent with 8 new top-level tests added across 3 files), 0
+failures. stdlib assertions only, no new external dependency.
+
+Files: `backend/internal/interfaces/http/middleware/chat_rate_limiter.go`,
+`backend/internal/interfaces/http/router/chat_rate_limit_test.go`,
+`backend/internal/interfaces/http/router/router.go`,
+`backend/internal/chat/ai_client.go`, `backend/internal/chat/handler.go`,
+`backend/internal/chat/handler_test.go`,
+`backend/internal/infrastructure/external/openai_client.go`,
+`backend/internal/infrastructure/external/openai_client_test.go`,
+`backend/internal/infrastructure/config/config.go`, `backend/cmd/server/main.go`,
+`DECISIONS.md` (ADR-084), `future.md`, `verification.md`, `TEST_PLAN.md`.
+
+Full report: `.superpowers/sdd/chat-spend-cap-report.md`.

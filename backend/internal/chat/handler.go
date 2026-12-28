@@ -11,18 +11,42 @@ import (
 
 const maxToolIterations = 5
 
+// defaultMaxCompletionTokens caps a single model call when the deployment hasn't set
+// chat.max_tokens explicitly. maxToolIterations bounds how MANY paid calls one request
+// can make (5), but says nothing about how big each one is: every iteration resends the
+// growing message history (system prompt + original messages + every assistant/tool
+// message appended so far) AND the model can still be asked to generate an arbitrarily
+// long completion. This bound caps the one dimension actually within our control — the
+// provider's own output — on every iteration and every provider (it travels on the
+// provider-agnostic ChatCompletionRequest, see ai_client.go). It does NOT bound prompt
+// (input) size: a long conversation still grows every subsequent call's input tokens.
+// That is tracked in future.md rather than fixed here (out of scope: would need either
+// truncating/summarizing history or a real per-tenant budget).
+const defaultMaxCompletionTokens = 1024
+
 // Handler orchestrates the AI chat: receives messages, runs the tool call loop,
 // and streams results back via SSE.
 type Handler struct {
 	registry    *Registry
 	aiProviders *AIProviderRegistry
+	maxTokens   int
 }
 
-// NewHandler creates a chat handler.
+// NewHandler creates a chat handler. maxTokens defaults to
+// defaultMaxCompletionTokens; override with SetMaxTokens.
 func NewHandler(registry *Registry, aiProviders *AIProviderRegistry) *Handler {
 	return &Handler{
 		registry:    registry,
 		aiProviders: aiProviders,
+		maxTokens:   defaultMaxCompletionTokens,
+	}
+}
+
+// SetMaxTokens overrides the per-completion token cap sent to the provider on every
+// iteration of the tool-call loop. A value <= 0 is ignored (keeps the default).
+func (h *Handler) SetMaxTokens(n int) {
+	if n > 0 {
+		h.maxTokens = n
 	}
 }
 
@@ -128,6 +152,7 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 			SystemPrompt: systemPrompt,
 			Messages:     messages,
 			Tools:        tools,
+			MaxTokens:    h.maxTokens,
 		})
 		if err != nil {
 			writeSSE(w, flusher, SSEEvent{Type: "error", Data: map[string]string{"message": err.Error()}})

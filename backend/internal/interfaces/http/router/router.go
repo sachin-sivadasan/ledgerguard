@@ -80,6 +80,12 @@ type Config struct {
 	GraphQLHandler                http.Handler                         // Internal chat GraphQL endpoint
 	ChatHandler                   http.HandlerFunc                     // POST /api/v1/chat (SSE)
 	ChatModulesHandler            http.HandlerFunc                     // GET /api/v1/chat/modules
+	// ChatRateLimiterMW bounds POST /api/v1/chat per authenticated user (every call is
+	// a paid model call). Mounted only on the POST route, not /modules (static
+	// metadata, no model call). Deliberately NOT the API-key RateLimiter below — that
+	// one keys on APIKeyFromContext and is a silent no-op for Firebase-authenticated
+	// chat callers, who never carry an API key (see ChatRateLimiter's doc comment).
+	ChatRateLimiterMW func(next http.Handler) http.Handler
 	// Revenue API handlers (external, API key auth)
 	SubscriptionStatusHandler *apikeyhandler.SubscriptionStatusHandler
 	UsageStatusHandler        *apikeyhandler.UsageStatusHandler
@@ -615,7 +621,12 @@ func New(cfg Config) *chi.Mux {
 		if cfg.ChatHandler != nil && cfg.AuthMW != nil {
 			r.Route("/chat", func(r chi.Router) {
 				r.Use(cfg.AuthMW)
-				r.Post("/", cfg.ChatHandler)
+				r.Group(func(r chi.Router) {
+					if cfg.ChatRateLimiterMW != nil {
+						r.Use(cfg.ChatRateLimiterMW)
+					}
+					r.Post("/", cfg.ChatHandler)
+				})
 				if cfg.ChatModulesHandler != nil {
 					r.Get("/modules", cfg.ChatModulesHandler)
 				}

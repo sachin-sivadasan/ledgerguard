@@ -1403,7 +1403,32 @@ func run() error {
 		}
 
 		chatHandler = chat.NewHandler(moduleRegistry, aiProviders)
-		zap.L().Info("chat handler initialized", zap.Int("modules", len(moduleRegistry.Modules())))
+		chatHandler.SetMaxTokens(cfg.Chat.MaxTokens)
+		zap.L().Info("chat handler initialized", zap.Int("modules", len(moduleRegistry.Modules())), zap.Int("max_tokens", cfg.Chat.MaxTokens))
+	}
+
+	// Chat rate limiter: bounds POST /api/v1/chat per authenticated user — see
+	// internal/interfaces/http/middleware/chat_rate_limiter.go for why this is NOT
+	// the Revenue API's APIKeyFromContext-keyed RateLimiter. Shares the same Redis
+	// store as that limiter when available, so the budget holds fleet-wide across
+	// api replicas; falls back to in-memory (single-instance only) otherwise.
+	var chatRateLimiterMW *middleware.ChatRateLimiter
+	if chatHandler != nil {
+		var chatRateLimitStore revenueMiddleware.RateLimitStore = revenueMiddleware.NewInMemoryRateLimitStore()
+		if redisClient != nil {
+			chatRateLimitStore = revenueMiddleware.NewRedisRateLimitStore(redisClient)
+			zap.L().Info("Chat rate limiter using Redis (multi-instance safe)")
+		} else {
+			zap.L().Info("Chat rate limiter using in-memory store (single-instance only)")
+		}
+		chatRateLimiterMW = middleware.NewChatRateLimiter(
+			chatRateLimitStore,
+			cfg.Chat.RateLimitPerUser,
+			time.Duration(cfg.Chat.RateLimitWindowSeconds)*time.Second,
+		)
+		zap.L().Info("chat rate limiter initialized",
+			zap.Int("limit_per_user", cfg.Chat.RateLimitPerUser),
+			zap.Int("window_seconds", cfg.Chat.RateLimitWindowSeconds))
 	}
 
 	// Initialize auth middleware
@@ -1568,6 +1593,9 @@ func run() error {
 	if chatHandler != nil {
 		routerCfg.ChatHandler = chatHandler.HandleChat
 		routerCfg.ChatModulesHandler = chatHandler.HandleListModules
+	}
+	if chatRateLimiterMW != nil {
+		routerCfg.ChatRateLimiterMW = chatRateLimiterMW.Middleware
 	}
 
 	// A non-api role still needs a listener. compose probes

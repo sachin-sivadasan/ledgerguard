@@ -3539,3 +3539,97 @@ site into something the guard can resolve or extends the guard's resolution to c
 new shape. That friction is deliberate — an emission the guard cannot see is exactly the
 kind of drift this package exists to prevent, so making it a build-time conversation
 instead of a silent gap is the point, not a bug to route around.
+
+## ADR-084: Bound AI spend on POST /api/v1/chat — per-user rate limit (fail closed) + per-call max-tokens cap (2026-12-28)
+
+**The exposure.** `POST /api/v1/chat` is mounted behind `AuthMW` only
+(`backend/internal/interfaces/http/router/router.go`). The Redis-backed `RateLimiter`
+(`revenue_api/interfaces/http/middleware/rate_limiter.go`) is applied only to the
+API-key-protected Revenue API routes. Chat callers authenticate with Firebase and never
+carry an API key, so mounting that same limiter on `/chat` would be a visible no-op: its
+`Middleware` reads `APIKeyFromContext` and calls `next.ServeHTTP` immediately when there
+is none. `internal/chat/*.go` had no token cap, no budget, no cost accounting. The
+handler's tool-call loop runs up to `maxToolIterations` (5) paid model calls per request,
+with nothing bounding either the rate of requests or the size of one.
+
+**Two independent bounds**, each closing a different half of "unbounded spend":
+
+1. **Per-user rate limit** (`internal/interfaces/http/middleware/chat_rate_limiter.go`,
+   `ChatRateLimiter`). Keyed on `middleware.UserFromContext(r.Context()).ID` — the
+   authenticated user, not an API key, not an IP. Default **20 requests / 10 minutes**
+   per user (`config.ChatConfig.RateLimitPerUser` / `RateLimitWindowSeconds`, env
+   `CHAT_RATE_LIMIT_PER_USER` / `CHAT_RATE_LIMIT_WINDOW_SECONDS`). Sized for a human
+   typing (a message every ~30s stays well under it) while cutting off a script hammering
+   the endpoint at wire speed — each request is already up to 5 paid calls, so 20/10min
+   bounds a single user to at most 100 model calls per 10-minute window even at the worst
+   case. Backed by the SAME `RateLimitStore`/`RedisRateLimitStore` types the Revenue API
+   limiter uses (reused, not reimplemented) so the budget is fleet-wide across api
+   replicas — but NOT imported by package name from
+   `revenue_api/interfaces/http/middleware`: doing so closes an import cycle
+   (`internal/infrastructure/persistence` → this middleware package, for
+   `ErrUserNotFound` → `revenue_api` middleware → `revenue_api/application/service` →
+   `persistence`). `ChatRateLimiter` instead declares a local `ChatRateLimitStore`
+   interface with the identical `Increment` signature; Go satisfies it structurally, so
+   `main.go` (which already imports both packages) passes the same
+   `*revenueMiddleware.RedisRateLimitStore` value through unchanged.
+
+2. **Per-call max-tokens cap** (`ChatCompletionRequest.MaxTokens`,
+   `internal/chat/ai_client.go`). Lives on the provider-agnostic request struct, not on
+   `OpenAIClient` alone, so any future `AIClient` implementation receives the same bound
+   — the handler sets it once per iteration
+   (`internal/chat/handler.go`, `h.maxTokens`, default `defaultMaxCompletionTokens =
+   1024`, overridable via `Handler.SetMaxTokens`, wired from `config.ChatConfig.MaxTokens`
+   / env `CHAT_MAX_TOKENS`). `OpenAIClient.buildCreateRequest` maps it to
+   `openai.ChatCompletionRequest.MaxTokens` only when `> 0` (0 is "no cap" / provider
+   default, not "generate nothing").
+
+**`maxToolIterations` bounds count, not size — and conversation history still grows
+unbounded.** The 5-iteration cap on the tool-call loop limits how many paid calls one
+request can make, but every iteration resends the growing message history (system
+prompt + the client's original `messages` + every assistant/tool message appended so
+far). The max-tokens cap bounds the one dimension actually within our control on each
+call — the model's own completion — but does **not** bound prompt/input size: a long
+client-supplied conversation still grows every subsequent call's input tokens, and
+`ChatRequest.Messages` has no length or size limit today. That is a real further spend
+exposure, left open deliberately and recorded in `future.md` rather than fixed here —
+fixing it needs either truncating/summarizing history or a real per-tenant budget, both
+bigger than this task's scope (explicitly excluded: "do not build cost accounting,
+per-tenant budgets, or usage billing").
+
+**Fail closed, not open — the opposite of ADR-079's Partner API limiter, and for the
+opposite reason.** ADR-079's `PartnerRateLimiter` fails closed because a Redis outage
+there risks overspending Shopify's *rate budget* and losing Partner API access entirely
+— the downside is catastrophic and irreversible for the whole fleet. `ChatRateLimiter`'s
+two possible store-error outcomes are: (closed) one user's one chat message is denied
+with a 503 until Redis recovers, retryable immediately; (open) every chat request sails
+through uncapped for exactly the window the rate-limit store is unhealthy — i.e. the
+limiter goes fully off at precisely the moment its own health can't be trusted. A guard
+whose entire purpose is capping spend should not disable itself when its tracking store
+is degraded. `SetFailOpen(true)` exists for an operator who weighs availability
+differently for their deployment, but the shipped default is closed.
+
+**Mounted only on `POST /chat`, not `GET /chat/modules`** — the latter is static
+metadata with no model call, so it carries no budget cost and gets no rate limit.
+
+**Tests.** `backend/internal/interfaces/http/router/chat_rate_limit_test.go` drives real
+requests through `router.New(Config{...})` with a real `AuthMiddleware` (backed by a
+fake Firebase token verifier + user repo, so `UserFromContext` is populated by the exact
+production code path) and a real `ChatRateLimiter` backed by `miniredis` —
+`TestChatRoute_PerUserRateLimit_FiresOnTheRealRoute` (limit fires on the real route),
+`TestChatRoute_PerUserRateLimit_IsPerUser` (user A exhausting their budget doesn't
+block user B), `TestChatRoute_RateLimit_SharesBudgetAcrossInstances` (two
+`ChatRateLimiter`s, two `redis.Client` connections, one `miniredis` — share one budget,
+mirroring `partner_rate_limiter_test.go`'s pattern), and a permanent negative control,
+`TestChatRoute_NoRateLimiterMounted_AllowsUnboundedRequests`, pinning the pre-fix
+baseline. `internal/chat/handler_test.go` and
+`internal/infrastructure/external/openai_client_test.go` cover the max-tokens cap
+reaching the provider request (including across tool-loop iterations) without a network
+call, via an extracted `buildCreateRequest` pure function.
+
+Three mutations were run and reverted before committing (verbatim results in
+`verification.md`): (1) removing `ChatRateLimiterMW` from the chat route — route tests
+fail; (2) mounting the *existing* API-key `RateLimiter` in place of `ChatRateLimiter` —
+the route test still fails (200 instead of 429), proving the test catches the
+silently-no-op version, which is the whole point of testing through the real router
+instead of the limiter in isolation; (3) dropping `MaxTokens` from the
+`ChatCompletionRequest` the handler builds — the max-tokens test fails.

@@ -2230,3 +2230,41 @@ checklist, closing `docs/superpowers/plans/2026-12-28-api-error-contract.md`. Ve
 the existing suite stays green rather than adding to it:
 `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green, no
 Go files changed by this task.
+
+## Chat AI-spend cap: rate limit + max-tokens (2026-12-28)
+
+- `backend/internal/interfaces/http/router/chat_rate_limit_test.go` — through the REAL
+  router (`router.New(Config{...})`) with a real `AuthMiddleware` (fake Firebase token
+  verifier + user repo standing in for Firebase/Postgres, so `UserFromContext` is
+  populated by the production code path) and a real `ChatRateLimiter` over `miniredis`:
+  - `TestChatRoute_PerUserRateLimit_FiresOnTheRealRoute` — N requests within limit
+    succeed, request N+1 gets 429.
+  - `TestChatRoute_PerUserRateLimit_IsPerUser` — user A's exhausted budget does not
+    block user B.
+  - `TestChatRoute_RateLimit_SharesBudgetAcrossInstances` — two `ChatRateLimiter`
+    values, two `redis.Client` connections, one `miniredis` (mirrors
+    `partner_rate_limiter_test.go`'s instance-sharing pattern) — share one budget.
+  - `TestChatRoute_NoRateLimiterMounted_AllowsUnboundedRequests` — permanent negative
+    control pinning the pre-fix "no limit" baseline; must stay green regardless.
+- `backend/internal/chat/handler_test.go` —
+  `TestHandleChat_MaxTokensReachesProvider` (default cap reaches the mock `AIClient`),
+  `TestHandleChat_SetMaxTokensOverridesDefault` (override reaches every tool-loop
+  iteration, including after the message history has grown).
+- `backend/internal/infrastructure/external/openai_client_test.go` —
+  `TestBuildCreateRequest_MaxTokensReachesProvider` /
+  `TestBuildCreateRequest_ZeroMaxTokensLeavesProviderDefault` — the cap reaches the
+  actual `openai.ChatCompletionRequest` the SDK call would send, with no network call
+  (logic extracted into `buildCreateRequest` for exactly this).
+
+**Required mutations, each reverted (verbatim in `verification.md`):**
+1. Remove `ChatRateLimiterMW` from the `/chat` route → router tests fail.
+2. Mount the existing API-key `RateLimiter` (keyed on `APIKeyFromContext`, which is nil
+   for Firebase-authed chat users) in place of `ChatRateLimiter` → the route test still
+   fails (200 instead of 429) — this is the one that matters: it proves the test would
+   have caught the exact "guard present but blind" defect class the task called out,
+   not merely that some middleware is mounted.
+3. Drop `MaxTokens` from the request the handler builds → the max-tokens test fails.
+
+Negative control: unmodified tree — all of the above pass; `go build ./... && go vet
+./... && go test ./... -count=1` from `backend/` green, 1736 `=== RUN` lines (verbose,
+including subtests; +8 over the 1728 baseline for the new top-level tests), 0 failures.

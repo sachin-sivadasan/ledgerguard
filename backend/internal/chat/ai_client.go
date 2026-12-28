@@ -15,6 +15,12 @@ type ChatCompletionRequest struct {
 	SystemPrompt string           `json:"system_prompt"`
 	Messages     []ChatMessage    `json:"messages"`
 	Tools        []ToolDefinition `json:"tools"`
+	// MaxTokens caps the size (and therefore cost) of a single completion. It
+	// lives on the provider-agnostic request — not on OpenAIClient alone — so
+	// every AIClient implementation receives the same bound; a provider that
+	// ignores it is the one place spend can still run unbounded, not the
+	// handler. 0 means "let the provider default decide" (no cap requested).
+	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
 // ChatCompletionResponse is the provider-agnostic response from a chat completion.

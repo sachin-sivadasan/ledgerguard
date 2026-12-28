@@ -1465,3 +1465,64 @@ exposed to third-party consumers or needs the same programmatic error handling t
 public API offers, it needs its own `ErrorPresenter` (gqlgen supports
 `srv.SetErrorPresenter`) wired to `apierror`'s code vocabulary or a chat-specific one,
 plus its own doc page.
+
+## API habits: cursor pagination and idempotency keys — decided and parked (2026-12-28)
+
+Both came out of an API-habits review alongside the error-contract work (ADR-083).
+That work shipped; these two were examined, costed, and deliberately deferred. They
+are parked with reasoning so the next person re-opens them on evidence rather than
+re-deriving the analysis.
+
+### Cursor pagination on transaction/report lists — defer until a consumer pages
+
+**The state today:** every list endpoint is offset/limit, in three vocabularies —
+`limit`/`offset` (audit, queue jobs), `page`/`pageSize` (`event_handler.go:72-77`),
+and `parsePaging` in `report_paging.go:12` for the report tables (which also treats
+`limit <= 0` as "return everything", deliberately, for CSV export and older clients).
+No cursor anywhere.
+
+**Why this is a correctness argument here, not a performance one.** The usual case
+against offset is that deep pages get slow. That is not the interesting one for this
+product. **The ledger is rebuilt from scratch on every sync** — `ReplaceForApp`
+upserts each subscription and deletes the rows no longer present, inside one
+transaction (CLAUDE.md §8). So offset 200 does not denote the same rows before and
+after a nightly. A client paging through a long list while a sync runs silently skips
+or repeats rows, and nothing errors on either side. A cursor over a stable sort
+(transaction date + id) cannot drift that way, because it names a position in the
+data rather than a count of rows.
+
+**Why defer anyway:** nobody is paging deeply today. The report tables are bounded by
+`maxReportPageLimit` and the app's screens fetch a page at a time interactively, so
+the window in which a rebuild lands mid-pagination is small and currently unobserved.
+Shipping cursors means touching the read models, every list handler, and the Flutter
+list screens, while keeping offset working through a transition.
+
+**The trigger to do it:** a consumer (an API key holder, or an export/sync integration)
+that pages through transactions programmatically, or the first report of duplicated or
+missing rows in a long list. At that point the bug stops being theoretical.
+
+### Idempotency keys for writes — defer until a consumer retries a POST
+
+**The state today:** no `Idempotency-Key` header anywhere in the tree. But the product
+already owns this pattern three times over, all for internal producers:
+`processed_webhooks` (`ClaimDelivery`), `sent_notifications` (`ClaimSend`), and the
+app-scoped sync lock. None is reachable by an API client.
+
+**The main write is already partly protected, and the nuance matters.** `EnqueueSync`
+(`queue_sync_service.go:114-120`) calls `FindActiveByAppIDAndType` and returns
+`ErrDuplicateJob` while a job of that type is active for that app. That is
+**state-based** dedupe, not key-based, which differs in two directions:
+
+- a retry *after* the first job completes is not a duplicate by that rule, so it
+  queues a second full sync;
+- two genuinely different intents collapse into one because they share an app and a
+  type.
+
+**Why defer:** few API consumers, and the dangerous retry — the one during an active
+sync — is already refused. The honest implementation is a keyed table plus a replay
+path that returns the original response, which is the same shape as
+`sent_notifications` and took a full task to build and review.
+
+**The trigger to do it:** the first API consumer that retries a POST, or any write
+endpoint added that is not naturally guarded by resource state the way `EnqueueSync`
+is. Note the implementation is mostly solved — mirror `ClaimSend`.

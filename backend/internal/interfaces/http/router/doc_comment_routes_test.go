@@ -184,6 +184,35 @@ func TestHandlerDocCommentRoutesMatchRouter(t *testing.T) {
 // resolve to a recognised comment. Raise this number freely when a
 // missing comment is added for one of the 16; never lower it to make a
 // regression pass — that is the one thing this guard exists to catch.
+// Sharpened 2026-12-28: a FLOOR is a number, and numbers net out. Rewording
+// one comment away while another handler gains one leaves the count at 119
+// and passes, which is the same silent drop one step removed. The uncovered
+// SET cannot net out: a swap changes its membership even when its size is
+// unchanged. So the floor below is kept as a cheap ratchet and the set is
+// pinned explicitly.
+//
+// To add a comment for one of these, delete its line here. To add a NEW
+// routed handler with no comment, you must add it here deliberately — which
+// is the point: it should be a decision, not a default.
+var routedHandlersWithoutDocComment = map[string]bool{
+	"BillingHandler.CreateCheckout":                              true,
+	"BillingHandler.GetStatus":                                   true,
+	"BillingHandler.HandleWebhook":                               true,
+	"FeeHandler.GetFeeSummary":                                   true,
+	"Handler.ServeHTTP":                                          true,
+	"HealthHandler.Health":                                       true,
+	"InsightHandler.GetDailyInsight":                             true,
+	"NotificationPreferencesHandler.GetNotificationPreferences":  true,
+	"NotificationPreferencesHandler.SaveNotificationPreferences": true,
+	"RevenueHandler.GetEarningPeriods":                           true,
+	"RevenueHandler.GetEarnings":                                 true,
+	"RevenueHandler.GetEarningsStatus":                           true,
+	"RevenueHandler.GetRevenueConcentration":                     true,
+	"cfg.ChatHandler":                                            true,
+	"cfg.ChatModulesHandler":                                     true,
+	"cfg.RevenueAPIGraphQLHandler":                               true,
+}
+
 const minDocumentedRoutedHandlers = 119
 
 // TestEveryRoutedHandlerHasDocComment is the comment discovery direction
@@ -234,6 +263,30 @@ func TestEveryRoutedHandlerHasDocComment(t *testing.T) {
 			"(docCommentPattern is anchored at the start of the comment text, so any leading prefix drops it "+
 			"out unnoticed); routed handlers currently with no recognised comment: %v",
 			documented, len(routedKeys), minDocumentedRoutedHandlers, missing)
+	}
+
+	// The set check, which the floor cannot do: a reworded comment paired with
+	// a newly added one leaves `documented` unchanged and slips past the floor.
+	// Membership still changes, so compare the sets.
+	for _, k := range missing {
+		if !routedHandlersWithoutDocComment[k] {
+			t.Fatalf("routed handler %q has no recognised \"// METHOD /path\" doc comment and is not in "+
+				"routedHandlersWithoutDocComment — either its comment was reworded so the guard stopped "+
+				"recognising it (the leading text must start with the method), or it is a new routed "+
+				"handler that needs one. If it genuinely should not have one, add it to that map "+
+				"deliberately. Full current set without comments: %v", k, missing)
+		}
+	}
+	for k := range routedHandlersWithoutDocComment {
+		if commentedKeys[k] {
+			t.Fatalf("routed handler %q now HAS a recognised doc comment but is still listed in "+
+				"routedHandlersWithoutDocComment — remove it from that map and raise "+
+				"minDocumentedRoutedHandlers, so the ratchet keeps moving in the right direction", k)
+		}
+		if !routedKeys[k] {
+			t.Fatalf("routedHandlersWithoutDocComment lists %q, which is no longer routed at all — "+
+				"remove the stale entry, otherwise this map slowly stops describing the real surface", k)
+		}
 	}
 }
 

@@ -6,6 +6,29 @@ stack, no data, a brand-new box (or a box that has never run LedgerGuard before)
 not an incremental deploy and not the cutover of an already-running stack; those are
 covered elsewhere and explicitly excluded below.
 
+> ## ⛔ Before anything else — if the OLD box still exists, dump the database now
+>
+> This is the only step in this runbook that cannot be done later. Everything else waits;
+> this does not. Once the old host is gone, the items under
+> [NOT re-derivable](#not-re-derivable--needs-a-backup-or-has-to-be-re-created-by-hand)
+> are gone with it — connected Partner API tokens, org/team membership, audit history,
+> subscription event history.
+>
+> ```bash
+> # on the OLD box, before retiring it
+> cd /opt/ledgerguard && ./scripts/backup/pg-backup.sh
+> # then copy the archive somewhere that is not that box, and verify it:
+> ./scripts/backup/restore-check.sh
+> ```
+>
+> A dump you have not restore-checked is not a backup. `restore-check.sh` restores it into
+> a throwaway database and confirms the tables came back.
+>
+> **If the old box is already gone**, that is survivable but not free: read the data
+> section before you promise anyone a timeline. A re-sync rebuilds the ledger and the
+> snapshots by itself; it does not rebuild a Partner API token somebody typed in, and
+> every issued API key has to be re-issued because the stored value is a hash.
+
 **Two paths exist. Only one is ready to run.**
 
 | Path | Status | Why |

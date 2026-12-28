@@ -20,7 +20,7 @@ func NewUsageStatusHandler(svc *service.UsageStatusService) *UsageStatusHandler 
 }
 
 // GetByGID retrieves a usage status by Shopify GID
-// GET /v1/usage/{shopify_gid}/status
+// GET /api/v1/usages/{shopify_gid}
 func (h *UsageStatusHandler) GetByGID(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
@@ -51,7 +51,7 @@ func (h *UsageStatusHandler) GetByGID(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetBySubscription retrieves all usages for a subscription.
-// GET /v1/usages?subscription_id={id}
+// GET /api/v1/usages?subscription_id={id}
 func (h *UsageStatusHandler) GetBySubscription(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
@@ -90,7 +90,7 @@ type UsageBatchRequest struct {
 }
 
 // GetBatch retrieves multiple usage statuses
-// POST /v1/usage/status/batch
+// POST /api/v1/usages/batch
 func (h *UsageStatusHandler) GetBatch(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {

@@ -6743,3 +6743,83 @@ scaling; revisit triggers listed).
 Files: `docs/runbooks/hetzner-host-setup.md` (new), `deploy/cohost/README.md` (pointer),
 `CLAUDE.md` (pointer), `DECISIONS.md` (ADR-082), `IMPLEMENTATION_LOG.md` (this entry),
 `verification.md`, `prompts.md`.
+
+## [2026-12-28] Fix: doc-comment route conformance in the HTTP handler packages (API error contract Task 1)
+
+**Summary:**
+Task 1 of `docs/superpowers/plans/2026-12-28-api-error-contract.md`. Added
+`backend/internal/interfaces/http/router/doc_comment_routes_test.go`
+(`TestHandlerDocCommentRoutesMatchRouter`), an AST-based guard: it parses
+`router.go`'s `New()` to discover every route it actually registers (walking
+`r.Route`/`r.Group` nesting to resolve full paths, resolving the one
+package-qualified path-literal concatenation — `lgmw.WebhookTokenURLParam` — by
+following the import rather than hardcoding its value), parses every `// <METHOD>
+/path` doc comment in both handler trees
+(`internal/interfaces/http/handler/`, `internal/revenue_api/interfaces/http/handler/`),
+and fails naming any comment whose path the router does not actually serve.
+
+**Key finding — the plan's "known starting point" does not survive verification.**
+The plan cited `api_key_handler.go:45,104,157` (`/api/v1/api-keys`) as wrong because
+`internal/revenue_api/interfaces/http/router/router.go:56` mounts that group under
+`/v1`. That router.go is real, compiling code, but it has **zero callers anywhere in
+the repo** — not `cmd/server/main.go` (the only binary; it imports and calls only
+`internal/interfaces/http/router.New`), and not even a test. Grepping for
+`revenue_api.*router` and `router.New(` confirms this. So it is not "the router that
+actually serves" anything, and comparing a doc comment against it is comparing against
+dead code rather than the live surface a real client hits. Checked against the live
+router instead, all three `api_key_handler.go` comments were already correct — no
+change made to that file.
+
+**Actual mismatches found and fixed (9 comments, 4 files), all against the live router:**
+- `internal/revenue_api/interfaces/http/handler/subscription_status_handler.go` (3):
+  `GetByGID`, `GetByDomain`, `GetBatch` doc comments said `/v1/subscription(s)/...`
+  variants (missing the `/api` prefix the live router actually mounts under, plus a
+  singular/plural slip and an extra `/status` segment on two of them). Fixed to
+  `/api/v1/subscriptions/{shopify_gid}`, `/api/v1/subscriptions/status?domain={domain}`,
+  `/api/v1/subscriptions/batch`.
+- `internal/revenue_api/interfaces/http/handler/usage_status_handler.go` (3): same
+  shape — `GetByGID`, `GetBySubscription`, `GetBatch` fixed to
+  `/api/v1/usages/{shopify_gid}`, `/api/v1/usages?subscription_id={id}`,
+  `/api/v1/usages/batch`.
+- `internal/interfaces/http/handler/webhook.go` (5): `HandleWebhook`,
+  `HandleAppInstalled`, `HandleSubscriptionUpdate`, `HandleAppUninstalled`,
+  `HandleBillingFailure` doc comments all omitted the `/webhooks/shopify/t/{token}`
+  mount prefix (the per-app webhook token segment, F74) entirely. Fixed to include it,
+  e.g. `POST /webhooks/shopify/t/{token}/installed`.
+
+**Comments pointing at a route that genuinely does not exist (2) — left as doc-only
+notes, not routed:** `SubscriptionHandler.GetDetail`
+(`internal/interfaces/http/handler/subscription.go`) and `WebhookHandler.GetStats`
+(`webhook.go`) are confirmed unwired anywhere (no caller besides their own
+definitions). Per the plan — "fix the comments, not the routes" — these were not
+wired up (that is a routing/feature decision, not a doc-conformance fix); their
+`// GET ...` lines were replaced with a plain note ("Not currently mounted in
+router.go — no live route reaches this handler") so the guard has nothing false to
+check and a reader is not misled into calling a path that 404s.
+
+**One false-positive the guard itself needed fixing for:** the `Config` struct field
+`LedgerReconReportHandler` holds `*handler.LedgerReconciliationReportHandler` — field
+name and type name diverge, the one place in the whole struct where they do. The first
+version of the guard assumed field name == type name (true everywhere else) and
+flagged this pairing as "no route calls LedgerReconciliationReportHandler.Get...".
+Fixed by parsing the `Config` struct itself to resolve each field to its real type
+rather than assuming the naming convention holds.
+
+**Mutation:** reintroduced the wrong path in
+`subscription_status_handler.go:23` (`// GET /v1/subscription/{shopify_gid}/status`)
+— the guard failed, naming that exact file:line and printing both the wrong path and
+what the router actually mounts (`/api/v1/subscriptions/{shopify_gid}`). Reverted;
+`git status --porcelain` confirmed clean before committing.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. 1352 `--- PASS` lines (including subtests), 0 failures.
+
+Files: `backend/internal/interfaces/http/router/doc_comment_routes_test.go` (new),
+`backend/internal/interfaces/http/handler/subscription.go`,
+`backend/internal/interfaces/http/handler/webhook.go`,
+`backend/internal/revenue_api/interfaces/http/handler/subscription_status_handler.go`,
+`backend/internal/revenue_api/interfaces/http/handler/usage_status_handler.go`,
+`TEST_PLAN.md`, `verification.md`, `prompts.md`, `IMPLEMENTATION_LOG.md` (this entry).
+
+Full report:
+`.superpowers/sdd/2026-12-28-api-error-contract/task-1-report.md`.

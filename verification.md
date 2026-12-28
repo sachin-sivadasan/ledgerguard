@@ -1874,3 +1874,39 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       new box's IP/DNS state, checkoutmate's certbot container name/compose path, live
       disk/memory headroom on the shared box) are listed explicitly in the runbook's
       "Unverified" section rather than asserted as fact.
+
+## Plan: API error-contract conformance — Task 1 (route-comment fix)
+**Date:** 2026-12-28
+
+- [x] Discovered every `// <METHOD> /path` doc comment across both HTTP trees
+      (`internal/interfaces/http/handler/`, `internal/revenue_api/interfaces/http/handler/`)
+      via an AST-based guard rather than a hand-maintained list.
+- [x] Discovered every route the router actually registers by parsing `router.go`'s
+      `New()`, instead of hardcoding the route table — resolves `r.Route`/`r.Group`
+      nesting into full paths.
+- [x] Verified `internal/revenue_api/interfaces/http/router/router.go` (the router the
+      plan's own "known starting point" cited) has zero callers anywhere in the repo
+      (grep for `revenue_api.*router` and `router\.New\(` across the whole tree) —
+      concluded it is not "the router that actually serves" anything and is excluded
+      from the guard's ground truth.
+- [x] Ran the guard before fixing anything: it failed on 13 comments, including the
+      3 the plan named (`api_key_handler.go:45,104,157`) — but against the LIVE router
+      those 3 were already correct; the 13 real mismatches were 9 in
+      `subscription_status_handler.go`/`usage_status_handler.go` (missing `/api` prefix,
+      singular/plural, extra segments) and 5 in `webhook.go` (missing the
+      `/webhooks/shopify/t/{token}` mount prefix), plus 1 false positive from the guard
+      itself (`LedgerReconReportHandler` field/type name mismatch, fixed in the guard)
+      and 2 comments naming handler methods with no route anywhere
+      (`SubscriptionHandler.GetDetail`, `WebhookHandler.GetStats` — confirmed unwired,
+      left unrouted, comment reworded to say so instead of claiming a route).
+- [x] Fixed the comments, not the routes, in all 9 real cases.
+- [x] **Mutation:** reintroduced the wrong path in `subscription_status_handler.go:23`
+      → `TestHandlerDocCommentRoutesMatchRouter` failed, naming the exact file:line and
+      both the wrong and correct paths. Reverted.
+- [x] `git status --porcelain` confirmed clean before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green. 1352 `--- PASS` lines (including subtests), 0 failures. stdlib assertions
+      only (no testify).
+- [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `prompts.md`, `verification.md` (this
+      entry) updated.
+- [x] No attribution/session trailers added to any file or commit message.

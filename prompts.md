@@ -2888,3 +2888,38 @@ after ADR-081) recording co-host-for-budget with its costs and revisit triggers.
 Commit prefixed `docs:`, no attribution/session trailers per repo-owner instruction.
 
 Full report: `.superpowers/sdd/hetzner-setup-runbook-report.md`.
+
+**Original prompt (2026-12-28):** Implement Task 1 of
+`docs/superpowers/plans/2026-12-28-api-error-contract.md` — find every doc comment in
+the handler packages that states a route, compare each against where the router
+actually mounts it, write a discovery-based guard (`t.Fatalf` on an empty subject set),
+fix the wrong comments (not the routes), and mutate to prove the guard fires. Known
+starting point: `api_key_handler.go:45,104,157` say `/api/v1/api-keys`, cited against
+`internal/revenue_api/interfaces/http/router/router.go:56`'s `/v1` mount. No SSH, no
+docker, no live DB/Redis. stdlib assertions only, no attribution trailers.
+
+**Executed as:** wrote
+`backend/internal/interfaces/http/router/doc_comment_routes_test.go` as an AST-based
+guard discovering both sides (handler doc comments across both trees; routes from
+parsing `router.go`'s `New()`). Before trusting the plan's cited example, verified
+which router is actually live: `internal/revenue_api/interfaces/http/router.New` has
+no caller anywhere in the repo (confirmed by grep), so it is dead code, not "the router
+that actually serves" anything — checked against the live router instead, and the
+three `api_key_handler.go` comments the plan named turned out to already be correct.
+The guard's first run found 13 real problems instead: 9 missing-`/api`-prefix /
+wrong-segment comments in `subscription_status_handler.go` and
+`usage_status_handler.go`, 5 webhook doc comments missing the
+`/webhooks/shopify/t/{token}` mount prefix, 2 comments naming handlers that are
+genuinely unwired anywhere (reworded rather than routed), and 1 guard false positive
+from a `Config` field/type name mismatch (`LedgerReconReportHandler`), fixed in the
+guard itself by resolving field types from the `Config` struct instead of assuming the
+naming convention held everywhere. Fixed all 9 real comment mismatches, reworded the 2
+unroutable ones, mutated one fixed comment back to its wrong value to confirm the guard
+names it and the correct path, reverted, confirmed `git status --porcelain` clean.
+`go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green, 1352
+`--- PASS` lines, 0 failures. Updated `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`,
+`verification.md`. Commit prefixed `fix:`, no attribution/session trailers per
+repo-owner instruction.
+
+Full report:
+`.superpowers/sdd/2026-12-28-api-error-contract/task-1-report.md`.

@@ -20,7 +20,7 @@ func NewSubscriptionStatusHandler(svc *service.SubscriptionStatusService) *Subsc
 }
 
 // GetByGID retrieves a subscription status by Shopify GID
-// GET /v1/subscription/{shopify_gid}/status
+// GET /api/v1/subscriptions/{shopify_gid}
 func (h *SubscriptionStatusHandler) GetByGID(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
@@ -51,7 +51,7 @@ func (h *SubscriptionStatusHandler) GetByGID(w http.ResponseWriter, r *http.Requ
 }
 
 // GetByDomain retrieves a subscription status by myshopify domain
-// GET /v1/subscription/status?domain={domain}
+// GET /api/v1/subscriptions/status?domain={domain}
 func (h *SubscriptionStatusHandler) GetByDomain(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
@@ -88,7 +88,7 @@ type BatchRequest struct {
 }
 
 // GetBatch retrieves multiple subscription statuses
-// POST /v1/subscriptions/status/batch
+// POST /api/v1/subscriptions/batch
 func (h *SubscriptionStatusHandler) GetBatch(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {

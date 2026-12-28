@@ -350,8 +350,8 @@ func subscriptionToJSON(sub *entity.Subscription) map[string]interface{} {
 	return resp
 }
 
-// GetDetail returns detailed subscription information
-// GET /api/v1/subscriptions/{id}
+// GetDetail returns detailed subscription information.
+// Not currently mounted in router.go — no live route reaches this handler.
 func (h *SubscriptionHandler) GetDetail(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {

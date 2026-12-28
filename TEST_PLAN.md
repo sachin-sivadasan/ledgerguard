@@ -2148,3 +2148,31 @@ then worker=2 reading, for `partner_api_rate_limit_wait_seconds_total` and
 `full_sync_duration_seconds`) is NOT run here — see
 `docs/runbooks/scale-worker-and-api.md`'s baseline table, left intentionally blank for the
 operator to fill in on the real fleet.
+
+## API error contract Task 1: handler doc-comment route conformance (2026-12-28)
+
+New test: `backend/internal/interfaces/http/router/doc_comment_routes_test.go`,
+`TestHandlerDocCommentRoutesMatchRouter`.
+
+- Discovers every `// <METHOD> /path` doc comment on an exported handler method in
+  `internal/interfaces/http/handler/` and `internal/revenue_api/interfaces/http/handler/`
+  (skips `_test.go` files; `t.Fatalf`s if it finds none — a guard that passes on zero
+  subjects is a vacuous pass).
+- Discovers every route `router.New()` actually registers by walking the AST of
+  `router.go`'s `New()` function (not `internal/revenue_api/interfaces/http/router`,
+  which has no caller anywhere in the repo and is therefore not "the router that
+  actually serves" anything — see IMPLEMENTATION_LOG.md 2026-12-28 entry).
+  `t.Fatalf`s if it discovers zero routes.
+- Matches each doc comment to its handler method by `<TypeName>.<MethodName>`, resolving
+  the `Config` struct's field types rather than assuming field name == type name (one
+  field, `LedgerReconReportHandler`, does not follow that convention).
+- Compares paths segment-by-segment: a `{name}` or `:name` segment matches the other
+  style for the SAME name (doc convention, not a bug); any other mismatch — including a
+  genuinely renamed parameter — fails.
+- Mutation: reverted one fixed comment
+  (`subscription_status_handler.go:23`) back to its wrong path — the guard failed,
+  naming that file:line and the correct path. Reverted; `git status --porcelain` clean
+  before committing.
+- Negative control: the test passes unmodified on the full, fixed set of doc comments —
+  `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green, 1352
+  `--- PASS` lines, 0 failures.

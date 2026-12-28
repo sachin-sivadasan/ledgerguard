@@ -27,7 +27,7 @@ func NewWebhookHandler(webhookService *service.WebhookService) *WebhookHandler {
 }
 
 // HandleWebhook processes incoming Shopify webhook events
-// POST /webhooks/shopify
+// POST /webhooks/shopify/t/{token}
 func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Read the body for HMAC validation
 	body, err := io.ReadAll(r.Body)
@@ -78,7 +78,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleAppInstalled handles app installation webhooks
-// POST /webhooks/shopify/installed
+// POST /webhooks/shopify/t/{token}/installed
 func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -103,7 +103,7 @@ func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Reque
 }
 
 // HandleSubscriptionUpdate handles subscription update webhooks
-// POST /webhooks/shopify/subscriptions
+// POST /webhooks/shopify/t/{token}/subscriptions
 func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -128,7 +128,7 @@ func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http
 }
 
 // HandleAppUninstalled handles app uninstallation webhooks
-// POST /webhooks/shopify/uninstalled
+// POST /webhooks/shopify/t/{token}/uninstalled
 func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -153,7 +153,7 @@ func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Req
 }
 
 // HandleBillingFailure handles billing failure webhooks
-// POST /webhooks/shopify/billing-failure
+// POST /webhooks/shopify/t/{token}/billing-failure
 func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -177,8 +177,8 @@ func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Req
 	w.WriteHeader(http.StatusOK)
 }
 
-// WebhookStats returns stats about processed webhooks
-// GET /api/v1/webhooks/stats (admin only)
+// WebhookStats returns stats about processed webhooks.
+// Not currently mounted in router.go — no live route reaches this handler.
 func (h *WebhookHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	// This would query the subscription_events table
 	// For now, return a placeholder

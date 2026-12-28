@@ -556,6 +556,25 @@ ledgerguard/
 | Format code | `go fmt ./...` |
 | Lint | `golangci-lint run` |
 
+### Local Multi-Instance Rehearsal (root `docker-compose.yml`)
+The root `docker-compose.yml` is a laptop rehearsal of
+`deploy/cohost/docker-compose.cohost.yml` — the same one-shot `migrate` job and
+`api`/`worker`/`scheduler` role split, scaled down for local connection limits. Plain
+`docker compose up` (no profile) starts only `postgres`/`redis`, for the
+`go run ./cmd/server` workflow above. The role split is opt-in via `--profile full`.
+
+| Action | Command |
+|--------|---------|
+| Infra only (for `go run`) | `docker compose up` |
+| Full role split (api+worker+scheduler+migrate) | `docker compose --profile full up -d` |
+| Rehearse multiple workers | `docker compose --profile full up -d --scale worker=2` |
+| Validate the file parses (no containers started) | `docker compose -f docker-compose.yml config` |
+| Tail one role's logs | `docker compose logs -f worker` (no fixed `container_name` — `docker logs ledgerguard-api`-style lookups by a guessed name do not resolve; use `docker compose logs <service>` or `docker compose ps` to see the per-replica names Compose generates) |
+| Stop everything | `docker compose --profile full down` |
+
+Connection-budget and `profiles` reasoning for this file lives in its own header comment;
+read that before changing `DB_MAX_CONNS`/`DB_MIN_CONNS` or adding a replica.
+
 ### Marketing Site (Next.js)
 | Action | Command |
 |--------|---------|

@@ -2268,3 +2268,37 @@ Go files changed by this task.
 Negative control: unmodified tree — all of the above pass; `go build ./... && go vet
 ./... && go test ./... -count=1` from `backend/` green, 1736 `=== RUN` lines (verbose,
 including subtests; +8 over the 1728 baseline for the new top-level tests), 0 failures.
+
+## Local multi-instance compose rehearsal (2026-12-28)
+
+`backend/internal/infrastructure/config/deploy_guard_test.go` — six existing
+cohost-only compose guards extended to also run against the root
+`docker-compose.yml` (table-driven `t.Run("cohost", ...)` / `t.Run("local", ...)`
+subtests, reusing the same discovery helpers — `discoverAppServices`,
+`discoverRoleServices`, `assertAppServicesWaitForMigrate`):
+- `TestAppServicesBuildingFromBackendDeclareAnImageTag` — per-file build context
+  (`../../backend` for cohost, `./backend` for local).
+- `TestEveryAppServiceWaitsForMigrate` — every app service in both files waits on
+  the one-shot `migrate` job.
+- `TestNoComposeServiceDeclaresContainerName` — cohost subtest unchanged (app
+  services only); local subtest widened to EVERY service, since the local file has
+  no backup-script dependency that would justify pinning postgres/redis either.
+- `TestEveryRoleServiceDeclaresRole` — no role service in either file silently
+  defaults to `RoleAll` via a missing `ROLE` key.
+- `TestEveryRoleServiceSetsConnectionBudget` — presence of `DB_MAX_CONNS`/
+  `DB_MIN_CONNS` only; the two files' specific numbers are allowed to differ
+  (different connection-budget arithmetic, stated in each file's own comment).
+- `TestEveryRoleServiceOwnsSync` — `QUEUE_OWNS_SYNC=true` on every role service in
+  both files (hard boot requirement, `requireBootableRoleConfig`).
+
+Deliberately NOT extended to the local file (reasoning recorded next to each test):
+`TestInfraSingletonsDeclareContainerName` (cohost-only backup-script dependency),
+`TestRedisPersistsWithAOF`, `TestNginxConfHasResolverForDynamicProxyPass`,
+`TestNginxConfHasPairedLedgerguardMarkers` (no AOF/nginx concern for local),
+`TestEveryComposeServiceDeclaresAStopGracePeriod` (production shutdown-grace
+concern, not scoped to this task).
+
+New scenarios covered: a local role service declaring `container_name` (blocks
+`--scale`), a local role service skipping `depends_on: migrate`, a local role
+service omitting `ROLE` (silently defaults to the most-privileged role). All three
+are regression-tested by the mutation+revert cycle recorded in `verification.md`.

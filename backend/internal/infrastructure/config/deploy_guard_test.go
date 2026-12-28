@@ -1,14 +1,16 @@
 // Run with `go test -count=1 ./internal/infrastructure/config/...` (or
 // `make test` / CI, which already pass -count=1 for this reason) when
-// iterating on deploy/cohost/nginx-ledgerguard.conf or
-// docker-compose.cohost.yml. loadNginxConf/loadComposeFiles read those
-// files with os.ReadFile, which Go's build/test system does not track as
-// a dependency the way it tracks source files it compiled — so `go test`
-// run bare can replay a cached PASS from before you edited the conf.
-// Confirmed 2026-12-26 (Finding 3): break
-// TestNginxConfHasResolverForDynamicProxyPass by hand-editing the nginx
-// conf, run `go test ./...` with no flags, and it still prints `ok ...
-// (cached)`; `-count=1` reruns it for real and reports the failure.
+// iterating on deploy/cohost/nginx-ledgerguard.conf,
+// docker-compose.cohost.yml, or the root docker-compose.yml.
+// loadNginxConf/loadComposeServices read those files with os.ReadFile,
+// which Go's build/test system does not track as a dependency the way it
+// tracks source files it compiled — so `go test` run bare can replay a
+// cached PASS from before you edited the file. Confirmed 2026-12-26
+// (Finding 3): break TestNginxConfHasResolverForDynamicProxyPass by
+// hand-editing the nginx conf, run `go test ./...` with no flags, and it
+// still prints `ok ... (cached)`; `-count=1` reruns it for real and
+// reports the failure. The same trap applies to the root
+// docker-compose.yml once the guards below were extended to cover it.
 package config
 
 import (
@@ -26,6 +28,19 @@ import (
 // deploy/cohost/. Three levels up resolves to backend/ — the file lives one
 // level above that.
 const composeFilePath = "../../../../deploy/cohost/docker-compose.cohost.yml"
+
+// localComposeFilePath is the root docker-compose.yml — the laptop
+// rehearsal of docker-compose.cohost.yml above. Same four-levels-up path
+// shape, landing directly in the repo root instead of descending into
+// deploy/cohost/.
+const localComposeFilePath = "../../../../docker-compose.yml"
+
+// localAppBackendBuildContext is appBackendBuildContext's local-file
+// equivalent (see that constant below): the root compose file's `migrate`/
+// `api` services build from `./backend`, not cohost's `../../backend`,
+// because the root compose file lives in the repo root rather than
+// deploy/cohost/.
+const localAppBackendBuildContext = "./backend"
 
 // composeService is intentionally narrow: only the fields these guards
 // check. yaml.v3 ignores keys we don't declare, so new compose fields never
@@ -86,25 +101,25 @@ type composeFile struct {
 	Volumes map[string]interface{} `yaml:"volumes"`
 }
 
-// loadComposeServices parses the cohost compose file and returns every
+// loadComposeServices parses the compose file at path and returns every
 // service it declares. A guard that lists service names by hand stops
 // catching new services the moment one is added — this discovers them
 // instead.
-func loadComposeServices(t *testing.T) map[string]composeService {
+func loadComposeServices(t *testing.T, path string) map[string]composeService {
 	t.Helper()
 
-	data, err := os.ReadFile(composeFilePath)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("failed to read compose file at %q: %v", composeFilePath, err)
+		t.Fatalf("failed to read compose file at %q: %v", path, err)
 	}
 
 	var cf composeFile
 	if err := yaml.Unmarshal(data, &cf); err != nil {
-		t.Fatalf("failed to parse compose file at %q: %v", composeFilePath, err)
+		t.Fatalf("failed to parse compose file at %q: %v", path, err)
 	}
 
 	if len(cf.Services) == 0 {
-		t.Fatalf("no services found in compose file at %q — guard would silently pass vacuously", composeFilePath)
+		t.Fatalf("no services found in compose file at %q — guard would silently pass vacuously", path)
 	}
 
 	return cf.Services
@@ -115,7 +130,7 @@ func loadComposeServices(t *testing.T) map[string]composeService {
 // stop_grace_period a slow shutdown sequence — worker pools draining, the
 // audit flush — gets killed mid-flight.
 func TestEveryComposeServiceDeclaresAStopGracePeriod(t *testing.T) {
-	services := loadComposeServices(t)
+	services := loadComposeServices(t, composeFilePath)
 
 	for name, svc := range services {
 		if svc.StopGracePeriod == "" {
@@ -136,7 +151,7 @@ func TestEveryComposeServiceDeclaresAStopGracePeriod(t *testing.T) {
 // the mount because a service can name a volume the top-level `volumes:`
 // block does not declare, which fails the deploy outright.
 func TestRedisPersistsWithAOF(t *testing.T) {
-	services := loadComposeServices(t)
+	services := loadComposeServices(t, composeFilePath)
 
 	redis, ok := services["ledgerguard-redis"]
 	if !ok {
@@ -167,7 +182,7 @@ func TestRedisPersistsWithAOF(t *testing.T) {
 			"container's writable layer and is destroyed by the next `up -d --build`", want, redis.Volumes)
 	}
 
-	volumes := loadComposeVolumes(t)
+	volumes := loadComposeVolumes(t, composeFilePath)
 	if _, declared := volumes["lg_redisdata"]; !declared {
 		t.Errorf("the top-level volumes: block does not declare \"lg_redisdata\" (declares %v); "+
 			"a service mounting an undeclared volume fails the deploy", keysOf(volumes))
@@ -240,25 +255,41 @@ const appBackendBuildContext = "../../backend"
 // would silently stop checking that service. This test is what keeps that
 // anchor from rotting away one dropped `image:` key at a time.
 func TestAppServicesBuildingFromBackendDeclareAnImageTag(t *testing.T) {
-	services := loadComposeServices(t)
-
-	checked := 0
-	for name, svc := range services {
-		if svc.Build == nil || svc.Build.Context != appBackendBuildContext {
-			continue
-		}
-		checked++
-		if svc.Image == "" {
-			t.Errorf("service %q builds from %q but declares no image: tag; "+
-				"discoverAppServices() cross-references image: names to find services "+
-				"that reuse a built image without their own build: block, and an "+
-				"untagged build gives it nothing to match against", name, appBackendBuildContext)
-		}
+	cases := []struct {
+		name         string
+		path         string
+		buildContext string
+	}{
+		{"cohost", composeFilePath, appBackendBuildContext},
+		// Local rehearsal file: same anchor property matters for the same
+		// reason — discoverAppServices() must find worker/scheduler via
+		// their image: tag, the same way it does in the cohost file.
+		{"local", localComposeFilePath, localAppBackendBuildContext},
 	}
 
-	if checked == 0 {
-		t.Fatalf("no service in the compose file builds from %q — guard would silently "+
-			"pass vacuously", appBackendBuildContext)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+
+			checked := 0
+			for name, svc := range services {
+				if svc.Build == nil || svc.Build.Context != tc.buildContext {
+					continue
+				}
+				checked++
+				if svc.Image == "" {
+					t.Errorf("service %q builds from %q but declares no image: tag; "+
+						"discoverAppServices() cross-references image: names to find services "+
+						"that reuse a built image without their own build: block, and an "+
+						"untagged build gives it nothing to match against", name, tc.buildContext)
+				}
+			}
+
+			if checked == 0 {
+				t.Fatalf("no service in the compose file builds from %q — guard would silently "+
+					"pass vacuously", tc.buildContext)
+			}
+		})
 	}
 }
 
@@ -340,8 +371,23 @@ func isMigratorCommand(cmd interface{}) bool {
 // picked up automatically whether it has its own build: or reuses api's
 // image, the same way a hardcoded ["api"] list would NOT be.
 func TestEveryAppServiceWaitsForMigrate(t *testing.T) {
-	services := loadComposeServices(t)
-	assertAppServicesWaitForMigrate(t, services)
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"cohost", composeFilePath},
+		// Local rehearsal file: the whole reason it exists is to exercise
+		// the one-shot migrate job and the role split locally, so a role
+		// service that can start before migrate finishes is exactly the
+		// defect this file is meant to let the operator catch before it
+		// ever reaches the real host.
+		{"local", localComposeFilePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+			assertAppServicesWaitForMigrate(t, services)
+		})
+	}
 }
 
 // assertAppServicesWaitForMigrate is the guard's logic, factored out of
@@ -457,20 +503,45 @@ services:
 // the comment on the migrate service in the compose file), so leaving it
 // in scope just means this guard also catches an accidental one on it.
 func TestNoComposeServiceDeclaresContainerName(t *testing.T) {
-	services := loadComposeServices(t)
-	appServices := discoverAppServices(services)
-	if len(appServices) == 0 {
-		t.Fatal("no app service found in the compose file — guard would silently pass vacuously")
-	}
-
-	for name := range appServices {
-		svc := services[name]
-		if svc.ContainerName != "" {
-			t.Errorf("service %q declares container_name: %q; this blocks `docker compose "+
-				"--scale %s=N` — Compose refuses to start a second replica under a name "+
-				"every instance would collide on", name, svc.ContainerName, name)
+	t.Run("cohost", func(t *testing.T) {
+		services := loadComposeServices(t, composeFilePath)
+		appServices := discoverAppServices(services)
+		if len(appServices) == 0 {
+			t.Fatal("no app service found in the compose file — guard would silently pass vacuously")
 		}
-	}
+
+		for name := range appServices {
+			svc := services[name]
+			if svc.ContainerName != "" {
+				t.Errorf("service %q declares container_name: %q; this blocks `docker compose "+
+					"--scale %s=N` — Compose refuses to start a second replica under a name "+
+					"every instance would collide on", name, svc.ContainerName, name)
+			}
+		}
+	})
+
+	// Local rehearsal file: scope is EVERY service, not just the discovered
+	// app services. Unlike cohost, the local file's postgres/redis have no
+	// backup-script consumer that depends on a fixed literal name (those
+	// scripts are production/Hetzner-specific — see the comment at the top
+	// of docker-compose.yml), so there is no reason for them to carry
+	// container_name here, and every reason for them not to: keeping
+	// "nothing in this file has a fixed name" uniform is one less thing an
+	// operator has to remember when deciding whether `--scale <x>=N` is
+	// safe to try on a given service.
+	t.Run("local", func(t *testing.T) {
+		services := loadComposeServices(t, localComposeFilePath)
+
+		for name, svc := range services {
+			if svc.ContainerName != "" {
+				t.Errorf("service %q declares container_name: %q; the local compose file keeps "+
+					"no service pinned to a fixed name (not even postgres/redis — no backup "+
+					"script here depends on one, unlike cohost's ledgerguard-db/ledgerguard-redis), "+
+					"so this blocks `docker compose --scale %s=N` for no offsetting benefit",
+					name, svc.ContainerName, name)
+			}
+		}
+	})
 }
 
 // TestInfraSingletonsDeclareContainerName is the cheap complementary guard
@@ -483,8 +554,21 @@ func TestNoComposeServiceDeclaresContainerName(t *testing.T) {
 // on the literal name "ledgerguard-db" is enforced by nothing but a
 // comment, and a future "remove container_name for scaling" sweep could
 // silently remove it again.
+//
+// Deliberately cohost-only — not extended to the local rehearsal file. The
+// property this guards (pg-backup.sh/restore-check.sh resolving a
+// container by the literal name "ledgerguard-db") is specific to those two
+// production/Hetzner scripts, which are never pointed at the local
+// compose file (default env file /opt/ledgerguard/.env, an off-box copy, a
+// heartbeat URL — none of which make sense on a laptop). Running this
+// guard against the local file would demand a container_name it has no
+// consumer for, in direct tension with
+// TestNoComposeServiceDeclaresContainerName's local/"every service" case
+// above, which requires the opposite. Extending it would be mirroring
+// cohost's file shape for its own sake, not for a reason that holds up
+// locally.
 func TestInfraSingletonsDeclareContainerName(t *testing.T) {
-	services := loadComposeServices(t)
+	services := loadComposeServices(t, composeFilePath)
 	appServices := discoverAppServices(services)
 
 	infra := map[string]composeService{}
@@ -554,25 +638,40 @@ func discoverRoleServices(services map[string]composeService) map[string]compose
 // rather than being quietly excluded from
 // TestEveryRoleServiceSetsConnectionBudget / TestEveryRoleServiceOwnsSync.
 func TestEveryRoleServiceDeclaresRole(t *testing.T) {
-	services := loadComposeServices(t)
-	candidates := discoverRoleServices(services)
-	if len(candidates) == 0 {
-		t.Fatal("no role-service candidate found (every app service is the migrator?) — " +
-			"guard would silently pass vacuously")
-	}
+	// Extended to the local rehearsal file for the same reason it exists on
+	// cohost: that file's whole point is exercising the role split, and a
+	// role service silently defaulting to RoleAll (the most privileged
+	// role) would make the rehearsal pass without ever testing the thing
+	// it is for.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"cohost", composeFilePath},
+		{"local", localComposeFilePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+			candidates := discoverRoleServices(services)
+			if len(candidates) == 0 {
+				t.Fatal("no role-service candidate found (every app service is the migrator?) — " +
+					"guard would silently pass vacuously")
+			}
 
-	for name, svc := range candidates {
-		if svc.Environment == nil {
-			t.Errorf("service %q runs this app's binary but has no environment block at all, "+
-				"so no ROLE; an unset ROLE defaults to \"all\", the most privileged role", name)
-			continue
-		}
-		if _, ok := svc.Environment[roleServiceDiscriminator]; !ok {
-			t.Errorf("service %q runs this app's binary but declares no ROLE env var; an unset "+
-				"ROLE defaults to \"all\", the most privileged role, and this service would "+
-				"otherwise be silently excluded from TestEveryRoleServiceSetsConnectionBudget "+
-				"and TestEveryRoleServiceOwnsSync", name)
-		}
+			for name, svc := range candidates {
+				if svc.Environment == nil {
+					t.Errorf("service %q runs this app's binary but has no environment block at all, "+
+						"so no ROLE; an unset ROLE defaults to \"all\", the most privileged role", name)
+					continue
+				}
+				if _, ok := svc.Environment[roleServiceDiscriminator]; !ok {
+					t.Errorf("service %q runs this app's binary but declares no ROLE env var; an unset "+
+						"ROLE defaults to \"all\", the most privileged role, and this service would "+
+						"otherwise be silently excluded from TestEveryRoleServiceSetsConnectionBudget "+
+						"and TestEveryRoleServiceOwnsSync", name)
+				}
+			}
+		})
 	}
 }
 
@@ -584,23 +683,40 @@ func TestEveryRoleServiceDeclaresRole(t *testing.T) {
 // sized for a single ROLE=all instance and would blow past
 // max_connections once N role services each open their own pool.
 func TestEveryRoleServiceSetsConnectionBudget(t *testing.T) {
-	services := loadComposeServices(t)
-	roleServices := discoverRoleServices(services)
-	if len(roleServices) == 0 {
-		t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
-			"pass vacuously")
-	}
+	// Extended to the local file. This only checks that the values are
+	// SET, not what they are — the actual numbers are file-specific
+	// arithmetic (see each compose file's own connection-budget comment,
+	// derived against that file's own planned replica count), and this
+	// guard deliberately does not assert any particular number so the two
+	// files can state different arithmetic without one of them failing
+	// the other's guard.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"cohost", composeFilePath},
+		{"local", localComposeFilePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+			roleServices := discoverRoleServices(services)
+			if len(roleServices) == 0 {
+				t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
+					"pass vacuously")
+			}
 
-	for name, svc := range roleServices {
-		if svc.Environment["DB_MAX_CONNS"] == "" {
-			t.Errorf("role service %q has no DB_MAX_CONNS set; it would fall back to "+
-				"postgres.go's package default (25), sized for one ROLE=all instance, not "+
-				"for N role replicas sharing Postgres's max_connections", name)
-		}
-		if svc.Environment["DB_MIN_CONNS"] == "" {
-			t.Errorf("role service %q has no DB_MIN_CONNS set; it would fall back to "+
-				"postgres.go's package default (5)", name)
-		}
+			for name, svc := range roleServices {
+				if svc.Environment["DB_MAX_CONNS"] == "" {
+					t.Errorf("role service %q has no DB_MAX_CONNS set; it would fall back to "+
+						"postgres.go's package default (25), sized for one ROLE=all instance, not "+
+						"for N role replicas sharing Postgres's max_connections", name)
+				}
+				if svc.Environment["DB_MIN_CONNS"] == "" {
+					t.Errorf("role service %q has no DB_MIN_CONNS set; it would fall back to "+
+						"postgres.go's package default (5)", name)
+				}
+			}
+		})
 	}
 }
 
@@ -616,35 +732,51 @@ func TestEveryRoleServiceSetsConnectionBudget(t *testing.T) {
 // than relying on scheduler's own boot-time refusal to catch the mistake
 // everywhere.
 func TestEveryRoleServiceOwnsSync(t *testing.T) {
-	services := loadComposeServices(t)
-	roleServices := discoverRoleServices(services)
-	if len(roleServices) == 0 {
-		t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
-			"pass vacuously")
-	}
+	// Extended to the local file: QUEUE_OWNS_SYNC=true is a hard
+	// requirement enforced by requireBootableRoleConfig
+	// (backend/cmd/server/roles.go) regardless of which compose file
+	// boots the process — ROLE=scheduler refuses to start without it
+	// everywhere, not just on the real host — so the rehearsal must carry
+	// the same value or it rehearses a configuration that cannot boot.
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"cohost", composeFilePath},
+		{"local", localComposeFilePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+			roleServices := discoverRoleServices(services)
+			if len(roleServices) == 0 {
+				t.Fatal("no compose service sets ROLE in its environment — guard would silently " +
+					"pass vacuously")
+			}
 
-	for name, svc := range roleServices {
-		got := svc.Environment["QUEUE_OWNS_SYNC"]
-		if got != "true" {
-			t.Errorf("role service %q has QUEUE_OWNS_SYNC=%q, want \"true\"; main.go only "+
-				"constructs the queue wiring when (OwnsSync || RunsWorkers), so a role "+
-				"service missing this either never refuses the legacy sync routes (api) or "+
-				"never runs the nightly catch-up scheduler (scheduler)", name, got)
-		}
+			for name, svc := range roleServices {
+				got := svc.Environment["QUEUE_OWNS_SYNC"]
+				if got != "true" {
+					t.Errorf("role service %q has QUEUE_OWNS_SYNC=%q, want \"true\"; main.go only "+
+						"constructs the queue wiring when (OwnsSync || RunsWorkers), so a role "+
+						"service missing this either never refuses the legacy sync routes (api) or "+
+						"never runs the nightly catch-up scheduler (scheduler)", name, got)
+				}
+			}
+		})
 	}
 }
 
 // loadComposeVolumes returns the compose file's top-level volumes block.
-func loadComposeVolumes(t *testing.T) map[string]interface{} {
+func loadComposeVolumes(t *testing.T, path string) map[string]interface{} {
 	t.Helper()
 
-	data, err := os.ReadFile(composeFilePath)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("failed to read compose file at %q: %v", composeFilePath, err)
+		t.Fatalf("failed to read compose file at %q: %v", path, err)
 	}
 	var cf composeFile
 	if err := yaml.Unmarshal(data, &cf); err != nil {
-		t.Fatalf("failed to parse compose file at %q: %v", composeFilePath, err)
+		t.Fatalf("failed to parse compose file at %q: %v", path, err)
 	}
 	return cf.Volumes
 }

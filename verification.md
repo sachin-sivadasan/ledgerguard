@@ -2108,3 +2108,60 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `DECISIONS.md` (ADR-084), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`,
       `future.md` updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## Local multi-instance compose rehearsal (2026-12-28)
+
+- [x] Root `docker-compose.yml` parses: `docker compose -f docker-compose.yml config`
+      and `docker compose -f docker-compose.yml --profile full config` both exit 0,
+      every service (`postgres`, `redis`, `migrate`, `api`, `worker`, `scheduler`)
+      resolves.
+- [x] Guards extended to cover the local file, verified green:
+      `TestAppServicesBuildingFromBackendDeclareAnImageTag/local`,
+      `TestEveryAppServiceWaitsForMigrate/local`,
+      `TestNoComposeServiceDeclaresContainerName/local`,
+      `TestEveryRoleServiceDeclaresRole/local`,
+      `TestEveryRoleServiceSetsConnectionBudget/local`,
+      `TestEveryRoleServiceOwnsSync/local`.
+- [x] **Mutation 1** — added `container_name: ledgerguard-worker-mutation` to the
+      local `worker` service. `docker compose -f docker-compose.yml --profile full
+      config` still exited 0 (parses fine — Compose itself doesn't refuse this at
+      config time). `go test ./internal/infrastructure/config/... -run
+      TestNoComposeServiceDeclaresContainerName -v -count=1`:
+      `TestNoComposeServiceDeclaresContainerName/local` FAILed —
+      `deploy_guard_test.go:537: service "worker" declares container_name:
+      "ledgerguard-worker-mutation"; the local compose file keeps no service pinned
+      to a fixed name (not even postgres/redis — no backup script here depends on
+      one, unlike cohost's ledgerguard-db/ledgerguard-redis), so this blocks `docker
+      compose --scale worker=N` for no offsetting benefit`.
+      `TestNoComposeServiceDeclaresContainerName/cohost` stayed green. Reverted.
+- [x] **Mutation 2** — removed the `migrate:` entry from local `worker`'s
+      `depends_on` (left `postgres`/`redis` in place). File still parsed
+      (`config` exit 0). `go test ... -run TestEveryAppServiceWaitsForMigrate -v
+      -count=1`: `TestEveryAppServiceWaitsForMigrate/local` FAILed —
+      `deploy_guard_test.go:388: service "worker" runs this app's binary but has no
+      depends_on "migrate" entry; it can start before migrations have run`.
+      `TestEveryAppServiceWaitsForMigrate/cohost` stayed green. Reverted.
+- [x] **Mutation 3** — removed `ROLE: "scheduler"` from local `scheduler`'s
+      `environment` block. File still parsed (`config` exit 0). `go test ... -run
+      TestEveryRoleServiceDeclaresRole -v -count=1`:
+      `TestEveryRoleServiceDeclaresRole/local` FAILed —
+      `deploy_guard_test.go:668: service "scheduler" runs this app's binary but
+      declares no ROLE env var; an unset ROLE defaults to "all", the most privileged
+      role, and this service would otherwise be silently excluded from
+      TestEveryRoleServiceSetsConnectionBudget and TestEveryRoleServiceOwnsSync`.
+      `TestEveryRoleServiceDeclaresRole/cohost` stayed green. Reverted.
+- [x] **Negative control** — after reverting all three mutations, `diff` against the
+      pre-mutation file showed no difference; `docker compose -f docker-compose.yml
+      --profile full config` and the no-profile `config` both exited 0; the full
+      `go test ./internal/infrastructure/config/... -v -count=1` suite (including
+      every cohost guard) passed green throughout — the cohost guards never went red
+      from any of the three local-only mutations above.
+- [x] `git status --porcelain` confirmed clean of stray files (only
+      `docker-compose.yml` and `deploy_guard_test.go` modified, matching the
+      intended change set) before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, 1748 `=== RUN` lines (verbose, including subtests; baseline was 1736,
+      +12 for the six extended guards' new cohost/local subtests), 0 failures.
+      stdlib assertions only, no new dependency.
+- [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `CLAUDE.md` updated.
+- [x] No attribution/session trailers added to any file or commit message.

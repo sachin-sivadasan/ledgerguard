@@ -1,7 +1,69 @@
+# Local rehearsal of the multi-instance architecture — the laptop analogue
+# of deploy/cohost/docker-compose.cohost.yml. Read that file first; this one
+# mirrors its structure and reasoning on purpose, and the differences below
+# are the ones that are supposed to exist, not drift.
+#
+# Differences from cohost that are CORRECT and must stay:
+#   - No checkoutmate here: no `checkoutmate_default` external network, no
+#     reuse of someone else's nginx. This laptop reaches the api directly on
+#     its published port (8080) instead of through a shared reverse proxy.
+#   - Service names stay plain ("postgres", "redis") instead of cohost's
+#     "ledgerguard-db"/"ledgerguard-redis". Cohost renamed them to dodge a
+#     collision with checkoutmate's own "postgres"/"redis" services on the
+#     SAME docker network — a collision that does not exist here, because
+#     this compose project has no other stack sharing its network.
+#   - No container_name anywhere, including on postgres/redis. Cohost keeps
+#     container_name on its db/redis singletons because
+#     scripts/backup/pg-backup.sh and restore-check.sh `docker
+#     exec`/`docker inspect` them by that exact literal name. Those scripts
+#     are production/Hetzner-specific (default env file
+#     /opt/ledgerguard/.env, off-box copy, a heartbeat URL) and are never
+#     pointed at this file, so the one reason cohost pins those two names
+#     does not apply locally. Since postgres/redis never scale here either,
+#     dropping container_name on them costs nothing and keeps the "nothing
+#     in this file has a fixed name" property uniform — see
+#     TestNoComposeServiceDeclaresContainerName in
+#     backend/internal/infrastructure/config/deploy_guard_test.go, which
+#     now checks every service in this file, not just the app services.
+#   - Published host ports (5432, 6379, 8080) and the postgres/postgres
+#     credentials stay. They are deliberate local conveniences — connecting
+#     a GUI client to localhost:5432, curling localhost:8080 directly — and
+#     are not a production credential to "harden".
+#   - AUDIT_RETENTION_DAYS is left unset (code default = keep forever, prune
+#     nothing) per docs/SECURITY_CHECKLIST.md's explicit call-out that local
+#     dev is deliberately left on that default.
+#
+# Connection budget (mirrors cohost's Task 7 comment, scaled down for a
+# laptop rather than copying cohost's numbers, which were derived against a
+# production max_connections and a different replica plan):
+#   Postgres's max_connections is not set below, so it runs on the Postgres
+#   16 image default: 100. superuser_reserved_connections defaults to 3,
+#   leaving 97 for app use.
+#   Rehearsal replicas this file is sized for: api x1, worker x1-4 (the
+#   point of this file is `docker compose up --profile full --scale
+#   worker=N`), scheduler x1 (the lease means only one is ever active, but
+#   every replica's pool still opens whether or not it holds it).
+#   DB_MAX_CONNS per role: api=10, worker=5, scheduler=3.
+#   Worst case this file is meant to rehearse (worker scaled to 4):
+#   1*10 (api) + 4*5 (worker) + 1*3 (scheduler) = 33, plus the one-shot
+#   migrate job's single transient connection = 34.
+#   Headroom: 97 - 34 = 63 connections — enough room to scale worker
+#   further (or add a second api) before this arithmetic needs re-deriving.
+#
+# profiles: [full] gate. Kept, and now covers all four app services
+# (migrate, api, worker, scheduler), not just the old single `backend`
+# service. Rationale for keeping it instead of dropping it now that there
+# are four app services: the plain `docker compose up` (no profile) case —
+# "I just want Postgres+Redis so I can `go run ./cmd/server` on the host" —
+# is still a real workflow this repo's Go quick-reference commands use, and
+# it would be a regression if adding the role split made every local `up`
+# also build and boot three extra Go processes nobody asked for. Rehearsing
+# the multi-instance split is an explicit, opt-in action
+# (`--profile full`), same as the old single-backend file treated running
+# the backend in Docker as opt-in.
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: ledgerguard-db
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -18,7 +80,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: ledgerguard-redis
     ports:
       - "6379:6379"
     volumes:
@@ -29,32 +90,166 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  # One-shot migration job — mirrors cohost's `migrate` service. Every app
+  # service below waits on this via depends_on:
+  # condition: service_completed_successfully instead of each role racing
+  # migrator.Up() at boot. restart: "no" is deliberate: a one-shot job that
+  # restarted forever on a migration failure would never surface as failed.
+  migrate:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: ledgerguard-api
+    # image: pins the tag this build produces — api below builds the
+    # identical image from the identical context and tags it the same, so
+    # TestAppServicesBuildingFromBackendDeclareAnImageTag's cross-reference
+    # (backend/internal/infrastructure/config/deploy_guard_test.go) can find
+    # worker/scheduler, which reuse this tag via `image:` alone.
+    image: ledgerguard-backend:local
+    command: ["--migrate-only"]
+    restart: "no"
+    environment:
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_USER: "postgres"
+      DB_PASSWORD: "postgres"
+      DB_NAME: "ledgerguard"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+    volumes:
+      - ./backend/migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles:
+      - full
+
+  # ROLE=api — serves the HTTP API, owns the nightly catch-up sync
+  # (QUEUE_OWNS_SYNC=true), does not drain the queue itself
+  # (QUEUE_RUNS_WORKERS=false).
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: ledgerguard-backend:local
     ports:
       - "8080:8080"
     environment:
-      - DB_HOST=postgres
-      - DB_PORT=5432
-      - DB_USER=postgres
-      - DB_PASSWORD=postgres
-      - DB_NAME=ledgerguard
-      - DB_SSLMODE=disable
-      - DB_MIGRATIONS_PATH=migrations
-      - SERVER_PORT=8080
-      - REDIS_ADDR=redis:6379
-      - QUEUE_ENABLED=true
+      ROLE: "api"
+      SERVER_PORT: "8080"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_USER: "postgres"
+      DB_PASSWORD: "postgres"
+      DB_NAME: "ledgerguard"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "10"
+      DB_MIN_CONNS: "2"
+      REDIS_ADDR: "redis:6379"
+      QUEUE_ENABLED: "true"
+      # Required on every role service — see backend/cmd/server/roles.go's
+      # requireBootableRoleConfig. Without it, api falls through to the
+      # legacy SyncScheduler, whose Start() always errors, and the process
+      # crash-loops under restart: unless-stopped with no diagnostic naming
+      # the missing variable.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
     volumes:
       - ./backend/firebase-credentials.json:/app/firebase-credentials.json:ro
       - ./backend/migrations:/app/migrations:ro
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     profiles:
-      - full  # docker compose --profile full up
+      - full
+
+  # ROLE=worker — drains the Redis-backed sync queue
+  # (QUEUE_RUNS_WORKERS=true). No container_name and no published port: the
+  # point of this service is `docker compose up --profile full --scale
+  # worker=2`, and a fixed name or a fixed host-port mapping would make
+  # that fail outright (Compose refuses a second replica under either).
+  # `docker logs ledgerguard-api`-style lookups by a guessed fixed name do
+  # not resolve for this service — use `docker compose logs worker` (or
+  # `docker compose ps` to see the per-replica container names Compose
+  # generates) instead.
+  worker:
+    image: ledgerguard-backend:local
+    environment:
+      ROLE: "worker"
+      SERVER_PORT: "8080"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_USER: "postgres"
+      DB_PASSWORD: "postgres"
+      DB_NAME: "ledgerguard"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "5"
+      DB_MIN_CONNS: "1"
+      REDIS_ADDR: "redis:6379"
+      QUEUE_ENABLED: "true"
+      # Required on every role service — see the comment on api's
+      # QUEUE_OWNS_SYNC above.
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "true"
+    volumes:
+      - ./backend/firebase-credentials.json:/app/firebase-credentials.json:ro
+      - ./backend/migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    profiles:
+      - full
+
+  # ROLE=scheduler — runs the background schedulers (sync, notifications,
+  # etc.) behind a Redis lease, so only one instance is ever active even if
+  # this were scaled. QUEUE_OWNS_SYNC=true is non-negotiable here:
+  # requireBootableRoleConfig (backend/cmd/server/roles.go) refuses to boot
+  # ROLE=scheduler at all without it, because without it the
+  # dailyCatchupScheduler is never constructed and this process would boot
+  # healthy, pass its health probe, and acquire the lease, while the
+  # nightly catch-up silently never runs.
+  scheduler:
+    image: ledgerguard-backend:local
+    environment:
+      ROLE: "scheduler"
+      SERVER_PORT: "8080"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_USER: "postgres"
+      DB_PASSWORD: "postgres"
+      DB_NAME: "ledgerguard"
+      DB_SSLMODE: "disable"
+      DB_MIGRATIONS_PATH: "/app/migrations"
+      # See the connection-budget comment at the top of this file.
+      DB_MAX_CONNS: "3"
+      DB_MIN_CONNS: "1"
+      REDIS_ADDR: "redis:6379"
+      QUEUE_ENABLED: "true"
+      QUEUE_OWNS_SYNC: "true"
+      QUEUE_RUNS_WORKERS: "false"
+    volumes:
+      - ./backend/firebase-credentials.json:/app/firebase-credentials.json:ro
+      - ./backend/migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    profiles:
+      - full
 
 volumes:
   postgres_data:

@@ -7103,3 +7103,68 @@ Files: `backend/internal/interfaces/http/middleware/chat_rate_limiter.go`,
 `DECISIONS.md` (ADR-084), `future.md`, `verification.md`, `TEST_PLAN.md`.
 
 Full report: `.superpowers/sdd/chat-spend-cap-report.md`.
+
+## Local multi-instance compose rehearsal (2026-12-28)
+
+Root `docker-compose.yml` rebuilt to mirror `deploy/cohost/docker-compose.cohost.yml`'s
+role split, so the operator can rehearse the multi-instance architecture on their
+laptop before rebuilding the Hetzner host. Previously it was the pre-split shape
+(`postgres`, `redis`, one `backend` service, `container_name` on all three, no
+`worker`/`scheduler`, no one-shot migration job, no `ROLE`) — running it exercised
+none of the role gating, the scheduler lease, the one-shot migration, or a shared
+rate-limit budget across two workers.
+
+**New shape** (all under a `profiles: [full]` gate, so plain `docker compose up`
+still only starts `postgres`/`redis` for the `go run ./cmd/server` workflow):
+- `migrate` — one-shot `--migrate-only` job; `api`/`worker`/`scheduler` each
+  `depends_on: migrate: condition: service_completed_successfully`.
+- `api` (`ROLE=api`, `QUEUE_RUNS_WORKERS=false`), `worker` (`ROLE=worker`,
+  `QUEUE_RUNS_WORKERS=true`), `scheduler` (`ROLE=scheduler`) — all three set
+  `QUEUE_OWNS_SYNC=true` (hard boot requirement — `requireBootableRoleConfig`,
+  `backend/cmd/server/roles.go`) and their own `DB_MAX_CONNS`/`DB_MIN_CONNS`.
+- No `container_name` on any service, including `postgres`/`redis` (unlike cohost,
+  which keeps it on its db/redis singletons for `scripts/backup/*.sh`'s literal-name
+  dependency — that dependency does not exist locally, so there is no reason to pin
+  anything here). This is what makes `docker compose --profile full up --scale
+  worker=2` possible.
+- Kept deliberately: published host ports (5432/6379/8080), `postgres`/`postgres`
+  credentials, `AUDIT_RETENTION_DAYS` left at the code default (per
+  `docs/SECURITY_CHECKLIST.md`'s existing call-out), no checkoutmate network/nginx.
+
+**Connection budget** (own arithmetic, not copied from cohost's production numbers):
+Postgres 16 default `max_connections`=100, minus 3 reserved = 97 for app use.
+`DB_MAX_CONNS`: api=10, worker=5, scheduler=3. Worst case this file is sized for
+(worker scaled to 4): 10 + 4×5 + 3 + 1 (migrate's transient connection) = 34; headroom
+63. Full reasoning is in the compose file's own header comment.
+
+**Guard coverage** (`backend/internal/infrastructure/config/deploy_guard_test.go`) —
+extended to the local file: `TestAppServicesBuildingFromBackendDeclareAnImageTag`,
+`TestEveryAppServiceWaitsForMigrate`, `TestNoComposeServiceDeclaresContainerName`
+(scope widened to ALL services for the local file, not just discovered app services),
+`TestEveryRoleServiceDeclaresRole`, `TestEveryRoleServiceSetsConnectionBudget`
+(presence only, not specific values), `TestEveryRoleServiceOwnsSync`. Deliberately
+NOT extended: `TestInfraSingletonsDeclareContainerName` (its property is a
+production/Hetzner backup-script dependency that is never pointed at this file),
+`TestRedisPersistsWithAOF` and the nginx guards (no AOF/nginx concern locally),
+`TestEveryComposeServiceDeclaresAStopGracePeriod` (a production shutdown-grace
+concern, out of scope for a laptop rehearsal). Reasoning for each is in the test
+file's comments next to the extended/non-extended guard.
+
+**Mutations run and reverted** (verbatim in `verification.md`): container_name on
+local `worker`; removing `depends_on: migrate` from local `worker`; removing `ROLE`
+from local `scheduler`. Each caught by name by the corresponding guard; cohost's own
+guards stayed green throughout; the file re-parsed cleanly after every revert.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. 1748 `=== RUN` lines (verbose, including subtests; up from the
+1736 baseline, +12 for the new cohost/local subtests on the six extended guards), 0
+failures. stdlib assertions only, no new dependency.
+
+Docs updated: `CLAUDE.md` (Quick Reference — new "Local Multi-Instance Rehearsal"
+section), `verification.md`, `TEST_PLAN.md`.
+
+Files: `docker-compose.yml`,
+`backend/internal/infrastructure/config/deploy_guard_test.go`, `CLAUDE.md`,
+`verification.md`, `TEST_PLAN.md`.
+
+Full report: `.superpowers/sdd/local-compose-role-split-report.md`.

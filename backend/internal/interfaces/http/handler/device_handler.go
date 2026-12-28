@@ -8,6 +8,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // DeviceHandler handles device token registration endpoints
@@ -31,38 +32,38 @@ type RegisterDeviceRequest struct {
 func (h *DeviceHandler) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
 	var req RegisterDeviceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
 	if req.DeviceToken == "" {
-		writeJSONError(w, http.StatusBadRequest, "device_token is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "device_token is required")
 		return
 	}
 
 	if req.Platform == "" {
-		writeJSONError(w, http.StatusBadRequest, "platform is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "platform is required")
 		return
 	}
 
 	platform := entity.Platform(req.Platform)
 	if !platform.IsValid() {
-		writeJSONError(w, http.StatusBadRequest, "Invalid platform. Must be one of: ios, android, web")
+		apierror.WriteStatus(w, http.StatusBadRequest, "Invalid platform. Must be one of: ios, android, web")
 		return
 	}
 
 	if err := h.notificationService.RegisterDevice(r.Context(), user.ID, req.DeviceToken, platform); err != nil {
 		if errors.Is(err, service.ErrInvalidPlatform) {
-			writeJSONError(w, http.StatusBadRequest, "Invalid platform")
+			apierror.WriteStatus(w, http.StatusBadRequest, "Invalid platform")
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "Failed to register device")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "Failed to register device")
 		return
 	}
 
@@ -83,27 +84,27 @@ type UnregisterDeviceRequest struct {
 func (h *DeviceHandler) UnregisterDevice(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
 	var req UnregisterDeviceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
 	if req.DeviceToken == "" {
-		writeJSONError(w, http.StatusBadRequest, "device_token is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "device_token is required")
 		return
 	}
 
 	if err := h.notificationService.UnregisterDevice(r.Context(), user.ID, req.DeviceToken); err != nil {
 		if errors.Is(err, service.ErrDeviceTokenNotFound) {
-			writeJSONError(w, http.StatusNotFound, "Device token not found")
+			apierror.WriteStatus(w, http.StatusNotFound, "Device token not found")
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "Failed to unregister device")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "Failed to unregister device")
 		return
 	}
 

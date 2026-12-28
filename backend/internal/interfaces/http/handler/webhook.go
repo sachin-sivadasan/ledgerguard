@@ -13,6 +13,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // WebhookHandler handles incoming Shopify webhooks
@@ -33,7 +34,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to read webhook body", zap.Error(err))
-		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 
@@ -44,7 +45,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if topic == "" {
 		logging.FromContext(r.Context()).Warn("missing X-Shopify-Topic header")
-		writeJSONError(w, http.StatusBadRequest, "missing topic header")
+		apierror.WriteStatus(w, http.StatusBadRequest, "missing topic header")
 		return
 	}
 
@@ -82,7 +83,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 
@@ -107,7 +108,7 @@ func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Reque
 func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 
@@ -132,7 +133,7 @@ func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http
 func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 
@@ -157,7 +158,7 @@ func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Req
 func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
 

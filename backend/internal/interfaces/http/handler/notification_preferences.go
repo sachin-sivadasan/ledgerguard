@@ -11,6 +11,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type NotificationPreferencesHandler struct {
@@ -25,7 +26,7 @@ func NewNotificationPreferencesHandler(repo repository.NotificationPreferencesRe
 func (h *NotificationPreferencesHandler) GetNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
@@ -35,7 +36,7 @@ func (h *NotificationPreferencesHandler) GetNotificationPreferences(w http.Respo
 			// Return default preferences if none exist
 			prefs = entity.NewNotificationPreferences(user.ID)
 		} else {
-			writeJSONError(w, http.StatusInternalServerError, "Failed to fetch notification preferences")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "Failed to fetch notification preferences")
 			return
 		}
 	}
@@ -48,13 +49,13 @@ func (h *NotificationPreferencesHandler) GetNotificationPreferences(w http.Respo
 func (h *NotificationPreferencesHandler) SaveNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
 	var req NotificationPreferencesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
@@ -84,7 +85,7 @@ func (h *NotificationPreferencesHandler) SaveNotificationPreferences(w http.Resp
 	}
 
 	if err := h.repo.Upsert(r.Context(), prefs); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to save notification preferences")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "Failed to save notification preferences")
 		return
 	}
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/application/service"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // contextKey is a custom type for context keys to avoid collisions
@@ -62,7 +63,7 @@ func (m *APIKeyAuth) Middleware(next http.Handler) http.Handler {
 		}
 
 		if apiKey == "" {
-			writeJSONError(w, http.StatusUnauthorized, "API key required")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "API key required")
 			return
 		}
 
@@ -71,11 +72,11 @@ func (m *APIKeyAuth) Middleware(next http.Handler) http.Handler {
 		if err != nil {
 			switch err {
 			case service.ErrAPIKeyNotFound:
-				writeJSONError(w, http.StatusUnauthorized, "invalid API key")
+				apierror.WriteStatus(w, http.StatusUnauthorized, "invalid API key")
 			case service.ErrAPIKeyRevoked:
-				writeJSONError(w, http.StatusUnauthorized, "API key has been revoked")
+				apierror.WriteStatus(w, http.StatusUnauthorized, "API key has been revoked")
 			default:
-				writeJSONError(w, http.StatusInternalServerError, "authentication error")
+				apierror.WriteStatus(w, http.StatusInternalServerError, "authentication error")
 			}
 			return
 		}
@@ -89,11 +90,4 @@ func (m *APIKeyAuth) Middleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
-}
-
-func writeJSONError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	// Simple JSON encoding to avoid import cycle
-	w.Write([]byte(`{"error":{"code":"` + http.StatusText(status) + `","message":"` + message + `"}}`))
 }

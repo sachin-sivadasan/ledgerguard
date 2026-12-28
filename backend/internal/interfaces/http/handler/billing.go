@@ -13,6 +13,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // DeliveryClaimer admits each (provider, delivery id) pair exactly once.
@@ -52,7 +53,7 @@ func (h *BillingHandler) SetDeliveryClaimer(c DeliveryClaimer) {
 func (h *BillingHandler) CreateCheckout(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -60,20 +61,20 @@ func (h *BillingHandler) CreateCheckout(w http.ResponseWriter, r *http.Request) 
 		Plan string `json:"plan"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	plan := valueobject.ParseBillingPlan(req.Plan)
 	if !plan.IsValid() {
-		writeJSONError(w, http.StatusBadRequest, "invalid plan: must be STARTER or PRO")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid plan: must be STARTER or PRO")
 		return
 	}
 
 	result, err := h.billingService.CreateCheckout(r.Context(), user.ID, plan)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("checkout failed", zap.String("user_id", user.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to create checkout: %v", err))
+		apierror.WriteStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to create checkout: %v", err))
 		return
 	}
 
@@ -85,14 +86,14 @@ func (h *BillingHandler) CreateCheckout(w http.ResponseWriter, r *http.Request) 
 func (h *BillingHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	status, err := h.billingService.GetBillingStatus(r.Context(), user.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("get billing status failed", zap.String("user_id", user.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to get billing status")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to get billing status")
 		return
 	}
 

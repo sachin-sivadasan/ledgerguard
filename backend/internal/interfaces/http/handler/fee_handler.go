@@ -10,6 +10,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type FeeHandler struct {
@@ -78,7 +79,7 @@ func (h *FeeHandler) resolveTier(ctx context.Context, app *entity.App) (valueobj
 func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeFeeError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 	tier, tierSource := h.resolveTier(r.Context(), app)
@@ -102,7 +103,7 @@ func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 	// Get transactions
 	transactions, err2 := h.transactionRepo.FindByAppID(r.Context(), app.ID, start, end)
 	if err2 != nil {
-		writeFeeError(w, http.StatusInternalServerError, "failed to fetch transactions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch transactions")
 		return
 	}
 
@@ -149,24 +150,13 @@ func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeFeeError(w http.ResponseWriter, statusCode int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]string{
-			"code":    http.StatusText(statusCode),
-			"message": message,
-		},
-	})
-}
-
 // GetTierBreakdown returns the fee breakdown for a hypothetical amount
 // GET /api/v1/apps/{appID}/fees/breakdown?amount_cents=4900
 // appID is numeric Shopify app ID (e.g., "4599915")
 func (h *FeeHandler) GetTierBreakdown(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeFeeError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 	currentTier := &app.RevenueShareTier
@@ -233,7 +223,7 @@ func (h *FeeHandler) GetTierBreakdown(w http.ResponseWriter, r *http.Request) {
 func (h *FeeHandler) GetMonthlyProfitBreakdown(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeFeeError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 

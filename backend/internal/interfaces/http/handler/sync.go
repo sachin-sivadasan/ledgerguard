@@ -9,6 +9,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type SyncHandler struct {
@@ -62,7 +63,7 @@ func (h *SyncHandler) refuseIfQueueOwnsSync(w http.ResponseWriter) bool {
 	if !h.queueOwnsSync {
 		return false
 	}
-	writeJSONError(w, http.StatusConflict,
+	apierror.WriteStatus(w, http.StatusConflict,
 		"this sync route is disabled while the queue owns syncing; use POST /api/v1/sync/enqueue/{appID} instead")
 	return true
 }
@@ -76,21 +77,21 @@ func (h *SyncHandler) SyncAllApps(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Sync all apps
 	results, err := h.syncService.SyncAllApps(r.Context(), partnerAccount.ID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "sync failed")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "sync failed")
 		return
 	}
 
@@ -125,40 +126,40 @@ func (h *SyncHandler) SyncApp(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	appIDStr := chi.URLParam(r, "appID")
 	appID, err := uuid.Parse(appIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid app ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid app ID")
 		return
 	}
 
 	// Get user's partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Tenant isolation: verify the app belongs to the user's partner account
 	app, err := h.appRepo.FindByID(r.Context(), appID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "app not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "app not found")
 		return
 	}
 
 	if app.PartnerAccountID != partnerAccount.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
 	// Sync the app
 	result, err := h.syncService.SyncApp(r.Context(), appID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		apierror.WriteStatus(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 

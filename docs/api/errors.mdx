@@ -37,10 +37,17 @@ For GraphQL, errors appear in the `errors` array:
 | `200` | Success |
 | `400` | Bad Request - Invalid parameters |
 | `401` | Unauthorized - Missing or invalid API key |
+| `402` | Payment Required - Plan limit reached |
 | `403` | Forbidden - Access denied to resource |
 | `404` | Not Found - Resource doesn't exist |
+| `405` | Method Not Allowed - Wrong HTTP method for this endpoint |
+| `409` | Conflict - Request conflicts with the resource's current state |
+| `410` | Gone - Resource existed but is no longer available |
 | `429` | Too Many Requests - Rate limit exceeded |
 | `500` | Internal Server Error - Something went wrong |
+| `501` | Not Implemented - Endpoint recognized but not yet available |
+| `502` | Bad Gateway - An upstream service LedgerGuard depends on failed |
+| `503` | Service Unavailable - LedgerGuard is temporarily unable to serve the request |
 
 ## Error Codes
 
@@ -201,6 +208,155 @@ Something went wrong on our end.
 **Solution:**
 - Retry the request after a brief delay
 - If the error persists, contact support@ledgerguard.app
+
+---
+
+### PAYMENT_REQUIRED
+
+**HTTP Status:** `402`
+
+Your plan does not allow this action (for example, you've reached a seat or
+feature limit).
+
+```json
+{
+  "error": {
+    "code": "PAYMENT_REQUIRED",
+    "message": "Member limit reached for your plan"
+  }
+}
+```
+
+**Solution:**
+- Upgrade your plan, or remove existing members/resources to free up room
+
+---
+
+### METHOD_NOT_ALLOWED
+
+**HTTP Status:** `405`
+
+The endpoint exists, but not for the HTTP method you used.
+
+```json
+{
+  "error": {
+    "code": "METHOD_NOT_ALLOWED",
+    "message": "only POST is allowed"
+  }
+}
+```
+
+**Solution:**
+- Check the endpoint's documented method and retry with that method
+
+---
+
+### CONFLICT
+
+**HTTP Status:** `409`
+
+The request conflicts with the resource's current state.
+
+```json
+{
+  "error": {
+    "code": "CONFLICT",
+    "message": "app already tracked"
+  }
+}
+```
+
+**Causes:**
+- The resource is already in the state you're trying to put it in (e.g. an
+  API key that is already revoked)
+- A sync is already running for this app
+
+**Solution:**
+- Re-read the resource's current state before retrying
+
+---
+
+### GONE
+
+**HTTP Status:** `410`
+
+The resource existed but is no longer available (for example, an invitation
+that expired).
+
+```json
+{
+  "error": {
+    "code": "GONE",
+    "message": "invitation expired"
+  }
+}
+```
+
+**Solution:**
+- Request a new invitation/resource rather than retrying this one
+
+---
+
+### NOT_IMPLEMENTED
+
+**HTTP Status:** `501`
+
+The endpoint is recognized but the feature behind it isn't available yet.
+
+```json
+{
+  "error": {
+    "code": "NOT_IMPLEMENTED",
+    "message": "this feature is not yet available"
+  }
+}
+```
+
+**Solution:**
+- Check the changelog for availability, or contact support@ledgerguard.app
+
+---
+
+### BAD_GATEWAY
+
+**HTTP Status:** `502`
+
+An upstream service LedgerGuard depends on (e.g. the Shopify Partner API)
+failed or returned an invalid response.
+
+```json
+{
+  "error": {
+    "code": "BAD_GATEWAY",
+    "message": "failed to fetch apps from Partner API"
+  }
+}
+```
+
+**Solution:**
+- Retry after a brief delay; if it persists, contact support@ledgerguard.app
+
+---
+
+### SERVICE_UNAVAILABLE
+
+**HTTP Status:** `503`
+
+LedgerGuard is temporarily unable to serve the request (a dependency isn't
+configured, or the service is overloaded).
+
+```json
+{
+  "error": {
+    "code": "SERVICE_UNAVAILABLE",
+    "message": "service temporarily unavailable"
+  }
+}
+```
+
+**Solution:**
+- Retry with exponential backoff
 
 ---
 

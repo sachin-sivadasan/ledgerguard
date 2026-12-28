@@ -1951,3 +1951,70 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `IMPLEMENTATION_LOG.md`, `future.md`, `prompts.md`, `verification.md` (this
       entry) updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## API error contract Task 2: error-code conformance + drift guard (2026-12-28)
+
+- [x] **Step 1:** Derived the documented vocabulary from `docs/api/errors.mdx` and
+      `docs/api/openapi.yaml` directly (grep + read), not from the plan's summary: 6
+      codes with worked examples (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`,
+      `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_ERROR`). Separately audited every
+      `http.Status*` identifier actually passed into the three named helpers (and the
+      five more discovered alongside them — see below) and found 7 more in live use
+      with no documented code: `PAYMENT_REQUIRED`(402), `METHOD_NOT_ALLOWED`(405),
+      `CONFLICT`(409), `GONE`(410), `NOT_IMPLEMENTED`(501), `BAD_GATEWAY`(502),
+      `SERVICE_UNAVAILABLE`(503). Added all 7 to `docs/api/errors.mdx` and
+      `openapi.yaml` docs-first, per the plan's own rule.
+- [x] **Step 2:** Wrote `TestWrite_ExplicitCodeSurvives` and
+      `TestWriteStatus_DerivesDocumentedCode` (one subtest per documented code) before
+      `apierror.go` existed with real bodies — confirmed failing (no package), then
+      implemented.
+- [x] **Step 3:** Implemented `backend/pkg/apierror`. Discovered **8** old helpers, not
+      3: `writeError`, `writeJSONErrorResponse`, two separately-defined `writeJSONError`
+      (handler/helpers.go and revenue_api/api_key_handler.go), a third `writeJSONError`
+      in revenue_api/api_key_auth.go (string-built to avoid an import), plus
+      `writeExportError`/`writeOnboardingError`/`writeFeeError` — all five of the last
+      group live in the *same* package as the first `writeJSONError`, i.e. one Go
+      package had 5 copies of the same bug. Replaced every call site (~65 files) and
+      deleted all 8 definitions. `go build`/`go vet` clean.
+- [x] **Step 4:** Two-way drift guard in `drift_test.go`, `go/ast`-based on both sides
+      (see TEST_PLAN.md for the discovery mechanism). `notYetEmitted` is empty — every
+      documented code now has a real emitter.
+- [x] **Step 5:** GraphQL — `internal/revenue_api/interfaces/graphql/handler.go` (the
+      one documented at `/v1/graphql` per `docs/api/graphql/overview.mdx`) already
+      attached a `code` to its errors, but two of the five codes it used
+      (`INVALID_REQUEST`, `METHOD_NOT_ALLOWED`) were not in the documented vocabulary.
+      Closed by deriving via `apierror.CodeForStatus` instead of hardcoding. The
+      internal chat GraphQL endpoint (`internal/chat/graphql`, gqlgen, mounted at a
+      different, Firebase-authed path, not documented by `docs/api/`) has no error
+      `code` at all (gqlgen's default error presenter) — out of scope since
+      undocumented; recorded in `future.md`.
+- [x] **Step 6:** Verify, mutate, commit.
+  - [x] Mutation (a): reverted `audit.go:120` to the old `http.StatusText` shape →
+        `TestDriftGuard_EveryEmittedCodeIsDocumented` FAILed:
+        `found the old http.StatusText(status) error shape still in use (bypasses
+        apierror entirely) at: .../audit.go:123`. Reverted.
+  - [x] Mutation (b): added `apierror.Write(w, http.StatusServiceUnavailable,
+        "AUDIT_LOG_UNAVAILABLE", ...)` at the same site → same test FAILed:
+        `the Go backend emits 1 error code(s) that docs/api/errors.mdx does not
+        document: AUDIT_LOG_UNAVAILABLE emitted at .../audit.go:120:3`. Reverted.
+  - [x] Mutation (c): removed `GONE`'s only emitter (`org_handler.go:297`, changed
+        `http.StatusGone` to `http.StatusInternalServerError`) →
+        `TestDriftGuard_EveryDocumentedCodeHasAnEmitter` FAILed: `docs/api/errors.mdx
+        (or openapi.yaml) documents 1 error code(s) the Go backend never emits, and
+        none of them is listed in notYetEmitted with a reason: GONE`. Reverted.
+  - [x] Mutation (d), the Task-1-lesson mutation: wrapped the `GONE` call site in a
+        new, differently-named local function (`mutationWrapWriteStatus`) so
+        discovery's literal `apierror.WriteStatus(`/`apierror.Write(` match no longer
+        recognises that call. Both drift tests FAILed: `found 1 apierror call site(s)
+        whose status/code this guard could not resolve ... org_handler.go:325:2
+        (WriteStatus status argument not resolvable)` — discovery does not silently
+        pass when an emission becomes unrecognisable; it fails loud instead. Reverted.
+  - [x] Negative control: `TestWriteStatus_DerivesDocumentedCode` and the existing
+        401/503/message-asserting tests across the suite stayed green throughout.
+  - [x] `git status --porcelain` clean after every revert, confirmed immediately
+        before committing.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, 1728 `--- PASS` lines (verbose), 0 failures. stdlib assertions only.
+- [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `future.md`, `prompts.md`,
+      `verification.md` (this entry) updated.
+- [x] No attribution/session trailers added to any file or commit message.

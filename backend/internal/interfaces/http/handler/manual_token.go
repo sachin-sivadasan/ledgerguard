@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // IntegrationAuditor records attaching or removing the Partner API credential.
@@ -54,30 +55,30 @@ type addTokenRequest struct {
 func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	var req addTokenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if req.Token == "" {
-		writeJSONError(w, http.StatusBadRequest, "token is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "token is required")
 		return
 	}
 
 	if req.PartnerID == "" {
-		writeJSONError(w, http.StatusBadRequest, "partner_id is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "partner_id is required")
 		return
 	}
 
 	// Encrypt token
 	encryptedToken, err := h.encryptor.Encrypt([]byte(req.Token))
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to encrypt token")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to encrypt token")
 		return
 	}
 
@@ -91,7 +92,7 @@ func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 		existingAccount.Name = req.Name
 
 		if err := h.partnerRepo.Update(r.Context(), existingAccount); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to update partner account")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to update partner account")
 			return
 		}
 
@@ -117,7 +118,7 @@ func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 	// Resolve org from context (set by OrgContextMW)
 	org := middleware.OrgFromContext(r.Context())
 	if org == nil {
-		writeJSONError(w, http.StatusBadRequest, "organization context required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "organization context required")
 		return
 	}
 
@@ -126,7 +127,7 @@ func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 	account.Name = req.Name
 
 	if err := h.partnerRepo.Create(r.Context(), account); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save partner account")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save partner account")
 		return
 	}
 
@@ -146,20 +147,20 @@ func (h *ManualTokenHandler) AddToken(w http.ResponseWriter, r *http.Request) {
 func (h *ManualTokenHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	account, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Decrypt token to show masked version
 	decryptedToken, err := h.encryptor.Decrypt(account.EncryptedAccessToken)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to decrypt token")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to decrypt token")
 		return
 	}
 
@@ -179,7 +180,7 @@ func (h *ManualTokenHandler) GetToken(w http.ResponseWriter, r *http.Request) {
 func (h *ManualTokenHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -195,7 +196,7 @@ func (h *ManualTokenHandler) RevokeToken(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.partnerRepo.Delete(r.Context(), user.ID); err != nil {
-		writeJSONError(w, http.StatusNotFound, "no partner account found")
+		apierror.WriteStatus(w, http.StatusNotFound, "no partner account found")
 		return
 	}
 

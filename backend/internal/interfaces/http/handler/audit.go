@@ -11,6 +11,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 const (
@@ -116,7 +117,7 @@ func (h *AuditHandler) ListAudit(w http.ResponseWriter, r *http.Request) {
 		// opposite answers, and the second one matters most during an incident —
 		// which is the only time anyone opens this.
 		logging.FromContext(r.Context()).Error("failed to read the audit log", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "could not read the audit log")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "could not read the audit log")
 		return
 	}
 

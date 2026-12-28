@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -43,13 +44,13 @@ func NewReviewHandler(
 func (h *ReviewHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := h.findApp(r)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -110,23 +111,23 @@ type scrapeRequest struct {
 func (h *ReviewHandler) Scrape(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	if h.scraper == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "review scraper not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "review scraper not configured")
 		return
 	}
 
 	app, lookupErr := h.findApp(r)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	if app.AppStoreSlug == "" {
-		writeJSONError(w, http.StatusBadRequest, "app has no app_store_slug configured")
+		apierror.WriteStatus(w, http.StatusBadRequest, "app has no app_store_slug configured")
 		return
 	}
 
@@ -141,7 +142,7 @@ func (h *ReviewHandler) Scrape(w http.ResponseWriter, r *http.Request) {
 	scraped, err := h.scraper.ScrapeReviews(r.Context(), app.AppStoreSlug, req.MaxPages)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("scrape failed", zap.String("app_id", app.ID.String()), zap.String("slug", app.AppStoreSlug), zap.Error(err))
-		writeJSONError(w, http.StatusBadGateway, "scrape failed: "+err.Error())
+		apierror.WriteStatus(w, http.StatusBadGateway, "scrape failed: "+err.Error())
 		return
 	}
 
@@ -172,7 +173,7 @@ func (h *ReviewHandler) Scrape(w http.ResponseWriter, r *http.Request) {
 	if len(reviews) > 0 {
 		if err := h.reviewRepo.UpsertBatch(r.Context(), reviews); err != nil {
 			logging.FromContext(r.Context()).Error("failed to upsert reviews", zap.String("app_id", app.ID.String()), zap.Error(err))
-			writeJSONError(w, http.StatusInternalServerError, "failed to store reviews")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to store reviews")
 			return
 		}
 	}

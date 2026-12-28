@@ -17,6 +17,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // EarningsReportHandler serves the "Earnings" report (REPORTS.md — net earnings
@@ -94,13 +95,13 @@ type earningsReport struct {
 func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -200,7 +201,7 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 // repo has no not-found sentinel — every error is an infrastructure failure (ADR-042).
 func writeEarningsRepoError(ctx context.Context, w http.ResponseWriter, op string, err error) {
 	logging.FromContext(ctx).Error("repo error", zap.String("op", op), zap.Error(err))
-	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
 // earningsCurrency returns the first transaction's non-empty currency, or ""

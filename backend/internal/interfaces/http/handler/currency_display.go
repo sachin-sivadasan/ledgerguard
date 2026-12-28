@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/currency"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // displayCurrencyParam is the query parameter a client uses to ask for a
@@ -93,5 +94,5 @@ func requestedDisplayCurrency(r *http.Request) string {
 // once display_currency is non-empty and conversion cannot proceed -- never a
 // 200 with native numbers under the requested label.
 func writeCurrencyUnavailable(w http.ResponseWriter, message string) {
-	writeJSONError(w, http.StatusServiceUnavailable, message)
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, message)
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type EventHandler struct {
@@ -37,7 +38,7 @@ func NewEventHandler(
 func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -87,7 +88,7 @@ func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.appEventRepo.FindByAppIDPaginated(r.Context(), app.ID, filters)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch events")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch events")
 		return
 	}
 

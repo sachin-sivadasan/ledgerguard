@@ -13,6 +13,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type SubscriptionHandler struct {
@@ -52,7 +53,7 @@ func (h *SubscriptionHandler) SetDetailService(detailService *service.Subscripti
 func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -149,7 +150,7 @@ func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 	// Fetch subscriptions with filters
 	result, err2 := h.subscriptionRepo.FindWithFilters(r.Context(), app.ID, filters)
 	if err2 != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch subscriptions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch subscriptions")
 		return
 	}
 
@@ -202,13 +203,13 @@ func (h *SubscriptionHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *SubscriptionHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	summary, err2 := h.subscriptionRepo.GetSummary(r.Context(), app.ID)
 	if err2 != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch summary")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch summary")
 		return
 	}
 
@@ -227,13 +228,13 @@ func (h *SubscriptionHandler) Summary(w http.ResponseWriter, r *http.Request) {
 func (h *SubscriptionHandler) PriceStats(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	stats, err2 := h.subscriptionRepo.GetPriceStats(r.Context(), app.ID)
 	if err2 != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch price stats")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch price stats")
 		return
 	}
 
@@ -261,7 +262,7 @@ func (h *SubscriptionHandler) PriceStats(w http.ResponseWriter, r *http.Request)
 func (h *SubscriptionHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -269,20 +270,20 @@ func (h *SubscriptionHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	subIDStr := chi.URLParam(r, "subscriptionID")
 	subID, err := uuid.Parse(subIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid subscription ID")
 		return
 	}
 
 	// Fetch subscription
 	subscription, err := h.subscriptionRepo.FindByID(r.Context(), subID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
 	// Verify subscription belongs to the app
 	if subscription.AppID != app.ID {
-		writeJSONError(w, http.StatusForbidden, "subscription does not belong to this app")
+		apierror.WriteStatus(w, http.StatusForbidden, "subscription does not belong to this app")
 		return
 	}
 
@@ -355,7 +356,7 @@ func subscriptionToJSON(sub *entity.Subscription) map[string]interface{} {
 func (h *SubscriptionHandler) GetDetail(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -363,19 +364,19 @@ func (h *SubscriptionHandler) GetDetail(w http.ResponseWriter, r *http.Request) 
 	idStr := chi.URLParam(r, "id")
 	subscriptionID, err := uuid.Parse(idStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid subscription ID")
 		return
 	}
 
 	if h.detailService == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "detail service not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "detail service not configured")
 		return
 	}
 
 	// Get subscription detail
 	detail, err := h.detailService.GetSubscriptionDetail(r.Context(), subscriptionID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
@@ -398,31 +399,31 @@ func (h *SubscriptionHandler) GetPaymentHistory(w http.ResponseWriter, r *http.R
 	// authorization review that wired code gets (F145).
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	subIDStr := chi.URLParam(r, "subscriptionID")
 	subscriptionID, err := uuid.Parse(subIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid subscription ID")
 		return
 	}
 
 	subscription, err := h.subscriptionRepo.FindByID(r.Context(), subscriptionID)
 	if err != nil || subscription == nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 	// 404, not 403: saying "it exists but is not yours" confirms another
 	// tenant's subscription exists.
 	if subscription.AppID != app.ID {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
 	if h.detailService == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "detail service not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "detail service not configured")
 		return
 	}
 
@@ -437,7 +438,7 @@ func (h *SubscriptionHandler) GetPaymentHistory(w http.ResponseWriter, r *http.R
 	// Get payment history
 	history, err := h.detailService.GetPaymentHistory(r.Context(), subscriptionID, limit)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
@@ -463,38 +464,38 @@ func (h *SubscriptionHandler) GetRiskTimeline(w http.ResponseWriter, r *http.Req
 	// authorization review that wired code gets (F145).
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	subIDStr := chi.URLParam(r, "subscriptionID")
 	subscriptionID, err := uuid.Parse(subIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid subscription ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid subscription ID")
 		return
 	}
 
 	subscription, err := h.subscriptionRepo.FindByID(r.Context(), subscriptionID)
 	if err != nil || subscription == nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 	// 404, not 403: saying "it exists but is not yours" confirms another
 	// tenant's subscription exists.
 	if subscription.AppID != app.ID {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 
 	if h.detailService == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "detail service not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "detail service not configured")
 		return
 	}
 
 	// Get risk timeline
 	timeline, err := h.detailService.GetRiskTimeline(r.Context(), subscriptionID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 

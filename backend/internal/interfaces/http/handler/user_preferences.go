@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // UserPreferences represents dashboard preferences for a user
@@ -63,7 +64,7 @@ func defaultPreferences() *UserPreferences {
 func (h *UserPreferencesHandler) GetDashboardPreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -85,7 +86,7 @@ func (h *UserPreferencesHandler) GetDashboardPreferences(w http.ResponseWriter, 
 func (h *UserPreferencesHandler) SaveDashboardPreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -95,19 +96,19 @@ func (h *UserPreferencesHandler) SaveDashboardPreferences(w http.ResponseWriter,
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	// Validate primary_kpis (max 4)
 	if len(req.PrimaryKpis) > 4 {
-		writeJSONError(w, http.StatusBadRequest, "primary_kpis cannot exceed 4 items")
+		apierror.WriteStatus(w, http.StatusBadRequest, "primary_kpis cannot exceed 4 items")
 		return
 	}
 
 	err := h.upsert(r.Context(), user.ID, req.PrimaryKpis, req.SecondaryWidgets)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save preferences")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save preferences")
 		return
 	}
 
@@ -172,7 +173,7 @@ func (h *UserPreferencesHandler) upsert(ctx context.Context, userID uuid.UUID, p
 func (h *UserPreferencesHandler) GetDefaultApp(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -198,7 +199,7 @@ func (h *UserPreferencesHandler) GetDefaultApp(w http.ResponseWriter, r *http.Re
 func (h *UserPreferencesHandler) SetDefaultApp(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -207,7 +208,7 @@ func (h *UserPreferencesHandler) SetDefaultApp(w http.ResponseWriter, r *http.Re
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -215,7 +216,7 @@ func (h *UserPreferencesHandler) SetDefaultApp(w http.ResponseWriter, r *http.Re
 	if req.DefaultAppID != nil && *req.DefaultAppID != "" {
 		parsed, err := uuid.Parse(*req.DefaultAppID)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid app_id format")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid app_id format")
 			return
 		}
 		appID = &parsed
@@ -223,7 +224,7 @@ func (h *UserPreferencesHandler) SetDefaultApp(w http.ResponseWriter, r *http.Re
 
 	err := h.setDefaultApp(r.Context(), user.ID, appID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save default app")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save default app")
 		return
 	}
 
@@ -246,7 +247,7 @@ func (h *UserPreferencesHandler) SetDefaultApp(w http.ResponseWriter, r *http.Re
 func (h *UserPreferencesHandler) GetSelectedOrg(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -271,7 +272,7 @@ func (h *UserPreferencesHandler) GetSelectedOrg(w http.ResponseWriter, r *http.R
 func (h *UserPreferencesHandler) SetSelectedOrg(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -280,7 +281,7 @@ func (h *UserPreferencesHandler) SetSelectedOrg(w http.ResponseWriter, r *http.R
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -288,7 +289,7 @@ func (h *UserPreferencesHandler) SetSelectedOrg(w http.ResponseWriter, r *http.R
 	if req.SelectedOrgID != nil && *req.SelectedOrgID != "" {
 		parsed, err := uuid.Parse(*req.SelectedOrgID)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid org_id format")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid org_id format")
 			return
 		}
 		orgID = &parsed
@@ -296,7 +297,7 @@ func (h *UserPreferencesHandler) SetSelectedOrg(w http.ResponseWriter, r *http.R
 
 	err := h.setSelectedOrg(r.Context(), user.ID, orgID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save selected organization")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save selected organization")
 		return
 	}
 
@@ -349,7 +350,7 @@ func (h *UserPreferencesHandler) setDefaultApp(ctx context.Context, userID uuid.
 func (h *UserPreferencesHandler) GetSyncWorkspacePreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -391,7 +392,7 @@ func (h *UserPreferencesHandler) GetSyncWorkspacePreferences(w http.ResponseWrit
 func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -404,7 +405,7 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -418,7 +419,7 @@ func (h *UserPreferencesHandler) SaveSyncWorkspacePreferences(w http.ResponseWri
 
 	err := h.upsertSyncWorkspace(r.Context(), user.ID, req.AutoSync, req.SyncFrequency, req.WorkspaceName, currency, req.Timezone)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save settings")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
 

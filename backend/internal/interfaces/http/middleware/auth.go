@@ -3,7 +3,6 @@ package middleware
 import (
 	"context"
 	"crypto/hmac"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 var ErrUserNotFound = errors.New("user not found")
@@ -68,7 +68,7 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, err := extractBearerToken(r)
 		if err != nil {
-			writeError(w, http.StatusUnauthorized, "missing or invalid authorization header")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "missing or invalid authorization header")
 			return
 		}
 
@@ -77,12 +77,12 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 			// Structured + request-scoped (carries request_id via RequestLogger) — the
 			// migration pattern for the remaining stdlib log.Printf call sites.
 			logging.FromContext(r.Context()).Warn("token verification failed", zap.Error(err))
-			writeError(w, http.StatusUnauthorized, "invalid token")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "invalid token")
 			return
 		}
 
 		if m.requireEmailVerified && !claims.EmailVerified {
-			writeError(w, http.StatusForbidden, "email not verified")
+			apierror.WriteStatus(w, http.StatusForbidden, "email not verified")
 			return
 		}
 
@@ -92,7 +92,7 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 				user = entity.NewUser(claims.UID, claims.Email)
 				if err := m.userRepo.Create(r.Context(), user); err != nil {
 					logging.FromContext(r.Context()).Error("failed to create user", zap.String("firebase_uid", claims.UID), zap.Error(err))
-					writeError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+					apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 					return
 				}
 				if m.tracker != nil {
@@ -120,7 +120,7 @@ func (m *AuthMiddleware) Authenticate(next http.Handler) http.Handler {
 				}
 			} else {
 				logging.FromContext(r.Context()).Error("failed to look up user", zap.String("firebase_uid", claims.UID), zap.Error(err))
-				writeError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+				apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 				return
 			}
 		}
@@ -181,17 +181,6 @@ func extractBearerToken(r *http.Request) (string, error) {
 	return parts[1], nil
 }
 
-func writeError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]any{
-			"code":    http.StatusText(status),
-			"message": message,
-		},
-	})
-}
-
 // InternalKeyMiddleware validates internal API key for service-to-service calls
 type InternalKeyMiddleware struct {
 	internalKey string
@@ -208,13 +197,13 @@ func NewInternalKeyMiddleware(internalKey string) *InternalKeyMiddleware {
 func (m *InternalKeyMiddleware) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m.internalKey == "" {
-			writeError(w, http.StatusServiceUnavailable, "internal key not configured")
+			apierror.WriteStatus(w, http.StatusServiceUnavailable, "internal key not configured")
 			return
 		}
 
 		key := r.Header.Get("X-Internal-Key")
 		if key == "" {
-			writeError(w, http.StatusUnauthorized, "missing X-Internal-Key header")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "missing X-Internal-Key header")
 			return
 		}
 
@@ -223,7 +212,7 @@ func (m *InternalKeyMiddleware) Authenticate(next http.Handler) http.Handler {
 		// front of the service-to-service routes. hmac.Equal is already used
 		// elsewhere in this codebase for exactly this.
 		if !hmac.Equal([]byte(key), []byte(m.internalKey)) {
-			writeError(w, http.StatusUnauthorized, "invalid internal key")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "invalid internal key")
 			return
 		}
 

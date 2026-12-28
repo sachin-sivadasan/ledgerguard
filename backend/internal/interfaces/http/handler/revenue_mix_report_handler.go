@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -67,13 +68,13 @@ type revenueMixReport struct {
 func (h *RevenueMixReportHandler) GetRevenueMix(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -184,7 +185,7 @@ func revenueMixCurrency(txs []*entity.Transaction) string {
 // repo has no not-found sentinel — every error is an infrastructure failure (ADR-042).
 func writeRevenueMixRepoError(ctx context.Context, w http.ResponseWriter, op string, err error) {
 	logging.FromContext(ctx).Error("revenue-mix repo error", zap.String("op", op), zap.Error(err))
-	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
 // writeRevenueMixCSV writes the composition as a CSV attachment: the 3 segment rows,

@@ -1,13 +1,13 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // ExportHandler handles data export endpoints
@@ -41,13 +41,13 @@ func (h *ExportHandler) ExportTransactions(w http.ResponseWriter, r *http.Reques
 	// Get authenticated user
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeExportError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeExportError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -55,19 +55,19 @@ func (h *ExportHandler) ExportTransactions(w http.ResponseWriter, r *http.Reques
 	startStr := r.URL.Query().Get("start")
 	endStr := r.URL.Query().Get("end")
 	if startStr == "" || endStr == "" {
-		writeExportError(w, http.StatusBadRequest, "start and end dates are required (YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "start and end dates are required (YYYY-MM-DD)")
 		return
 	}
 
 	start, err := time.Parse("2006-01-02", startStr)
 	if err != nil {
-		writeExportError(w, http.StatusBadRequest, "invalid start date format (expected YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid start date format (expected YYYY-MM-DD)")
 		return
 	}
 
 	end, err := time.Parse("2006-01-02", endStr)
 	if err != nil {
-		writeExportError(w, http.StatusBadRequest, "invalid end date format (expected YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid end date format (expected YYYY-MM-DD)")
 		return
 	}
 	// Include the entire end day
@@ -82,7 +82,7 @@ func (h *ExportHandler) ExportTransactions(w http.ResponseWriter, r *http.Reques
 		case "json":
 			format = service.ExportFormatJSON
 		default:
-			writeExportError(w, http.StatusBadRequest, "invalid format (expected csv or json)")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid format (expected csv or json)")
 			return
 		}
 	}
@@ -93,7 +93,7 @@ func (h *ExportHandler) ExportTransactions(w http.ResponseWriter, r *http.Reques
 	// Perform export
 	result, err := h.exportService.ExportTransactions(ctx, app.ID, start, end, format)
 	if err != nil {
-		writeExportError(w, http.StatusInternalServerError, "failed to export transactions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to export transactions")
 		return
 	}
 
@@ -112,13 +112,13 @@ func (h *ExportHandler) ExportSubscriptions(w http.ResponseWriter, r *http.Reque
 	// Get authenticated user
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeExportError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeExportError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -131,7 +131,7 @@ func (h *ExportHandler) ExportSubscriptions(w http.ResponseWriter, r *http.Reque
 		case "json":
 			format = service.ExportFormatJSON
 		default:
-			writeExportError(w, http.StatusBadRequest, "invalid format (expected csv or json)")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid format (expected csv or json)")
 			return
 		}
 	}
@@ -142,7 +142,7 @@ func (h *ExportHandler) ExportSubscriptions(w http.ResponseWriter, r *http.Reque
 	// Perform export
 	result, err := h.exportService.ExportSubscriptions(ctx, app.ID, format)
 	if err != nil {
-		writeExportError(w, http.StatusInternalServerError, "failed to export subscriptions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to export subscriptions")
 		return
 	}
 
@@ -161,13 +161,13 @@ func (h *ExportHandler) ExportMetrics(w http.ResponseWriter, r *http.Request) {
 	// Get authenticated user
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeExportError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeExportError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -175,19 +175,19 @@ func (h *ExportHandler) ExportMetrics(w http.ResponseWriter, r *http.Request) {
 	startStr := r.URL.Query().Get("start")
 	endStr := r.URL.Query().Get("end")
 	if startStr == "" || endStr == "" {
-		writeExportError(w, http.StatusBadRequest, "start and end dates are required (YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "start and end dates are required (YYYY-MM-DD)")
 		return
 	}
 
 	start, err := time.Parse("2006-01-02", startStr)
 	if err != nil {
-		writeExportError(w, http.StatusBadRequest, "invalid start date format (expected YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid start date format (expected YYYY-MM-DD)")
 		return
 	}
 
 	end, err := time.Parse("2006-01-02", endStr)
 	if err != nil {
-		writeExportError(w, http.StatusBadRequest, "invalid end date format (expected YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid end date format (expected YYYY-MM-DD)")
 		return
 	}
 
@@ -200,7 +200,7 @@ func (h *ExportHandler) ExportMetrics(w http.ResponseWriter, r *http.Request) {
 		case "json":
 			format = service.ExportFormatJSON
 		default:
-			writeExportError(w, http.StatusBadRequest, "invalid format (expected csv or json)")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid format (expected csv or json)")
 			return
 		}
 	}
@@ -211,7 +211,7 @@ func (h *ExportHandler) ExportMetrics(w http.ResponseWriter, r *http.Request) {
 	// Perform export
 	result, err := h.exportService.ExportMetrics(ctx, app.ID, start, end, format)
 	if err != nil {
-		writeExportError(w, http.StatusInternalServerError, "failed to export metrics")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to export metrics")
 		return
 	}
 
@@ -233,16 +233,4 @@ func formatInt(n int) string {
 		n /= 10
 	}
 	return string(result)
-}
-
-// writeExportError writes an error response for export endpoints
-func writeExportError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]interface{}{
-			"code":    http.StatusText(status),
-			"message": message,
-		},
-	})
 }

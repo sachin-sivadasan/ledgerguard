@@ -12,6 +12,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -71,13 +72,13 @@ type activationReport struct {
 func (h *ActivationReportHandler) GetActivation(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -110,7 +111,7 @@ func (h *ActivationReportHandler) GetActivation(w http.ResponseWriter, r *http.R
 // no not-found sentinel — every error is an infrastructure failure (ADR-042).
 func writeActivationRepoError(ctx context.Context, w http.ResponseWriter, op string, err error) {
 	logging.FromContext(ctx).Error("repo error", zap.String("op", op), zap.Error(err))
-	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
 // buildActivationReport computes the all-time 2-stage Installs → Paid funnel. It reuses

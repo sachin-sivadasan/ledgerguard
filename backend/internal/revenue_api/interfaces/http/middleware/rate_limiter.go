@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // RateLimitStore is an interface for rate limit storage
@@ -79,7 +80,7 @@ func (m *RateLimiter) Middleware(next http.Handler) http.Handler {
 			}
 			// Fail-closed: the store being down 503s every request — a real outage, so Error.
 			lg.Error("rate limiter store error", fields...)
-			writeJSONError(w, http.StatusServiceUnavailable, "rate limiter unavailable")
+			apierror.WriteStatus(w, http.StatusServiceUnavailable, "rate limiter unavailable")
 			return
 		}
 
@@ -91,7 +92,7 @@ func (m *RateLimiter) Middleware(next http.Handler) http.Handler {
 		// Check if over limit
 		if int(count) > limit {
 			w.Header().Set("Retry-After", strconv.Itoa(m.windowSeconds))
-			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			apierror.WriteStatus(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
 		}
 

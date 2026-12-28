@@ -2176,3 +2176,49 @@ New test: `backend/internal/interfaces/http/router/doc_comment_routes_test.go`,
 - Negative control: the test passes unmodified on the full, fixed set of doc comments —
   `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green, 1352
   `--- PASS` lines, 0 failures.
+
+## API error contract Task 2: documented error-code conformance + two-way drift guard (2026-12-28)
+
+New package: `backend/pkg/apierror/` (`apierror.go`, `apierror_test.go`,
+`drift_test.go`).
+
+- `TestWrite_ExplicitCodeSurvives` — an explicit code passed to `Write` is never
+  overwritten by a status-derived one.
+- `TestWriteStatus_DerivesDocumentedCode` — one subtest per documented code (13, not
+  the 6 the docs show examples for), asserting the actual response body `WriteStatus`
+  produces for that status.
+- `TestWriteStatus_UnknownStatusFallsBackToInternalError`,
+  `TestCodeForStatus_UnknownReportsNotOK`, `TestStatusCodes_ReturnsIndependentCopy`.
+- `TestDriftGuard_EveryEmittedCodeIsDocumented` / `TestDriftGuard_EveryDocumentedCodeHasAnEmitter`
+  — the two-way guard. Discovers the documented set by parsing
+  `docs/api/errors.mdx`/`openapi.yaml` for `"code": "X"` occurrences (excluding the
+  `ERROR_CODE` format-example placeholder). Discovers the emitted set by parsing every
+  non-test `.go` file under `backend/` with `go/ast`, walking calls into
+  `apierror.Write`/`WriteStatus`/`CodeForStatus` and resolving the status argument
+  through: direct `http.StatusXxx` literals, local variable assignments (including
+  across `switch`/`if` branches), one hop of function-parameter forwarding (for a
+  wrapper like the GraphQL handler's `writeGraphQLError`), and struct-field literals
+  (for the `appLookupError{statusCode, message}` pattern ~70 call sites share).
+  Separately scans for any surviving `http.StatusText(` call outside `pkg/apierror`
+  itself. `t.Fatalf`s if either discovered set is empty, and if any call site's
+  status/code can't be resolved at all (a resolution gap is a loud failure, never a
+  silent skip — this is what makes the guard notice an emission it no longer
+  recognises, not just an emission it disagrees with).
+- Mutations (each reverted; `git status --porcelain` clean before committing):
+  1. Reverted one call site (`audit.go:120`) to the old hand-built
+     `"code": http.StatusText(status)` shape — `TestDriftGuard_EveryEmittedCodeIsDocumented`
+     failed, naming the file:line.
+  2. Added a real emission of an undocumented code
+     (`apierror.Write(w, http.StatusServiceUnavailable, "AUDIT_LOG_UNAVAILABLE", ...)`
+     at `audit.go:120`) — same test failed, naming the undocumented code and its
+     location.
+  3. Removed the only emitter of a documented code (`GONE`, `org_handler.go:297`) —
+     `TestDriftGuard_EveryDocumentedCodeHasAnEmitter` failed, naming `GONE`.
+  4. Wrapped the `GONE` call site in a differently-named local function
+     (`mutationWrapWriteStatus`) so the discovery's `apierror.WriteStatus(`/`apierror.Write(`
+     text match no longer recognises it — both drift tests failed with "status/code...
+     not resolvable", proving discovery does not silently pass when an emission is
+     hidden, only loudly fails.
+- Negative control: `go build ./... && go vet ./... && go test ./... -count=1` from
+  `backend/` green, 1728 `--- PASS` lines (verbose), 0 failures — up from 1708 at BASE
+  (Task 1's count), the +20 being this package's new subtests.

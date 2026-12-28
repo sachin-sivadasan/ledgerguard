@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // Handler handles GraphQL requests for the Revenue API
@@ -36,25 +37,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Check authentication
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
-		writeGraphQLError(w, http.StatusUnauthorized, "API key required", "UNAUTHORIZED")
+		writeGraphQLError(w, http.StatusUnauthorized, "API key required")
 		return
 	}
 
 	// Only accept POST
 	if r.Method != http.MethodPost {
-		writeGraphQLError(w, http.StatusMethodNotAllowed, "only POST is allowed", "METHOD_NOT_ALLOWED")
+		writeGraphQLError(w, http.StatusMethodNotAllowed, "only POST is allowed")
 		return
 	}
 
 	// Parse request
 	var req GraphQLRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeGraphQLError(w, http.StatusBadRequest, "invalid request body", "INVALID_REQUEST")
+		writeGraphQLError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if req.Query == "" {
-		writeGraphQLError(w, http.StatusBadRequest, "query is required", "INVALID_REQUEST")
+		writeGraphQLError(w, http.StatusBadRequest, "query is required")
 		return
 	}
 
@@ -63,7 +64,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// This is a simplified version that demonstrates the pattern
 	result, err := h.executeQuery(r.Context(), req)
 	if err != nil {
-		writeGraphQLError(w, http.StatusInternalServerError, err.Error(), "INTERNAL_ERROR")
+		writeGraphQLError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -90,10 +91,20 @@ func (h *Handler) executeQuery(ctx interface{}, req GraphQLRequest) (interface{}
 	}, nil
 }
 
-func writeGraphQLError(w http.ResponseWriter, status int, message string, code string) {
+// writeGraphQLError writes the GraphQL error envelope documented at
+// docs/api/errors.mdx:18-29 ({"errors":[{"message":...,"code":...}]}),
+// deriving the documented REST-style code from status via apierror so the
+// GraphQL and REST surfaces of the Revenue API share one vocabulary
+// instead of inventing GraphQL-only codes (this used to emit
+// "INVALID_REQUEST" and "METHOD_NOT_ALLOWED" was undocumented).
+func writeGraphQLError(w http.ResponseWriter, status int, message string) {
+	code, ok := apierror.CodeForStatus(status)
+	if !ok {
+		code = "INTERNAL_ERROR"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(GraphQLResponse{
+	_ = json.NewEncoder(w).Encode(GraphQLResponse{
 		Errors: []GraphQLError{{Message: message, Code: code}},
 	})
 }

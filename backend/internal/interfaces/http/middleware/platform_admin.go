@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"net/http"
 	"strings"
 )
@@ -29,13 +30,13 @@ func RequirePlatformAdmin(emails []string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user := UserFromContext(r.Context())
 			if user == nil {
-				writeError(w, http.StatusUnauthorized, "authentication required")
+				apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 				return
 			}
 
 			email := normalizeEmail(user.Email)
 			if _, ok := allowed[email]; !ok || email == "" {
-				writeError(w, http.StatusForbidden, "insufficient permissions")
+				apierror.WriteStatus(w, http.StatusForbidden, "insufficient permissions")
 				return
 			}
 
@@ -44,7 +45,7 @@ func RequirePlatformAdmin(emails []string) func(http.Handler) http.Handler {
 			// Checked here rather than relying on FIREBASE_REQUIRE_EMAIL_VERIFIED,
 			// which defaults to false and is not set in deploy/.
 			if !EmailVerifiedFromContext(r.Context()) {
-				writeError(w, http.StatusForbidden, "verified email required")
+				apierror.WriteStatus(w, http.StatusForbidden, "verified email required")
 				return
 			}
 

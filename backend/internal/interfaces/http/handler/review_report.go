@@ -11,6 +11,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -58,13 +59,13 @@ const maxRecentReviews = 12
 func (h *ReviewHandler) GetReviewsReport(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -91,7 +92,7 @@ func (h *ReviewHandler) GetReviewsReport(w http.ResponseWriter, r *http.Request)
 // has no not-found sentinel — every error is an infrastructure failure (ADR-042).
 func writeReviewRepoError(ctx context.Context, w http.ResponseWriter, op string, err error) {
 	logging.FromContext(ctx).Error("reviews repo error", zap.String("op", op), zap.Error(err))
-	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
 // validRating reports whether a star rating is in the valid 1–5 range.

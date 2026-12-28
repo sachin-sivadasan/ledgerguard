@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -92,7 +93,7 @@ func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
 	kind string, action entity.AuditAction, params map[string]any) {
 
 	if h.triggers == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "admin trigger publisher not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "admin trigger publisher not configured")
 		return
 	}
 
@@ -115,11 +116,11 @@ func (h *AdminHandler) publishTrigger(w http.ResponseWriter, r *http.Request,
 		if errors.Is(err, ErrAdminTriggerQueueFull) {
 			// 503, not 202: "accepted" would be a lie, and not 502 either —
 			// nothing is broken, the scheduler role is simply not draining.
-			writeJSONError(w, http.StatusServiceUnavailable,
+			apierror.WriteStatus(w, http.StatusServiceUnavailable,
 				"the admin trigger queue is full; no scheduler is consuming it")
 			return
 		}
-		writeJSONError(w, http.StatusBadGateway, "failed to publish the trigger")
+		apierror.WriteStatus(w, http.StatusBadGateway, "failed to publish the trigger")
 		return
 	}
 
@@ -179,20 +180,20 @@ func (h *AdminHandler) auditOrRefuse(w http.ResponseWriter, r *http.Request,
 	if user == nil {
 		// In production AuthMW + AdminMW make this unreachable; the handler
 		// must not depend on that. A record naming nobody is not a record.
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return false
 	}
 	if h.auditor == nil {
 		logging.FromContext(r.Context()).Error("admin action refused: no auditor configured",
 			zap.String("action", string(action)), zap.String("actor", user.Email))
-		writeJSONError(w, http.StatusServiceUnavailable, "audit sink not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "audit sink not configured")
 		return false
 	}
 	if err := h.auditor.LogSync(r.Context(), &user.ID, action, resourceType,
 		resourceID, details, r.RemoteAddr, r.UserAgent()); err != nil {
 		logging.FromContext(r.Context()).Error("admin action refused: audit write failed",
 			zap.String("action", string(action)), zap.String("actor", user.Email), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to record the action")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to record the action")
 		return false
 	}
 	return true
@@ -239,7 +240,7 @@ func NewAdminHandler(adminRepo repository.AdminRepository) *AdminHandler {
 func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := h.adminRepo.ListUsers(r.Context())
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch users")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch users")
 		return
 	}
 
@@ -257,7 +258,7 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) OnboardingFunnel(w http.ResponseWriter, r *http.Request) {
 	funnel, err := h.adminRepo.GetOnboardingFunnel(r.Context())
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch onboarding funnel")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch onboarding funnel")
 		return
 	}
 
@@ -281,7 +282,7 @@ func (h *AdminHandler) ListSyncJobs(w http.ResponseWriter, r *http.Request) {
 
 	jobs, err := h.adminRepo.ListSyncJobs(r.Context(), limit)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch sync jobs")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch sync jobs")
 		return
 	}
 
@@ -299,7 +300,7 @@ func (h *AdminHandler) ListSyncJobs(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) ListBilling(w http.ResponseWriter, r *http.Request) {
 	subs, err := h.adminRepo.ListBillingSubscriptions(r.Context())
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch billing subscriptions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch billing subscriptions")
 		return
 	}
 
@@ -317,7 +318,7 @@ func (h *AdminHandler) ListBilling(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 	appID, err := uuid.Parse(chi.URLParam(r, "appID"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid appID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid appID")
 		return
 	}
 
@@ -334,7 +335,7 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 	// that: a deletion record naming nobody is not an audit trail.
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	actor := user.Email
@@ -354,7 +355,7 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 		ConfirmAppID string `json:"confirm_app_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&confirm); err != nil || confirm.ConfirmAppID == "" {
-		writeJSONError(w, http.StatusBadRequest,
+		apierror.WriteStatus(w, http.StatusBadRequest,
 			"confirm_app_id is required and must repeat the app id being reset")
 		return
 	}
@@ -363,7 +364,7 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 			zap.String("actor", actor),
 			zap.String("url_app_id", appID.String()),
 			zap.String("confirmed_app_id", confirm.ConfirmAppID))
-		writeJSONError(w, http.StatusBadRequest,
+		apierror.WriteStatus(w, http.StatusBadRequest,
 			"confirm_app_id does not match the app in the URL")
 		return
 	}
@@ -374,7 +375,7 @@ func (h *AdminHandler) ResetAppData(w http.ResponseWriter, r *http.Request) {
 	deleted, err := h.adminRepo.ResetAppData(r.Context(), appID, user.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("reset app data failed", zap.String("app_id", appID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to reset app data")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to reset app data")
 		return
 	}
 
@@ -405,7 +406,7 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 23 {
 			hour = n
 		} else {
-			writeJSONError(w, http.StatusBadRequest, "hour must be 0-23")
+			apierror.WriteStatus(w, http.StatusBadRequest, "hour must be 0-23")
 			return
 		}
 	}
@@ -414,7 +415,7 @@ func (h *AdminHandler) TriggerDailySummary(w http.ResponseWriter, r *http.Reques
 	if v := r.URL.Query().Get("force"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "force must be a boolean")
+			apierror.WriteStatus(w, http.StatusBadRequest, "force must be a boolean")
 			return
 		}
 		force = b
@@ -433,13 +434,13 @@ func (h *AdminHandler) SetReadModelBuilder(builder ReadModelRebuilder) {
 // POST /api/v1/admin/apps/{appID}/rebuild-read-model
 func (h *AdminHandler) RebuildReadModel(w http.ResponseWriter, r *http.Request) {
 	if h.readModelBuilder == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "read model builder not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "read model builder not configured")
 		return
 	}
 
 	appID, err := uuid.Parse(chi.URLParam(r, "appID"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid appID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid appID")
 		return
 	}
 
@@ -450,7 +451,7 @@ func (h *AdminHandler) RebuildReadModel(w http.ResponseWriter, r *http.Request) 
 
 	if err := h.readModelBuilder.RebuildForApp(r.Context(), appID); err != nil {
 		logging.FromContext(r.Context()).Error("rebuild read model failed", zap.String("app_id", appID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to rebuild read model")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to rebuild read model")
 		return
 	}
 
@@ -469,7 +470,7 @@ func (h *AdminHandler) TriggerDailyCatchup(w http.ResponseWriter, r *http.Reques
 		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 30 {
 			lookbackDays = n
 		} else {
-			writeJSONError(w, http.StatusBadRequest, "lookback_days must be 1-30")
+			apierror.WriteStatus(w, http.StatusBadRequest, "lookback_days must be 1-30")
 			return
 		}
 	}

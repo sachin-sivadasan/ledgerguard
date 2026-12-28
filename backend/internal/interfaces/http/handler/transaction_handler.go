@@ -8,6 +8,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type TransactionHandler struct {
@@ -34,7 +35,7 @@ func NewTransactionHandler(
 func (h *TransactionHandler) List(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -42,7 +43,7 @@ func (h *TransactionHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.txRepo.FindByAppIDPaginated(r.Context(), app.ID, filters)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch transactions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch transactions")
 		return
 	}
 
@@ -85,13 +86,13 @@ func (h *TransactionHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *TransactionHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	summary, err := h.txRepo.GetTransactionSummary(r.Context(), app.ID, parseTransactionFilters(r))
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch transaction summary")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch transaction summary")
 		return
 	}
 

@@ -11,6 +11,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -69,25 +70,25 @@ type planLabelInput struct {
 // GET /api/v1/apps/{appID}/plan-labels
 func (h *PlanLabelHandler) GetPlanLabels(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.UserFromContext(r.Context()); user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	subs, err := h.subRepo.FindByAppID(r.Context(), app.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("plan-labels repo error in FindByAppID(subs)", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 	saved, err := h.planLabelRepo.FindByAppID(r.Context(), app.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("plan-labels repo error in FindByAppID(labels)", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 	savedByKey := make(map[string]string, len(saved))
@@ -161,12 +162,12 @@ func (h *PlanLabelHandler) GetPlanLabels(w http.ResponseWriter, r *http.Request)
 // PUT /api/v1/apps/{appID}/plan-labels   body: {"labels":[{billingInterval,priceCents,label}]}
 func (h *PlanLabelHandler) PutPlanLabels(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.UserFromContext(r.Context()); user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -175,11 +176,11 @@ func (h *PlanLabelHandler) PutPlanLabels(w http.ResponseWriter, r *http.Request)
 		Labels []planLabelInput `json:"labels"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if len(body.Labels) > planLabelsMax {
-		writeJSONError(w, http.StatusBadRequest, "too many tiers")
+		apierror.WriteStatus(w, http.StatusBadRequest, "too many tiers")
 		return
 	}
 
@@ -191,23 +192,23 @@ func (h *PlanLabelHandler) PutPlanLabels(w http.ResponseWriter, r *http.Request)
 			continue // a cleared tier — simply absent from the replacement set
 		}
 		if len(label) > planLabelMaxLen {
-			writeJSONError(w, http.StatusBadRequest, "label too long (max 120 chars)")
+			apierror.WriteStatus(w, http.StatusBadRequest, "label too long (max 120 chars)")
 			return
 		}
 		if in.PriceCents < 0 {
-			writeJSONError(w, http.StatusBadRequest, "priceCents must be non-negative")
+			apierror.WriteStatus(w, http.StatusBadRequest, "priceCents must be non-negative")
 			return
 		}
 		interval := valueobject.BillingInterval(in.BillingInterval)
 		// Allow empty (some synced subs carry no interval — planKey treats it as monthly),
 		// but reject a malformed non-empty value that could never match a real tier.
 		if in.BillingInterval != "" && !interval.IsValid() {
-			writeJSONError(w, http.StatusBadRequest, "invalid billingInterval")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid billingInterval")
 			return
 		}
 		key := planKey(interval, in.PriceCents)
 		if seen[key] {
-			writeJSONError(w, http.StatusBadRequest, "duplicate tier in request")
+			apierror.WriteStatus(w, http.StatusBadRequest, "duplicate tier in request")
 			return
 		}
 		seen[key] = true
@@ -221,7 +222,7 @@ func (h *PlanLabelHandler) PutPlanLabels(w http.ResponseWriter, r *http.Request)
 
 	if err := h.planLabelRepo.ReplaceAll(r.Context(), app.ID, labels); err != nil {
 		logging.FromContext(r.Context()).Error("plan-labels repo error in ReplaceAll", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 

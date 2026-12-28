@@ -907,3 +907,80 @@ components:
             error:
               code: RATE_LIMITED
               message: Rate limit exceeded. Retry after 60 seconds.
+
+    PaymentRequired:
+      description: Plan limit reached
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: PAYMENT_REQUIRED
+              message: Member limit reached for your plan
+
+    MethodNotAllowed:
+      description: Wrong HTTP method for this endpoint
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: METHOD_NOT_ALLOWED
+              message: only POST is allowed
+
+    Conflict:
+      description: Request conflicts with the resource's current state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: CONFLICT
+              message: app already tracked
+
+    Gone:
+      description: Resource existed but is no longer available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: GONE
+              message: invitation expired
+
+    NotImplemented:
+      description: Endpoint recognized but not yet available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_IMPLEMENTED
+              message: this feature is not yet available
+
+    BadGateway:
+      description: An upstream service LedgerGuard depends on failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: BAD_GATEWAY
+              message: failed to fetch apps from Partner API
+
+    ServiceUnavailable:
+      description: LedgerGuard is temporarily unable to serve the request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: service temporarily unavailable

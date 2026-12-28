@@ -12,6 +12,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 const orgMemberContextKey contextKey = "orgMember"
@@ -40,7 +41,7 @@ func (m *OrgContextMiddleware) RequireOrg(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := UserFromContext(r.Context())
 		if user == nil {
-			writeError(w, http.StatusUnauthorized, "authentication required")
+			apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
 
@@ -54,37 +55,37 @@ func (m *OrgContextMiddleware) RequireOrg(next http.Handler) http.Handler {
 			// Auto-select: if user has exactly 1 org, use it
 			memberships, err := m.memberRepo.FindByUserID(r.Context(), user.ID)
 			if err != nil || len(memberships) == 0 {
-				writeError(w, http.StatusBadRequest, "organization selection required")
+				apierror.WriteStatus(w, http.StatusBadRequest, "organization selection required")
 				return
 			}
 			if len(memberships) == 1 {
 				orgIDStr = memberships[0].OrgID.String()
 			} else {
-				writeError(w, http.StatusBadRequest, "multiple organizations found; pass X-Org-Id header or use /orgs/:orgId path")
+				apierror.WriteStatus(w, http.StatusBadRequest, "multiple organizations found; pass X-Org-Id header or use /orgs/:orgId path")
 				return
 			}
 		}
 
 		orgID, err := uuid.Parse(orgIDStr)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid organization ID")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid organization ID")
 			return
 		}
 
 		org, err := m.orgRepo.FindByID(r.Context(), orgID)
 		if err != nil {
-			writeError(w, http.StatusNotFound, "organization not found")
+			apierror.WriteStatus(w, http.StatusNotFound, "organization not found")
 			return
 		}
 
 		member, err := m.memberRepo.FindByOrgAndUser(r.Context(), orgID, user.ID)
 		if err != nil {
-			writeError(w, http.StatusForbidden, "not a member of this organization")
+			apierror.WriteStatus(w, http.StatusForbidden, "not a member of this organization")
 			return
 		}
 
 		if !member.IsActive() {
-			writeError(w, http.StatusForbidden, "account_suspended")
+			apierror.WriteStatus(w, http.StatusForbidden, "account_suspended")
 			return
 		}
 
@@ -107,7 +108,7 @@ func RequireOrgRole(minRoles ...valueobject.OrgRole) func(http.Handler) http.Han
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			member := OrgMemberFromContext(r.Context())
 			if member == nil {
-				writeError(w, http.StatusForbidden, "org context required")
+				apierror.WriteStatus(w, http.StatusForbidden, "org context required")
 				return
 			}
 
@@ -124,7 +125,7 @@ func RequireOrgRole(minRoles ...valueobject.OrgRole) func(http.Handler) http.Han
 				}
 			}
 
-			writeError(w, http.StatusForbidden, "insufficient organization role")
+			apierror.WriteStatus(w, http.StatusForbidden, "insufficient organization role")
 		})
 	}
 }

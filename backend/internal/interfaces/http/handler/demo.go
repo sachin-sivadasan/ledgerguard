@@ -8,6 +8,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -33,13 +34,13 @@ func NewDemoHandler(demoSvc *service.DemoService, partnerRepo repository.Partner
 // past due.
 func (h *DemoHandler) Enable(w http.ResponseWriter, r *http.Request) {
 	if middleware.UserFromContext(r.Context()) == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	account, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -47,7 +48,7 @@ func (h *DemoHandler) Enable(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to enable demo mode",
 			zap.String("partner_account_id", account.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to enable demo mode")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to enable demo mode")
 		return
 	}
 
@@ -67,20 +68,20 @@ func (h *DemoHandler) Enable(w http.ResponseWriter, r *http.Request) {
 // may be out of step with the server, and the end state is the same either way.
 func (h *DemoHandler) Disable(w http.ResponseWriter, r *http.Request) {
 	if middleware.UserFromContext(r.Context()) == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	account, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	if err := h.demoSvc.Disable(r.Context(), account.ID); err != nil {
 		logging.FromContext(r.Context()).Error("failed to disable demo mode",
 			zap.String("partner_account_id", account.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to disable demo mode")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to disable demo mode")
 		return
 	}
 

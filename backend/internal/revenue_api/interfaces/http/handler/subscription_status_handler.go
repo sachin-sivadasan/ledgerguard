@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // SubscriptionStatusHandler handles subscription status endpoints
@@ -24,24 +25,24 @@ func NewSubscriptionStatusHandler(svc *service.SubscriptionStatusService) *Subsc
 func (h *SubscriptionStatusHandler) GetByGID(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
-		writeJSONError(w, http.StatusUnauthorized, "API key required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "API key required")
 		return
 	}
 
 	shopifyGID := chi.URLParam(r, "shopify_gid")
 	if shopifyGID == "" {
-		writeJSONError(w, http.StatusBadRequest, "shopify_gid is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "shopify_gid is required")
 		return
 	}
 	status, err := h.service.GetByShopifyGID(r.Context(), apiKey.UserID, shopifyGID)
 	if err != nil {
 		switch err {
 		case service.ErrSubscriptionNotFound:
-			writeJSONError(w, http.StatusNotFound, "subscription not found")
+			apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		case service.ErrAppAccessDenied:
-			writeJSONError(w, http.StatusForbidden, "access denied")
+			apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		default:
-			writeJSONError(w, http.StatusInternalServerError, "failed to get subscription status")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to get subscription status")
 		}
 		return
 	}
@@ -55,13 +56,13 @@ func (h *SubscriptionStatusHandler) GetByGID(w http.ResponseWriter, r *http.Requ
 func (h *SubscriptionStatusHandler) GetByDomain(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
-		writeJSONError(w, http.StatusUnauthorized, "API key required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "API key required")
 		return
 	}
 
 	domain := r.URL.Query().Get("domain")
 	if domain == "" {
-		writeJSONError(w, http.StatusBadRequest, "domain query parameter is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "domain query parameter is required")
 		return
 	}
 
@@ -69,11 +70,11 @@ func (h *SubscriptionStatusHandler) GetByDomain(w http.ResponseWriter, r *http.R
 	if err != nil {
 		switch err {
 		case service.ErrSubscriptionNotFound:
-			writeJSONError(w, http.StatusNotFound, "subscription not found")
+			apierror.WriteStatus(w, http.StatusNotFound, "subscription not found")
 		case service.ErrAppAccessDenied:
-			writeJSONError(w, http.StatusForbidden, "access denied")
+			apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		default:
-			writeJSONError(w, http.StatusInternalServerError, "failed to get subscription status")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to get subscription status")
 		}
 		return
 	}
@@ -92,29 +93,29 @@ type BatchRequest struct {
 func (h *SubscriptionStatusHandler) GetBatch(w http.ResponseWriter, r *http.Request) {
 	apiKey := middleware.APIKeyFromContext(r.Context())
 	if apiKey == nil {
-		writeJSONError(w, http.StatusUnauthorized, "API key required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "API key required")
 		return
 	}
 
 	var req BatchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if len(req.IDs) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "ids array is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "ids array is required")
 		return
 	}
 
 	if len(req.IDs) > 100 {
-		writeJSONError(w, http.StatusBadRequest, "maximum 100 IDs per batch request")
+		apierror.WriteStatus(w, http.StatusBadRequest, "maximum 100 IDs per batch request")
 		return
 	}
 
 	resp, err := h.service.GetByShopifyGIDs(r.Context(), apiKey.UserID, req.IDs)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to get subscription statuses")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to get subscription statuses")
 		return
 	}
 

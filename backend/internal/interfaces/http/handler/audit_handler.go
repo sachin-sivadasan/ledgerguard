@@ -7,6 +7,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type OrgAuditHandler struct {
@@ -22,7 +23,7 @@ func NewOrgAuditHandler(auditService *service.OrgAuditService) *OrgAuditHandler 
 func (h *OrgAuditHandler) ListAuditLog(w http.ResponseWriter, r *http.Request) {
 	org := middleware.OrgFromContext(r.Context())
 	if org == nil {
-		writeJSONError(w, http.StatusNotFound, "organization not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "organization not found")
 		return
 	}
 
@@ -31,7 +32,7 @@ func (h *OrgAuditHandler) ListAuditLog(w http.ResponseWriter, r *http.Request) {
 
 	page, err := h.auditService.GetAuditLog(r.Context(), org.ID, limit, offset)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch audit log")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch audit log")
 		return
 	}
 

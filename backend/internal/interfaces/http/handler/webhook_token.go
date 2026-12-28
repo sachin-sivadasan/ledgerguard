@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // webhookTokenResponse is returned ONCE, at mint time.
@@ -43,7 +44,7 @@ type webhookTokenResponse struct {
 func (h *AppHandler) MintWebhookToken(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -51,14 +52,14 @@ func (h *AppHandler) MintWebhookToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to generate webhook token",
 			zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "could not generate a token")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "could not generate a token")
 		return
 	}
 
 	if err := h.appRepo.SetWebhookTokenHash(r.Context(), app.ID, app.WebhookTokenHash); err != nil {
 		logging.FromContext(r.Context()).Error("failed to persist webhook token",
 			zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 
@@ -92,14 +93,14 @@ func (h *AppHandler) MintWebhookToken(w http.ResponseWriter, r *http.Request) {
 func (h *AppHandler) RevokeWebhookToken(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	if err := h.appRepo.SetWebhookTokenHash(r.Context(), app.ID, ""); err != nil {
 		logging.FromContext(r.Context()).Error("failed to revoke webhook token",
 			zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 

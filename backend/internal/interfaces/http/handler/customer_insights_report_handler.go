@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -115,13 +116,13 @@ var revenueBandDefs = []struct {
 // GET /api/v1/apps/{appID}/reports/customer-insights?format=csv
 func (h *CustomerInsightsReportHandler) GetCustomerInsights(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.UserFromContext(r.Context()); user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -129,7 +130,7 @@ func (h *CustomerInsightsReportHandler) GetCustomerInsights(w http.ResponseWrite
 	if err != nil {
 		// No not-found sentinel on this repo — every error is an infra failure (ADR-042).
 		logging.FromContext(r.Context()).Error("repo error in FindByAppID", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 

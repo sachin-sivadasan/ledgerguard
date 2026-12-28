@@ -6,6 +6,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // RequireRoles returns middleware that checks if the user has one of the required roles.
@@ -15,12 +16,12 @@ func RequireRoles(allowedRoles ...valueobject.Role) func(http.Handler) http.Hand
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			user := UserFromContext(r.Context())
 			if user == nil {
-				writeError(w, http.StatusUnauthorized, "authentication required")
+				apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 				return
 			}
 
 			if !hasRequiredRole(user.Role, allowedRoles) {
-				writeError(w, http.StatusForbidden, "insufficient permissions")
+				apierror.WriteStatus(w, http.StatusForbidden, "insufficient permissions")
 				return
 			}
 

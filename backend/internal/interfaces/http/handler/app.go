@@ -19,6 +19,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // PartnerClient interface for fetching apps from Shopify Partner API
@@ -85,27 +86,27 @@ func NewAppHandler(
 func (h *AppHandler) GetAvailableApps(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Check if partner client is configured
 	if h.partnerClient == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "Shopify Partner API not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "Shopify Partner API not configured")
 		return
 	}
 
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Decrypt access token
 	decryptedToken, err := h.decryptor.Decrypt(partnerAccount.EncryptedAccessToken)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to decrypt token")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to decrypt token")
 		return
 	}
 
@@ -115,7 +116,7 @@ func (h *AppHandler) GetAvailableApps(w http.ResponseWriter, r *http.Request) {
 		// Log the underlying cause (e.g. Partner API status / GraphQL error) — the 502
 		// response is intentionally generic, but the reason must stay diagnosable.
 		logging.FromContext(r.Context()).Error("FetchApps failed", zap.String("partner_id", partnerAccount.PartnerID), zap.Error(err))
-		writeJSONError(w, http.StatusBadGateway, "failed to fetch apps from Partner API")
+		apierror.WriteStatus(w, http.StatusBadGateway, "failed to fetch apps from Partner API")
 		return
 	}
 
@@ -144,30 +145,30 @@ type selectAppRequest struct {
 func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	var req selectAppRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	if req.PartnerAppID == "" {
-		writeJSONError(w, http.StatusBadRequest, "partner_app_id is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "partner_app_id is required")
 		return
 	}
 
 	if req.Name == "" {
-		writeJSONError(w, http.StatusBadRequest, "name is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "name is required")
 		return
 	}
 
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -178,7 +179,7 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 		if maxApps > 0 {
 			existingApps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to check app count")
+				apierror.WriteStatus(w, http.StatusInternalServerError, "failed to check app count")
 				return
 			}
 			// The demo app does not consume the plan's allowance. A FREE or STARTER
@@ -188,7 +189,7 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 			// no way to work out why.
 			existingApps = entity.ExcludeDemoApps(existingApps)
 			if len(existingApps) >= maxApps {
-				writeJSONError(w, http.StatusForbidden,
+				apierror.WriteStatus(w, http.StatusForbidden,
 					fmt.Sprintf("app limit reached: %s plan allows %d app(s)", org.PlanTier, maxApps))
 				return
 			}
@@ -198,7 +199,7 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 	// Check if app already exists
 	existingApp, err := h.appRepo.FindByPartnerAppID(r.Context(), partnerAccount.ID, req.PartnerAppID)
 	if err == nil && existingApp != nil {
-		writeJSONError(w, http.StatusConflict, "app already tracked")
+		apierror.WriteStatus(w, http.StatusConflict, "app already tracked")
 		return
 	}
 
@@ -206,7 +207,7 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 	app := entity.NewApp(partnerAccount.ID, req.PartnerAppID, req.Name)
 
 	if err := h.appRepo.Create(r.Context(), app); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to save app")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to save app")
 		return
 	}
 
@@ -257,14 +258,14 @@ func (h *AppHandler) SelectApp(w http.ResponseWriter, r *http.Request) {
 func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -276,7 +277,7 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to fetch apps", zap.String("partner_account_id", partnerAccount.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch apps")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch apps")
 		return
 	}
 
@@ -327,26 +328,26 @@ type updateAppTierRequest struct {
 func (h *AppHandler) UpdateAppTier(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	var req updateAppTierRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Validate and set tier
 	tier := valueobject.ParseRevenueShareTier(req.RevenueShareTier)
 	if !tier.IsValid() {
-		writeJSONError(w, http.StatusBadRequest, "invalid revenue_share_tier")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid revenue_share_tier")
 		return
 	}
 
@@ -357,7 +358,7 @@ func (h *AppHandler) UpdateAppTier(w http.ResponseWriter, r *http.Request) {
 	app.SetRevenueShareTier(tier)
 
 	if err := h.appRepo.Update(r.Context(), app); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to update app")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to update app")
 		return
 	}
 
@@ -383,13 +384,13 @@ func (h *AppHandler) UpdateAppTier(w http.ResponseWriter, r *http.Request) {
 func (h *AppHandler) GetInstallCount(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -431,26 +432,26 @@ func normalizeAppStoreSlug(raw string) string {
 func (h *AppHandler) UpdateStoreSlug(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	var req updateStoreSlugRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	slug := normalizeAppStoreSlug(req.AppStoreSlug)
 	if !appStoreSlugPattern.MatchString(slug) {
-		writeJSONError(w, http.StatusBadRequest,
+		apierror.WriteStatus(w, http.StatusBadRequest,
 			"invalid app_store_slug — expected the apps.shopify.com/<slug> segment (lowercase letters, digits, hyphens)")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -458,7 +459,7 @@ func (h *AppHandler) UpdateStoreSlug(w http.ResponseWriter, r *http.Request) {
 	app.UpdatedAt = time.Now().UTC()
 
 	if err := h.appRepo.Update(r.Context(), app); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to update app")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to update app")
 		return
 	}
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // Fallback session policy, used when a MeHandler is constructed without one.
@@ -61,7 +62,7 @@ func NewMeHandler(policy SessionPolicy) *MeHandler {
 func (h *MeHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 

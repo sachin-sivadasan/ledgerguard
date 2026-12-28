@@ -14,6 +14,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -99,13 +100,13 @@ func (h *MetricsHandler) SetTrendProvider(tp TrendProvider) {
 func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -122,7 +123,7 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 	// above. It is the dashboard's own endpoint, so every developer who opened the
 	// dashboard was shown the same invented figures as their own revenue.
 	if h.aggregator == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
 		return
 	}
 
@@ -130,7 +131,7 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 	periodMetrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to get latest metrics", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch metrics")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch metrics")
 		return
 	}
 
@@ -302,18 +303,18 @@ type trendSnapshotResponse struct {
 func (h *MetricsHandler) GetMetricsTrend(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	if h.trendProvider == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "trend provider not configured")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "trend provider not configured")
 		return
 	}
 
@@ -334,7 +335,7 @@ func (h *MetricsHandler) GetMetricsTrend(w http.ResponseWriter, r *http.Request)
 	snapshots, err := h.trendProvider.GetTrendSnapshots(r.Context(), app.ID, from, now, granularity)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to get trend snapshots", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch trend data")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch trend data")
 		return
 	}
 
@@ -431,13 +432,13 @@ type metricsDeltaResponse struct {
 func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, appLookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if appLookupErr != nil {
-		writeJSONError(w, appLookupErr.statusCode, appLookupErr.message)
+		apierror.WriteStatus(w, appLookupErr.statusCode, appLookupErr.message)
 		return
 	}
 
@@ -445,7 +446,7 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 	now := time.Now().UTC()
 	dateRange, err := h.parseDateRange(r, now)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -453,7 +454,7 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 	// be a different false statement — "you have no revenue" rather than "we
 	// cannot tell you". main.go's else branch really does pass nil, so say so.
 	if h.aggregator == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
 		return
 	}
 
@@ -461,7 +462,7 @@ func (h *MetricsHandler) GetMetricsByPeriod(w http.ResponseWriter, r *http.Reque
 	periodMetrics, err := h.aggregator.GetPeriodMetrics(r.Context(), app.ID, dateRange)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to get period metrics", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch metrics")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch metrics")
 		return
 	}
 
@@ -705,7 +706,7 @@ type AppMetricsSummary struct {
 func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
@@ -724,7 +725,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	// here. That coupling is a separate product decision (see F105).
 	org := middleware.OrgFromContext(r.Context())
 	if org == nil || org.PlanTier != valueobject.PlanTierPro {
-		writeJSONError(w, http.StatusPaymentRequired,
+		apierror.WriteStatus(w, http.StatusPaymentRequired,
 			"the portfolio view across all apps requires the PRO plan")
 		return
 	}
@@ -732,7 +733,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	// Get partner account
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -742,14 +743,14 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	// revenue" where the truth is "we cannot tell you". main.go's else branch
 	// really does pass nil.
 	if h.aggregator == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "metrics are temporarily unavailable")
 		return
 	}
 
 	// Get all user's apps
 	apps, err := h.appRepo.FindByPartnerAccountID(r.Context(), partnerAccount.ID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch apps")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch apps")
 		return
 	}
 
@@ -774,7 +775,7 @@ func (h *MetricsHandler) GetAggregateMetrics(w http.ResponseWriter, r *http.Requ
 	now := time.Now().UTC()
 	dateRange, err := h.parseDateRange(r, now)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

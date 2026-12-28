@@ -9,6 +9,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -40,13 +41,13 @@ func (h *RevenueHandler) GetEarningsStatus(w http.ResponseWriter, r *http.Reques
 	// Get authenticated user
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeJSONErrorResponse(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONErrorResponse(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -54,7 +55,7 @@ func (h *RevenueHandler) GetEarningsStatus(w http.ResponseWriter, r *http.Reques
 	status, err := h.revenueService.GetEarningsStatus(ctx, app.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("GetEarningsStatus failed", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONErrorResponse(w, http.StatusInternalServerError, "failed to fetch earnings status")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch earnings status")
 		return
 	}
 
@@ -70,13 +71,13 @@ func (h *RevenueHandler) GetEarnings(w http.ResponseWriter, r *http.Request) {
 	// Get authenticated user
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeJSONErrorResponse(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONErrorResponse(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -86,19 +87,19 @@ func (h *RevenueHandler) GetEarnings(w http.ResponseWriter, r *http.Request) {
 	mode := r.URL.Query().Get("mode")
 
 	if startStr == "" || endStr == "" {
-		writeJSONErrorResponse(w, http.StatusBadRequest, "start and end dates are required (format: YYYY-MM-DD)")
+		apierror.WriteStatus(w, http.StatusBadRequest, "start and end dates are required (format: YYYY-MM-DD)")
 		return
 	}
 
 	startDate, err := time.Parse("2006-01-02", startStr)
 	if err != nil {
-		writeJSONErrorResponse(w, http.StatusBadRequest, "invalid start date format, use YYYY-MM-DD")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid start date format, use YYYY-MM-DD")
 		return
 	}
 
 	endDate, err := time.Parse("2006-01-02", endStr)
 	if err != nil {
-		writeJSONErrorResponse(w, http.StatusBadRequest, "invalid end date format, use YYYY-MM-DD")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid end date format, use YYYY-MM-DD")
 		return
 	}
 
@@ -112,11 +113,11 @@ func (h *RevenueHandler) GetEarnings(w http.ResponseWriter, r *http.Request) {
 	metrics, err := h.revenueService.GetEarningsByDateRange(ctx, app.ID, startDate, endDate, revenueMode)
 	if err != nil {
 		if err == service.ErrInvalidDateRange {
-			writeJSONErrorResponse(w, http.StatusBadRequest, err.Error())
+			apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		logging.FromContext(r.Context()).Error("GetEarnings failed", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONErrorResponse(w, http.StatusInternalServerError, "failed to fetch earnings")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch earnings")
 		return
 	}
 
@@ -132,13 +133,13 @@ func (h *RevenueHandler) GetEarningPeriods(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 
 	if user := middleware.UserFromContext(ctx); user == nil {
-		writeJSONErrorResponse(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONErrorResponse(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -149,7 +150,7 @@ func (h *RevenueHandler) GetEarningPeriods(w http.ResponseWriter, r *http.Reques
 		if t, err := time.Parse("2006-01-02", s); err == nil {
 			start = t
 		} else {
-			writeJSONErrorResponse(w, http.StatusBadRequest, "invalid start date format, use YYYY-MM-DD")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid start date format, use YYYY-MM-DD")
 			return
 		}
 	}
@@ -157,7 +158,7 @@ func (h *RevenueHandler) GetEarningPeriods(w http.ResponseWriter, r *http.Reques
 		if t, err := time.Parse("2006-01-02", s); err == nil {
 			end = t
 		} else {
-			writeJSONErrorResponse(w, http.StatusBadRequest, "invalid end date format, use YYYY-MM-DD")
+			apierror.WriteStatus(w, http.StatusBadRequest, "invalid end date format, use YYYY-MM-DD")
 			return
 		}
 	}
@@ -165,11 +166,11 @@ func (h *RevenueHandler) GetEarningPeriods(w http.ResponseWriter, r *http.Reques
 	result, err := h.revenueService.GetMonthlyEarnings(ctx, app.ID, start, end)
 	if err != nil {
 		if err == service.ErrInvalidDateRange {
-			writeJSONErrorResponse(w, http.StatusBadRequest, err.Error())
+			apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		logging.FromContext(r.Context()).Error("GetEarningPeriods failed", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONErrorResponse(w, http.StatusInternalServerError, "failed to fetch earning periods")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch earning periods")
 		return
 	}
 
@@ -184,13 +185,13 @@ func (h *RevenueHandler) GetRevenueConcentration(w http.ResponseWriter, r *http.
 
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeJSONErrorResponse(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONErrorResponse(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -221,21 +222,10 @@ func (h *RevenueHandler) GetRevenueConcentration(w http.ResponseWriter, r *http.
 	result, err := h.revenueService.GetRevenueConcentration(ctx, app.ID, start, end, limit)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("GetRevenueConcentration failed", zap.String("app_id", app.ID.String()), zap.Error(err))
-		writeJSONErrorResponse(w, http.StatusInternalServerError, "failed to compute revenue concentration")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to compute revenue concentration")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
-}
-
-func writeJSONErrorResponse(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]interface{}{
-			"code":    http.StatusText(status),
-			"message": message,
-		},
-	})
 }

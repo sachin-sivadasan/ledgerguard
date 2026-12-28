@@ -2953,3 +2953,40 @@ Full report:
 
 Full report:
 `.superpowers/sdd/2026-12-28-api-error-contract/task-1-fix1-report.md`.
+
+## [2026-12-28] API error contract Task 2: documented error codes + two-way drift guard
+
+**Original:**
+> Implement Task 2 of docs/superpowers/plans/2026-12-28-api-error-contract.md: one
+> error writer in backend/pkg/ emitting the documented vocabulary, replace the three
+> byte-identical helpers and every call site, write the two-way drift guard, check
+> GraphQL.
+
+**Improved:**
+> Derive the documented vocabulary from docs/api/ itself rather than trusting "three
+> byte-identical helpers" — discover every emitter and every status actually returned,
+> not just the ones named; the two-way drift guard must discover both sides
+> structurally (parse the docs, parse the Go AST) so it cannot go blind the way Task
+> 1's route-comment guard did when a call site is rewritten unrecognisably; run and
+> revert all four required mutations with verbatim failure messages before committing.
+
+**Result:**
+- Discovery found **8** duplicate helpers across two packages, not 3, and **13**
+  status codes in live use, not 6 — docs updated with 7 new codes
+  (`PAYMENT_REQUIRED`, `METHOD_NOT_ALLOWED`, `CONFLICT`, `GONE`, `NOT_IMPLEMENTED`,
+  `BAD_GATEWAY`, `SERVICE_UNAVAILABLE`).
+- New package `backend/pkg/apierror` (`Write`/`WriteStatus`/`CodeForStatus`); ~65 call
+  sites across both the main dashboard API and the public Revenue API migrated; 8 old
+  helper definitions deleted.
+- GraphQL (`/v1/graphql`) closed (two undocumented hardcoded codes replaced with the
+  documented derivation); the separate, undocumented internal chat GraphQL
+  (`/graphql`, gqlgen) has no `code` at all — recorded in `future.md`, out of scope.
+- `go/ast`-based two-way drift guard in `pkg/apierror/drift_test.go`; all 4 required
+  mutations run, each failed with the expected message, each reverted,
+  `git status --porcelain` clean before committing.
+- Files changed: `backend/pkg/apierror/{apierror,apierror_test,drift_test}.go`, ~65
+  handler/middleware files, `docs/api/errors.mdx`, `docs/api/openapi.yaml`,
+  `future.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`, `prompts.md`
+  (this entry).
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green,
+  1728 `--- PASS` lines (verbose), 0 failures — up from 1708 at BASE.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type IntegrationStatusHandler struct {
@@ -23,7 +24,7 @@ func NewIntegrationStatusHandler(partnerRepo repository.PartnerAccountRepository
 func (h *IntegrationStatusHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 

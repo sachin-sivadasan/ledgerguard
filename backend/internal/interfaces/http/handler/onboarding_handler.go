@@ -7,6 +7,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // OnboardingHandler handles onboarding endpoints
@@ -45,14 +46,14 @@ func (h *OnboardingHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeOnboardingError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Fetch full user data to check onboarding status
 	fullUser, err := h.userRepo.FindByID(ctx, user.ID)
 	if err != nil {
-		writeOnboardingError(w, http.StatusInternalServerError, "failed to fetch user")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch user")
 		return
 	}
 
@@ -101,14 +102,14 @@ func (h *OnboardingHandler) Complete(w http.ResponseWriter, r *http.Request) {
 
 	user := middleware.UserFromContext(ctx)
 	if user == nil {
-		writeOnboardingError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Fetch full user data
 	fullUser, err := h.userRepo.FindByID(ctx, user.ID)
 	if err != nil {
-		writeOnboardingError(w, http.StatusInternalServerError, "failed to fetch user")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch user")
 		return
 	}
 
@@ -126,7 +127,7 @@ func (h *OnboardingHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	// Validate that prerequisites are met
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil || partnerAccount == nil {
-		writeOnboardingError(w, http.StatusBadRequest, "must connect partner account before completing onboarding")
+		apierror.WriteStatus(w, http.StatusBadRequest, "must connect partner account before completing onboarding")
 		return
 	}
 
@@ -134,14 +135,14 @@ func (h *OnboardingHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	// real one.
 	apps, err := h.appRepo.FindByPartnerAccountID(ctx, partnerAccount.ID)
 	if err != nil || len(entity.ExcludeDemoApps(apps)) == 0 {
-		writeOnboardingError(w, http.StatusBadRequest, "must select at least one app before completing onboarding")
+		apierror.WriteStatus(w, http.StatusBadRequest, "must select at least one app before completing onboarding")
 		return
 	}
 
 	// Mark onboarding as complete
 	fullUser.CompleteOnboarding()
 	if err := h.userRepo.Update(ctx, fullUser); err != nil {
-		writeOnboardingError(w, http.StatusInternalServerError, "failed to update user")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to update user")
 		return
 	}
 
@@ -150,17 +151,5 @@ func (h *OnboardingHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		"success":      true,
 		"message":      "onboarding completed successfully",
 		"completed_at": fullUser.OnboardingCompletedAt.Format("2006-01-02T15:04:05Z07:00"),
-	})
-}
-
-// writeOnboardingError writes an error response
-func writeOnboardingError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]interface{}{
-			"code":    http.StatusText(status),
-			"message": message,
-		},
 	})
 }

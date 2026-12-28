@@ -8,6 +8,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type RiskHandler struct {
@@ -39,13 +40,13 @@ func NewRiskHandler(
 func (h *RiskHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	subs, err := h.subscriptionRepo.FindByAppID(r.Context(), app.ID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch subscriptions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch subscriptions")
 		return
 	}
 

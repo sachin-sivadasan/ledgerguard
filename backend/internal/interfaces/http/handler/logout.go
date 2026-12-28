@@ -8,6 +8,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // LogoutAuditor records a completed server-side session revocation.
@@ -36,12 +37,12 @@ func (h *LogoutHandler) SetAuditor(a LogoutAuditor) { h.auditor = a }
 func (h *LogoutHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	if err := h.revoker.RevokeRefreshTokens(r.Context(), user.FirebaseUID); err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "failed to revoke session")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "failed to revoke session")
 		return
 	}
 

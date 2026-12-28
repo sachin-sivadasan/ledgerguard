@@ -9,6 +9,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // StoreHealthHandler handles store health detail endpoints
@@ -91,27 +92,27 @@ type EarningsSummaryResponse struct {
 func (h *StoreHealthHandler) GetStoreHealth(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	// Get domain from URL
 	domain := chi.URLParam(r, "domain")
 	if domain == "" {
-		writeJSONError(w, http.StatusBadRequest, "domain is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "domain is required")
 		return
 	}
 
 	// Fetch subscription by domain
 	subscription, err := h.subscriptionRepo.FindByAppIDAndDomain(r.Context(), app.ID, domain)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "subscription not found for this domain")
+		apierror.WriteStatus(w, http.StatusNotFound, "subscription not found for this domain")
 		return
 	}
 
@@ -120,14 +121,14 @@ func (h *StoreHealthHandler) GetStoreHealth(w http.ResponseWriter, r *http.Reque
 	from := now.AddDate(0, -3, 0)
 	transactions, err := h.transactionRepo.FindByDomain(r.Context(), app.ID, domain, from, now)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch transactions")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch transactions")
 		return
 	}
 
 	// Fetch earnings summary for this store
 	earnings, err := h.transactionRepo.GetEarningsSummaryByDomain(r.Context(), app.ID, domain)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to fetch earnings summary")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to fetch earnings summary")
 		return
 	}
 

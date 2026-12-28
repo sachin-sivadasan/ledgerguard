@@ -10,6 +10,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 type InsightHandler struct {
@@ -46,13 +47,13 @@ func NewInsightHandler(
 func (h *InsightHandler) GetDailyInsight(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "Unauthorized")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -73,7 +74,7 @@ func (h *InsightHandler) GetDailyInsight(w http.ResponseWriter, r *http.Request)
 	// Safe for the client: InsightsService.fetchInsights catches every
 	// DioException and returns [], so this renders as today's empty state.
 	if !h.generatorConfigured {
-		writeJSONError(w, http.StatusNotImplemented,
+		apierror.WriteStatus(w, http.StatusNotImplemented,
 			"daily insights are not generated on this deployment")
 		return
 	}
@@ -90,7 +91,7 @@ func (h *InsightHandler) GetDailyInsight(w http.ResponseWriter, r *http.Request)
 			})
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "Failed to fetch insight")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "Failed to fetch insight")
 		return
 	}
 

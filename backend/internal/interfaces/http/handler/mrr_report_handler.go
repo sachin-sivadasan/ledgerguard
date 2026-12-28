@@ -16,6 +16,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -94,13 +95,13 @@ type mrrReport struct {
 func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -243,7 +244,7 @@ func convertMRRReportAtPeriodEnd(
 // no not-found sentinel — every error is an infrastructure failure (ADR-042).
 func writeMRRRepoError(ctx context.Context, w http.ResponseWriter, op string, err error) {
 	logging.FromContext(ctx).Error("repo error", zap.String("op", op), zap.Error(err))
-	writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+	apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 }
 
 // momChangePct returns the signed growth ratio of MRR: (latest − baseline) / baseline,

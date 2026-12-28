@@ -15,6 +15,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/external"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // mobileStoreFetcher is the public-store data source (see external.MobileStoreClient).
@@ -70,19 +71,19 @@ type mobileReviewsResponse struct {
 // GET /api/v1/apps/{appID}/mobile/reviews
 func (h *MobileReviewsHandler) GetMobileReviews(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.UserFromContext(r.Context()); user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	links, err := h.linksRepo.FindByAppID(r.Context(), app.ID)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("repo error", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 
@@ -229,12 +230,12 @@ func parsePlayPackage(in string) string {
 // PUT /api/v1/apps/{appID}/mobile/links   body: {"appStore":"...","googlePlay":"..."}
 func (h *MobileReviewsHandler) PutMobileLinks(w http.ResponseWriter, r *http.Request) {
 	if user := middleware.UserFromContext(r.Context()); user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
@@ -244,18 +245,18 @@ func (h *MobileReviewsHandler) PutMobileLinks(w http.ResponseWriter, r *http.Req
 		GooglePlay string `json:"googlePlay"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	iosAppID := parseIosAppID(body.AppStore)
 	playPackage := parsePlayPackage(body.GooglePlay)
 	if body.AppStore != "" && iosAppID == "" {
-		writeJSONError(w, http.StatusBadRequest, "couldn't read an App Store id/URL")
+		apierror.WriteStatus(w, http.StatusBadRequest, "couldn't read an App Store id/URL")
 		return
 	}
 	if body.GooglePlay != "" && playPackage == "" {
-		writeJSONError(w, http.StatusBadRequest, "couldn't read a Google Play package/URL")
+		apierror.WriteStatus(w, http.StatusBadRequest, "couldn't read a Google Play package/URL")
 		return
 	}
 
@@ -263,7 +264,7 @@ func (h *MobileReviewsHandler) PutMobileLinks(w http.ResponseWriter, r *http.Req
 		AppID: app.ID, IosAppID: iosAppID, PlayPackage: playPackage,
 	}); err != nil {
 		logging.FromContext(r.Context()).Error("upsert links failed", zap.Error(err))
-		writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
 		return
 	}
 

@@ -4,6 +4,77 @@ A chronological record of all features implemented with detailed summaries.
 
 ---
 
+## [2026-12-28] Fix: HTTP error responses now emit the documented error codes (Task 2 of api-error-contract plan)
+
+**Summary:**
+`docs/api/errors.mdx` publishes `{"error": {"code": "ERROR_CODE", ...}}` with a
+SCREAMING_SNAKE vocabulary (`NOT_FOUND`, `UNAUTHORIZED`, `BAD_REQUEST`, `FORBIDDEN`,
+`RATE_LIMITED`, `INTERNAL_ERROR`). Every HTTP error handler instead emitted
+`"code": http.StatusText(status)` (`"Not Found"`, `"Unauthorized"`) - a consumer who
+implemented the published docs was already broken. Fixed by consolidating onto one
+shared writer and auditing every status this backend actually returns, not just the
+six the docs happened to show examples for.
+
+### Problem
+Discovery turned up **eight** separate hand-rolled copies of the same broken envelope
+(not three, as a first read suggested): `writeError` (middleware/auth.go),
+`writeJSONErrorResponse` (handler/revenue_handler.go), `writeJSONError` (two
+*different* definitions -- handler/helpers.go and revenue_api's api_key_handler.go,
+plus a third copy in revenue_api's api_key_auth.go that hand-built the JSON string to
+avoid an import), `writeExportError`, `writeOnboardingError`, and `writeFeeError`. Call
+sites spanned ~63 files across both the main dashboard API
+(`internal/interfaces/http`) and the public Revenue API
+(`internal/revenue_api/interfaces/http`). The statuses actually in use went well beyond
+the six documented codes: 402 (Payment Required), 405 (Method Not Allowed), 409
+(Conflict), 410 (Gone), 501 (Not Implemented), 502 (Bad Gateway), 503 (Service
+Unavailable) all appear on real call sites with no documented code to use.
+
+### Solution
+1. **`backend/pkg/apierror`** - one package, two entry points: `Write(w, status, code,
+   message)` for an explicit code that always wins, and `WriteStatus(w, status,
+   message)` deriving the code from a `statusCodes` table covering every status found
+   in use (13 entries, not 6). An unmapped status falls back to `INTERNAL_ERROR` rather
+   than inventing a code from `http.StatusText`.
+2. Replaced all 8 old helpers and every call site (bulk `sed` rename + import fix-up,
+   verified by `go build`/`go vet`) with `apierror.WriteStatus`/`apierror.Write`.
+   Deleted the 8 old definitions - no second way to write an error remains.
+3. **Docs updated** (`docs/api/errors.mdx`, `docs/api/openapi.yaml`) with 7 new codes
+   (`PAYMENT_REQUIRED`, `METHOD_NOT_ALLOWED`, `CONFLICT`, `GONE`, `NOT_IMPLEMENTED`,
+   `BAD_GATEWAY`, `SERVICE_UNAVAILABLE`) - docs-first, since a code with no doc entry
+   now fails a test.
+4. **GraphQL** - `internal/revenue_api/interfaces/graphql/handler.go`'s
+   `writeGraphQLError` previously hardcoded `"INVALID_REQUEST"` and
+   `"METHOD_NOT_ALLOWED"` (the latter undocumented); now derives via
+   `apierror.CodeForStatus`, so the GraphQL and REST surfaces of the Revenue API share
+   one vocabulary. The internal chat GraphQL endpoint (`internal/chat/graphql`,
+   gqlgen-based, Firebase-authenticated, mounted at a *different* path) is not
+   documented by `docs/api/` and was left alone - see `future.md`.
+5. **Two-way drift guard** (`backend/pkg/apierror/drift_test.go`) - parses
+   `docs/api/errors.mdx`/`openapi.yaml` for the documented set, and parses every
+   non-test `.go` file with `go/ast` for calls into `apierror.Write`/`WriteStatus`/
+   `CodeForStatus`, resolving the status argument through local variables, one level of
+   function-parameter forwarding (for wrapper functions), and struct-field literals
+   (for the `appLookupError{status, message}` pattern used ~70 times). Separately scans
+   for any surviving `http.StatusText(` call outside `pkg/apierror` itself, since that
+   substring is exactly the old broken shape. `t.Fatalf`s on an empty discovered set
+   either direction, and on any call site its discovery can't resolve at all (never a
+   silent skip).
+
+### Files Changed
+- **Added:** `backend/pkg/apierror/apierror.go`, `apierror_test.go`, `drift_test.go`
+- **Modified:** ~65 Go files across `internal/interfaces/http/{handler,middleware}` and
+  `internal/revenue_api/interfaces/http/{handler,middleware}` and
+  `internal/revenue_api/interfaces/graphql/handler.go` (call sites + 8 deleted helper
+  definitions)
+- **Docs:** `docs/api/errors.mdx`, `docs/api/openapi.yaml`
+
+### Verification
+`go build ./... && go vet ./... && go test ./... -count=1` green, 1728 `--- PASS`
+lines (verbose), 0 failures - up from 1708 at BASE, the 20 new subtests in
+`pkg/apierror`. Four required mutations run and reverted (see `verification.md`).
+
+---
+
 ## [2026-07-26] Infra: Migrate Backend to Hetzner (co-host on checkoutmate VPS)
 
 **Summary:**

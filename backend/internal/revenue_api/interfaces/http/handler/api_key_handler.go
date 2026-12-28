@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 	"github.com/sachin-sivadasan/ledgerguard/internal/revenue_api/application/service"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // APIKeyHandler handles API key management endpoints
@@ -46,19 +47,19 @@ type CreateResponse struct {
 func (h *APIKeyHandler) Create(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Only OWNER role can create API keys
 	if user.Role != "OWNER" {
-		writeJSONError(w, http.StatusForbidden, "only account owners can manage API keys")
+		apierror.WriteStatus(w, http.StatusForbidden, "only account owners can manage API keys")
 		return
 	}
 
 	var req CreateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -71,9 +72,9 @@ func (h *APIKeyHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch err {
 		case service.ErrRateLimitInvalid:
-			writeJSONError(w, http.StatusBadRequest, err.Error())
+			apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 		default:
-			writeJSONError(w, http.StatusInternalServerError, "failed to create API key")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to create API key")
 		}
 		return
 	}
@@ -105,19 +106,19 @@ func (h *APIKeyHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *APIKeyHandler) List(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Only OWNER role can list API keys
 	if user.Role != "OWNER" {
-		writeJSONError(w, http.StatusForbidden, "only account owners can manage API keys")
+		apierror.WriteStatus(w, http.StatusForbidden, "only account owners can manage API keys")
 		return
 	}
 
 	keys, err := h.service.List(r.Context(), user.ID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to list API keys")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to list API keys")
 		return
 	}
 
@@ -158,20 +159,20 @@ func (h *APIKeyHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	// Only OWNER role can revoke API keys
 	if user.Role != "OWNER" {
-		writeJSONError(w, http.StatusForbidden, "only account owners can manage API keys")
+		apierror.WriteStatus(w, http.StatusForbidden, "only account owners can manage API keys")
 		return
 	}
 
 	keyIDStr := chi.URLParam(r, "id")
 	keyID, err := uuid.Parse(keyIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid key ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid key ID")
 		return
 	}
 
@@ -179,13 +180,13 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch err {
 		case service.ErrAPIKeyNotFound:
-			writeJSONError(w, http.StatusNotFound, "API key not found")
+			apierror.WriteStatus(w, http.StatusNotFound, "API key not found")
 		case service.ErrUnauthorized:
-			writeJSONError(w, http.StatusForbidden, "you don't own this API key")
+			apierror.WriteStatus(w, http.StatusForbidden, "you don't own this API key")
 		case service.ErrAPIKeyRevoked:
-			writeJSONError(w, http.StatusConflict, "API key is already revoked")
+			apierror.WriteStatus(w, http.StatusConflict, "API key is already revoked")
 		default:
-			writeJSONError(w, http.StatusInternalServerError, "failed to revoke API key")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to revoke API key")
 		}
 		return
 	}
@@ -194,14 +195,3 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 // Helper functions
-
-func writeJSONError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"error": map[string]interface{}{
-			"code":    http.StatusText(status),
-			"message": message,
-		},
-	})
-}

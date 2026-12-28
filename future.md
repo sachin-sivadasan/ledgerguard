@@ -1440,3 +1440,28 @@ Task 1 guard can then check), or delete it. An annotation ("TODO: wire this up")
 an acceptable third option — it leaves dead code indistinguishable from live code to
 anyone reading the handler file, which is exactly the ambiguity the dead router above
 also creates.
+
+## Internal chat GraphQL (`internal/chat/graphql`) has no error `code` field — found during api-error-contract Task 2 (2026-12-28)
+
+`docs/api/errors.mdx:18-29` documents a `code` field on GraphQL errors. The GraphQL
+endpoint that doc section actually describes is `/v1/graphql`
+(`internal/revenue_api/interfaces/graphql/handler.go`) — confirmed by matching
+`docs/api/graphql/overview.mdx`'s endpoint URL and schema fields against that
+handler's schema — and it already attaches a `code` (fixed in this task to use the
+documented vocabulary instead of two invented ones).
+
+There is a *second*, separate GraphQL endpoint: `internal/chat/graphql`, a real
+gqlgen server (`handler.NewDefaultServer`) mounted at `/graphql` under Firebase auth
+(CLAUDE.md §12, the AI chat assistant's internal GraphQL surface). It sets no
+`ErrorPresenter`, so gqlgen's default one runs, which emits
+`{"errors":[{"message":"...","path":[...]}]}` — no `code` field at all. A client
+hitting this endpoint cannot distinguish error kinds without string-matching
+`message`.
+
+**Not fixed in Task 2:** this endpoint is not documented by `docs/api/` (different
+path, different auth, different audience — internal chat, not the public Revenue
+API), so it is outside that task's conformance scope. If this endpoint is ever
+exposed to third-party consumers or needs the same programmatic error handling the
+public API offers, it needs its own `ErrorPresenter` (gqlgen supports
+`srv.SetErrorPresenter`) wired to `apierror`'s code vocabulary or a chat-specific one,
+plus its own doc page.

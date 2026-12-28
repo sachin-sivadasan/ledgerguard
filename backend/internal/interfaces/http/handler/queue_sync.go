@@ -13,6 +13,7 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 	"go.uber.org/zap"
 )
 
@@ -41,32 +42,32 @@ func NewQueueSyncHandler(
 func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	appIDStr := chi.URLParam(r, "appID")
 	appID, err := uuid.Parse(appIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid app ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid app ID")
 		return
 	}
 
 	// Tenant isolation
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	app, err := h.appRepo.FindByID(r.Context(), appID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "app not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "app not found")
 		return
 	}
 
 	if app.PartnerAccountID != partnerAccount.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
@@ -102,14 +103,14 @@ func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, service.ErrDuplicateJob):
-			writeJSONError(w, http.StatusConflict, err.Error())
+			apierror.WriteStatus(w, http.StatusConflict, err.Error())
 		case errors.Is(err, service.ErrDemoAppNotSyncable):
 			// A deliberate policy refusal, not a failure. Returned as 409 so the
 			// client can tell it apart from an outage, which is what the 500 below
 			// means. Both used to be 500 with the raw error string.
-			writeJSONError(w, http.StatusConflict, "this is a sample app and has nothing to sync; re-enable demo mode to refresh it")
+			apierror.WriteStatus(w, http.StatusConflict, "this is a sample app and has nothing to sync; re-enable demo mode to refresh it")
 		case errors.Is(err, service.ErrTrackingDisabled):
-			writeJSONError(w, http.StatusConflict, "tracking is disabled for this app; re-enable tracking before syncing")
+			apierror.WriteStatus(w, http.StatusConflict, "tracking is disabled for this app; re-enable tracking before syncing")
 		default:
 			// A real failure. writeJSONError does not log, so without this line a
 			// Redis or Postgres outage produced no server-side evidence at all —
@@ -119,7 +120,7 @@ func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 				zap.String("app_id", appID.String()),
 				zap.String("job_type", jobType),
 				zap.Error(err))
-			writeJSONError(w, http.StatusInternalServerError, "failed to start sync")
+			apierror.WriteStatus(w, http.StatusInternalServerError, "failed to start sync")
 		}
 		return
 	}
@@ -139,25 +140,25 @@ func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 func (h *QueueSyncHandler) GetJobStatus(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	jobID, err := uuid.Parse(chi.URLParam(r, "jobID"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid job ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid job ID")
 		return
 	}
 
 	job, err := h.queueSyncService.GetJobStatus(r.Context(), jobID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "job not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "job not found")
 		return
 	}
 
 	// Tenant isolation: verify job belongs to user
 	if job.UserID != user.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
@@ -170,25 +171,25 @@ func (h *QueueSyncHandler) GetJobStatus(w http.ResponseWriter, r *http.Request) 
 func (h *QueueSyncHandler) GetJobProgress(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	jobID, err := uuid.Parse(chi.URLParam(r, "jobID"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid job ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid job ID")
 		return
 	}
 
 	progress, err := h.queueSyncService.GetJobProgress(r.Context(), jobID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "job not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "job not found")
 		return
 	}
 
 	// Tenant isolation
 	if progress.Job.UserID != user.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
@@ -221,37 +222,37 @@ func (h *QueueSyncHandler) GetJobProgress(w http.ResponseWriter, r *http.Request
 func (h *QueueSyncHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	appIDStr := r.URL.Query().Get("app_id")
 	if appIDStr == "" {
-		writeJSONError(w, http.StatusBadRequest, "app_id is required")
+		apierror.WriteStatus(w, http.StatusBadRequest, "app_id is required")
 		return
 	}
 
 	appID, err := uuid.Parse(appIDStr)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid app_id")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid app_id")
 		return
 	}
 
 	// Tenant isolation
 	partnerAccount, lookupErr := resolvePartnerAccount(r, h.partnerRepo)
 	if lookupErr != nil {
-		writeJSONError(w, lookupErr.statusCode, lookupErr.message)
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
 		return
 	}
 
 	app, err := h.appRepo.FindByID(r.Context(), appID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "app not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "app not found")
 		return
 	}
 
 	if app.PartnerAccountID != partnerAccount.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
@@ -262,7 +263,7 @@ func (h *QueueSyncHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
 
 	jobs, total, err := h.queueSyncService.ListJobs(r.Context(), appID, status, jobType, limit, offset)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to list jobs")
+		apierror.WriteStatus(w, http.StatusInternalServerError, "failed to list jobs")
 		return
 	}
 
@@ -283,29 +284,29 @@ func (h *QueueSyncHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
 func (h *QueueSyncHandler) CancelJob(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	if user == nil {
-		writeJSONError(w, http.StatusUnauthorized, "authentication required")
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 
 	jobID, err := uuid.Parse(chi.URLParam(r, "jobID"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid job ID")
+		apierror.WriteStatus(w, http.StatusBadRequest, "invalid job ID")
 		return
 	}
 
 	job, err := h.queueSyncService.GetJobStatus(r.Context(), jobID)
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "job not found")
+		apierror.WriteStatus(w, http.StatusNotFound, "job not found")
 		return
 	}
 
 	if job.UserID != user.ID {
-		writeJSONError(w, http.StatusForbidden, "access denied")
+		apierror.WriteStatus(w, http.StatusForbidden, "access denied")
 		return
 	}
 
 	if err := h.queueSyncService.CancelJob(r.Context(), jobID); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		apierror.WriteStatus(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

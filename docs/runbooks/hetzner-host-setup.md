@@ -97,6 +97,11 @@ operator memory").
 
 ### Order of operations
 
+0. **Account survival** — see [Account survival](#account-survival--the-failure-that-actually-happened).
+   Billing notifications and off-provider backups are step zero, not an afterthought:
+   the 2026-12 loss was an account suspension, not a server fault, and it took every
+   on-box backup with it.
+
 1. **Prerequisites** — before touching the box:
    - **Swap**: the box needs 2 GB added; see `deploy/cohost/README.md` §1 for the exact
      commands (fallocate + mkswap + fstab entry).
@@ -286,6 +291,49 @@ ready" to a real procedure.** Until then, this section is a gap list to hand to 
 picks up that work, not a sequence to follow.
 
 ---
+
+## Account survival — the failure that actually happened
+
+The 2026-12 loss was not technical. **The Hetzner account was suspended for
+non-payment**, and the servers and every backup on them went with it. No amount of
+in-process fault tolerance covers that: retries, leases, crash recovery and graceful
+degradation all protect against a process or a dependency failing, not against the
+infrastructure ceasing to exist.
+
+Two things would have prevented it, and neither is code. Do both while the box is new,
+because both are the sort of task that never gets done later.
+
+### 1. Billing cannot be allowed to lapse silently
+
+- **Add a payment method that does not expire soon**, and check its expiry date now
+  rather than assuming. A card expiring mid-year is the same failure with a delay on it.
+- **Turn on Hetzner's own invoice and payment-failure email notifications** in the
+  Cloud Console (Account → Billing / Notifications — ⚠ unverified against the current
+  console layout; find the equivalent and note what it is actually called when you do).
+  Send them somewhere that is read, not an address only used for signups.
+- **Add a second recipient.** A single mailbox that goes unread for a fortnight is how
+  a suspension notice gets missed. A shared or forwarded address survives one person
+  being on holiday.
+- **Put a calendar reminder on the renewal date** as the backstop that does not depend
+  on an email arriving or being seen.
+
+The point of four overlapping measures for one problem: each is individually weak —
+an email can go to spam, a card can expire, a reminder can be dismissed — and the
+failure mode is total.
+
+### 2. Backups must live somewhere that is not Hetzner
+
+`BACKUP_REMOTE` pointing at another Hetzner box, volume or Storage Box would **not have
+survived this**: an account suspension takes everything under that account at once.
+Point it at a different provider, or at local/offline storage you control.
+
+Install the backups during setup, not after. See
+[Where the backups are](#where-the-backups-are-and-whether-they-work-against-this-compose)
+below for the scripts, and note `scripts/backup/install-backup.sh` reads `.env` from the
+**repo root** and fails loudly if it is missing. `docs/DISASTER_RECOVERY.md` records a
+**September 2026** loss caused by backups that were specified but never installed — so
+this has now failed twice, for two different reasons. Treat "the backup script exists"
+and "a backup exists off-provider, restored at least once" as unrelated claims.
 
 ## Data — what comes back and what does not
 

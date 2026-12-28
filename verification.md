@@ -1842,3 +1842,35 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
 - [x] `DECISIONS.md` (ADR-081 amended), `IMPLEMENTATION_LOG.md`, `prompts.md`,
       `verification.md` (this entry), `deploy/cohost/README.md` all updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+---
+
+## Plan: Hetzner host-setup runbook (co-host rebuild + Path B gap list)
+**Date:** 2026-12-28
+
+- [x] Read `deploy/cohost/README.md` in full (494 lines) before writing any reference to
+      it — confirmed the "Cutover from the pre-rename stack" section explicitly says to
+      skip it on a fresh install, and the §4d preflight's `begin_n=0, end_n=0` case is the
+      FIRST INSTALL branch.
+- [x] Read `docker-compose.prod.yml` in full and verified, line by line, the claimed gaps:
+      no `worker`/`scheduler` service blocks, no `migrate` service, no `ROLE=` anywhere, no
+      `DB_MAX_CONNS`/`DB_MIN_CONNS`, `container_name: ledgerguard-api` present on `api`.
+- [x] Read `docs/DISASTER_RECOVERY.md` §0 and cross-checked its not-re-derivable list
+      (`partner_accounts` tokens, `api_keys` value, `audit_log`/`org_audit_log`/
+      `api_audit_log`, `subscription_events`, `daily_insight`, `sync_jobs`,
+      `org_invitations`) against `CLAUDE.md` §8/§9 — no contradiction found; §0 remains the
+      authoritative table and the runbook cites it rather than restating it as new.
+- [x] Read `scripts/backup/pg-backup.sh` and `scripts/backup/restore-check.sh` and
+      confirmed `BACKUP_DB_CONTAINER` defaults to the literal `ledgerguard-db` in both,
+      matching the pinned `container_name` in `deploy/cohost/docker-compose.cohost.yml` —
+      the scripts work against the current cohost compose without modification.
+- [x] Checked `DECISIONS.md` for the last ADR number before adding a new one — ADR-081 was
+      the last entry; added as ADR-082.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green
+      (documentation-only change; no backend source files touched).
+- [x] `git status --porcelain` clean before committing.
+- [x] No attribution/session trailers added to any file or commit message.
+- [x] Items this runbook could not verify locally (checkoutmate's real `nginx.conf`, the
+      new box's IP/DNS state, checkoutmate's certbot container name/compose path, live
+      disk/memory headroom on the shared box) are listed explicitly in the runbook's
+      "Unverified" section rather than asserted as fact.

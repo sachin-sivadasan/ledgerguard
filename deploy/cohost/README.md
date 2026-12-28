@@ -2,7 +2,16 @@
 
 Run LedgerGuard on the **existing checkoutmate Hetzner VPS** (`46.224.203.174`) as a POC,
 without disrupting checkoutmate production. Graduate to a dedicated box later using the
-standalone `docker-compose.prod.yml` (nothing here creates lock-in).
+standalone `docker-compose.prod.yml` (nothing here creates lock-in — though see the caveat
+below, as of 2026-12-28 that file is not ready for the multi-instance roles this one runs).
+
+**Setting up a brand-new box with no running stack at all?** Start at
+[`docs/runbooks/hetzner-host-setup.md`](../../docs/runbooks/hetzner-host-setup.md) instead
+of this file directly — it says which sections of this README to skip on a fresh box (the
+"Cutover" section below does not apply) and adds the post-install verification that proves
+each of the three roles (api/worker/scheduler) is actually doing its job, not just
+answering `/health`. It reuses this README's commands by reference rather than duplicating
+them.
 
 **Isolation guarantees:** own containers (`ledgerguard-*`), own volumes (`lg_*`), own
 internal network (`lg-internal`). Teardown removes only LedgerGuard. The *only* change to

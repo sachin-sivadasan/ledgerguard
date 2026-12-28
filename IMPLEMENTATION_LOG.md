@@ -6698,3 +6698,48 @@ Files: `backend/cmd/server/roles.go`, `backend/cmd/server/main.go`,
 `IMPLEMENTATION_LOG.md`.
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`.
+
+---
+
+## [2026-12-28] Docs: Hetzner host-setup runbook (co-host rebuild + Path B gap list)
+
+**Summary:**
+Added `docs/runbooks/hetzner-host-setup.md` for rebuilding the Hetzner host from scratch
+(no running stack), written against `main` immediately after PR #185 merged phases 2/3 of
+the multi-instance programme. Covers both paths explicitly: Path A (co-hosted, CHOSEN for
+budget — ADR-082) walks `deploy/cohost/README.md` by reference rather than duplicating it,
+calling out the two things a fresh box changes (the "Cutover from the pre-rename stack"
+section does not apply; the nginx preflight takes the FIRST INSTALL branch), plus
+post-install verification that proves each of `api`/`worker`/`scheduler` is actually doing
+its job (triggering a real sync / admin trigger and reading `/metrics`, not just `/health`).
+Path B (dedicated box, `docker-compose.prod.yml`) is documented as **not ready** — read the
+file and listed, concretely, what it is missing: no `worker`/`scheduler` services, no
+`migrate` job, no `ROLE` variable, no connection-budget variables, `container_name` still
+pinned on `api` (blocks `--scale`), and its own nginx/certbot with no resolver/variable
+`proxy_pass` equivalent to `deploy/cohost/nginx-ledgerguard.conf`'s. Written as a punch
+list for whoever picks up that work, not as steps to follow.
+
+Also added a **Data** section distinguishing what a re-sync rebuilds automatically
+(transactions/ledger/subscriptions/earnings, `daily_metrics_snapshot` history) from what is
+NOT re-derivable and needs a backup or manual re-creation (Partner API tokens, org/user
+structure, `api_keys` values, `audit_log`/`org_audit_log`/`api_audit_log`,
+`subscription_events`, `daily_insight`, `sync_jobs`, `org_invitations`) — sourced from
+`docs/DISASTER_RECOVERY.md` §0's table, which remains authoritative. Confirmed
+`scripts/backup/pg-backup.sh`/`restore-check.sh`'s `BACKUP_DB_CONTAINER` default
+(`ledgerguard-db`) matches the pinned `container_name` in
+`deploy/cohost/docker-compose.cohost.yml`, so the backup scripts work against the current
+cohost compose unmodified.
+
+Added pointers from `deploy/cohost/README.md` (top, before "Prerequisites") and
+`CLAUDE.md`'s "Backend moved off GCP → Hetzner" note (QUICK REFERENCE → Environment URLs)
+to the new runbook, matching each file's existing style without restructuring either.
+Recorded the co-host-vs-dedicated choice as ADR-082 in `DECISIONS.md` (budget, accepted
+costs: shared failure domain, checkoutmate's nginx in the request path, no independent host
+scaling; revisit triggers listed).
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green, no code touched by this change. Documentation only.
+
+Files: `docs/runbooks/hetzner-host-setup.md` (new), `deploy/cohost/README.md` (pointer),
+`CLAUDE.md` (pointer), `DECISIONS.md` (ADR-082), `IMPLEMENTATION_LOG.md` (this entry),
+`verification.md`, `prompts.md`.

@@ -3413,3 +3413,63 @@ committing.
 `backend/internal/infrastructure/config/deploy_guard_test.go` (comment only),
 `deploy/cohost/README.md`, `DECISIONS.md` (this amendment), `IMPLEMENTATION_LOG.md`,
 `verification.md`, `prompts.md`.
+
+## ADR-082: Co-host the Hetzner host rebuild on checkoutmate's VPS, not a dedicated box (2026-12-28)
+
+**Decision.** When rebuilding the Hetzner host from scratch (PR #185 just merged phases
+2/3 of the multi-instance programme: `ROLE`-split `api`/`worker`/`scheduler`, a one-shot
+`migrate` job, and a fleet-wide Redis rate limiter), the rebuild uses the **co-hosted**
+arrangement (`deploy/cohost/`) — LedgerGuard sharing the existing checkoutmate VPS,
+reusing its nginx and certbot — rather than standing up a dedicated box. This was already
+the de facto arrangement (ADR-043); this ADR makes the choice explicit for the from-scratch
+rebuild and records why it is being kept rather than revisited now that a rebuild is a
+natural point to reconsider it.
+
+**Why.** Budget. A dedicated box is another VPS's worth of monthly cost on top of
+checkoutmate's, for a product (LedgerGuard) that does not yet have the traffic or revenue
+to justify its own host. Co-hosting costs nothing beyond LedgerGuard's own container
+resource caps (`deploy/cohost/docker-compose.cohost.yml`: api 768m / worker 512m /
+scheduler 384m / pg 512m / redis 256m) layered onto a box already paid for.
+
+**What this costs, accepted knowingly:**
+- **Shared failure domain.** A checkoutmate incident that takes down its nginx, the
+  shared Docker daemon, or the box itself takes LedgerGuard down too, and vice versa —
+  LedgerGuard's own containers are capped (`mem_limit` on every service) specifically so a
+  "whale" sync cannot starve checkoutmate, but a box-level event (disk full, kernel panic,
+  provider outage) has no isolation between the two.
+- **Another product's nginx in the request path.** Every request to
+  `api.ledgerspear.com` passes through checkoutmate's nginx container
+  (`checkoutmate-nginx-1`), configured by appending a vhost block
+  (`deploy/cohost/nginx-ledgerguard.conf`) to checkoutmate's own `nginx.conf`. Reloading
+  that nginx for a LedgerGuard-only config change (`deploy/cohost/README.md` §4d) restarts
+  checkoutmate's **entire** shared nginx process, and any mistake in the appended block
+  (the Finding-1/Finding-2 collision risks documented in that README — `resolver` /
+  `$lg_api` / `server_name` clashes) risks checkoutmate's own routing, not just
+  LedgerGuard's.
+- **No independent scaling of the host.** Scaling `api`/`worker` replicas
+  (`docs/runbooks/scale-worker-and-api.md`) competes for the same box's CPU/RAM/disk as
+  checkoutmate, with no ability to size the underlying VPS to LedgerGuard's needs alone —
+  any capacity decision is a negotiation with checkoutmate's own headroom, not a
+  LedgerGuard-only knob.
+
+**What would trigger revisiting this:**
+- LedgerGuard's own resource usage (sustained memory/CPU against its caps, or disk
+  pressure from its own Postgres/Redis volumes) starts visibly crowding checkoutmate, or
+  the reverse — checkoutmate's load starts causing LedgerGuard latency/incidents that a
+  dedicated host would not have.
+- Revenue or customer-count on LedgerGuard justifies the cost of a dedicated box outright
+  (the graduation path already exists on paper — `docker-compose.prod.yml` — see the
+  not-ready gap list in `docs/runbooks/hetzner-host-setup.md`).
+- A security or compliance requirement (e.g. a customer's own audit) objects to two
+  unrelated products sharing a host and its nginx/TLS termination.
+- The nginx-append choreography in `deploy/cohost/README.md` §4d produces a real
+  collision with checkoutmate's config (not just the documented risk of one) — at that
+  point the cost of co-hosting has stopped being hypothetical.
+
+**Not yet true, and the reason Path B in `docs/runbooks/hetzner-host-setup.md` is "not
+ready" rather than "the plan for later": `docker-compose.prod.yml` has none of this
+branch's multi-instance machinery** — no `worker`/`scheduler` services, no `migrate` job,
+no `ROLE` variable, no connection-budget variables, and `api` still pins `container_name`
+in a way that blocks `--scale`. Choosing co-host for budget does not retire that gap; it
+just means nobody has paid to close it yet. See that runbook's Path B section for the full
+list, verified against the file.

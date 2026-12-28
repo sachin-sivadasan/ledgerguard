@@ -2856,3 +2856,35 @@ after each. `go build ./... && go vet ./... && go test ./... -count=1` green: 17
 amended), `IMPLEMENTATION_LOG.md`, `verification.md`, `deploy/cohost/README.md`.
 
 Full report: `.superpowers/sdd/2026-12-26-multi-instance-phase2-3/last-findings-report.md`.
+
+---
+
+**Original prompt (2026-12-28):** write an operator runbook for rebuilding the Hetzner host
+from scratch (no running stack), on `main` immediately after PR #185 merged phases 2/3.
+Cover both the co-hosted path (chosen, for budget — the live path) and the dedicated-box
+path (not ready — verify against `docker-compose.prod.yml` and list what's missing,
+written as work-to-do, not as instructions). Cover which data a re-sync rebuilds vs. what
+needs a backup or manual re-entry. Pointers from `deploy/cohost/README.md` and root
+`CLAUDE.md`. ADR for co-host-over-dedicated. No SSH, no docker execution, no attribution
+trailers.
+
+**Executed as:** checked out and fast-forwarded local `main` to `origin/main`
+(`b55ed88`, the PR #185 merge) since the local branch was 50 commits behind. Wrote
+`docs/runbooks/hetzner-host-setup.md`: Path A reuses `deploy/cohost/README.md` by section
+reference, flags the two fresh-box differences (Cutover section skipped; nginx preflight
+takes FIRST INSTALL), and adds verification that `worker`/`scheduler` are actually
+draining/running, not just passing `/health` (triggering a real sync and an admin trigger,
+reading `/metrics`). Path B lists five concrete gaps found by reading
+`docker-compose.prod.yml` directly (no worker/scheduler services, no migrate job, no ROLE
+var, no connection-budget vars, pinned `container_name` on `api`), framed as a punch list
+rather than steps. Data section cites `docs/DISASTER_RECOVERY.md` §0 as the authoritative
+not-re-derivable list rather than re-deriving it, and confirms the backup scripts'
+`BACKUP_DB_CONTAINER` default matches the cohost compose's pinned Postgres container name.
+Added pointers to `deploy/cohost/README.md` (top) and `CLAUDE.md` (Hetzner note in Quick
+Reference), matching each file's existing voice. Added ADR-082 to `DECISIONS.md` (next
+after ADR-081) recording co-host-for-budget with its costs and revisit triggers. Updated
+`IMPLEMENTATION_LOG.md` and `verification.md`. `go build ./... && go vet ./... && go test
+./... -count=1` from `backend/` green (no backend source touched — documentation only).
+Commit prefixed `docs:`, no attribution/session trailers per repo-owner instruction.
+
+Full report: `.superpowers/sdd/hetzner-setup-runbook-report.md`.

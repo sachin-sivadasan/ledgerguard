@@ -1,0 +1,97 @@
+# Vector shipper — local rehearsal (docker-compose.logs.yml). Mirrors the
+# shape docs/LOGS_MCP_SETUP.md Phase 3 plans for Hetzner; the container
+# selection below is the fix for that doc's known landmine, not a copy of
+# its draft.
+#
+# SELECTION: label, not name. Vector's docker_logs `include_containers` is
+# a PREFIX match against the container's name/ID (confirmed against the
+# official docs for this pinned line — vector.dev/docs/reference/configuration/sources/docker_logs/:
+# "Matching is prefix first, so specifying a value of `foo` would match any
+# container named `foo` as well as any container whose name started with
+# `foo`"). That sinks name-prefix matching here even worse than it sinks
+# the Hetzner draft: on THIS compose project every container name shares
+# the SAME prefix — compose derives it as
+# "<project>-<service>-<replica>", and the project is the repo directory
+# name ("ledgerguard") for every service, so postgres, redis,
+# elasticsearch, vector, api, worker and migrate all start with
+# "ledgerguard-". There is no name prefix that selects the four app
+# services without also selecting (or needing to separately exclude)
+# postgres/redis/elasticsearch/vector. A name-based approach would also
+# break the moment `COMPOSE_PROJECT_NAME`/`-p` changes, or a service scales
+# (ledgerguard-worker-1, -2, -3 — still a shared prefix with the others,
+# just one more reason this was never going to work by name here).
+#
+# include_labels on `com.docker.compose.service` — a label Compose sets on
+# every container automatically, with the plain service name as its value
+# (api / worker / scheduler / migrate), independent of project name,
+# container naming scheme, or `--scale` replica count. Confirmed against
+# the same docs page: include_labels takes `key=value` entries, and the
+# vectordotdev/vector source (src/sources/docker_logs/mod.rs,
+# docker_logs_event_stream) passes multiple include_labels values as one
+# Docker Engine API filter list under the `label` key — the Docker Engine
+# API's documented filter semantics are OR across multiple values for the
+# SAME filter key, so four `com.docker.compose.service=X` entries select a
+# container if it matches ANY of them, not all four at once. (The engine
+# API semantics are confirmed Docker documentation; the vector source
+# plumbing was read directly, not inferred from vector.dev's prose, which
+# does not state the multi-entry boolean explicitly — flagging that half
+# as "read from source, not vector.dev" rather than FACT-from-the-docs-page.)
+[sources.docker]
+type = "docker_logs"
+include_labels = [
+  "com.docker.compose.service=api",
+  "com.docker.compose.service=worker",
+  "com.docker.compose.service=scheduler",
+  "com.docker.compose.service=migrate",
+]
+# migrate is a one-shot job (restart: "no") that typically exits before
+# Vector/ES are even healthy on a fresh `up`. docker_logs backfills from
+# already-running containers at source start but does NOT replay a
+# container that exited before Vector connected — so migrate's own run
+# log is only captured if `up` is re-run or migrate re-runs on a later
+# deploy. Documented as a known limitation, not fixed here: the sync
+# pipeline (api/worker/scheduler) is the one place "one request's full
+# story across services" actually matters minute-to-minute, and migrate's
+# output is also visible directly via `docker compose logs migrate` any
+# time it's needed.
+
+[transforms.parse]
+type = "remap"
+inputs = ["docker"]
+source = '''
+  # The app emits ECS JSON on stdout (Phase 4, zap/ecszap). Parse it into
+  # real fields rather than shipping an opaque string — an unparsed
+  # `.message` blob is exactly the Phase-5 verification failure mode this
+  # doc warns about ("if mappings show only a message blob, Phase 4 wasn't
+  # done"). Falling back to a message-only event on parse failure (startup
+  # banners, panics before the logger is built, non-JSON third-party
+  # output) keeps those lines visible instead of dropping them.
+  parsed, err = parse_json(.message)
+  if err == null {
+    . = parsed
+  } else {
+    . = { "message": .message }
+  }
+
+  ."@timestamp" = to_timestamp!(.["@timestamp"]) ?? now()
+
+  # service.name from the compose label Vector attaches to every docker_logs
+  # event (`.label."com.docker.compose.service"`), NOT a hardcoded
+  # "ledgerguard-api" string — that hardcoding is exactly what made the
+  # Hetzner draft only ever describe one service. This is what makes api,
+  # worker, scheduler and migrate all queryable under their own
+  # service.name instead of collapsing to one value.
+  if !exists(.service.name) {
+    .service.name = get!(., ["label", "com.docker.compose.service"]) ?? "unknown"
+  }
+'''
+
+[sinks.es]
+type = "elasticsearch"
+inputs = ["parse"]
+endpoints = ["http://elasticsearch:9200"]
+auth.strategy = "basic"
+auth.user = "vector_writer"
+auth.password = "${ES_WRITER_PASS}"
+mode = "data_stream"
+bulk.index = "logs-ledgerguard-%Y.%m.%d"

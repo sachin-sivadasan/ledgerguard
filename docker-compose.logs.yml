@@ -1,0 +1,107 @@
+# Local rehearsal of the logging store — the laptop analogue of the
+# Hetzner plan in docs/LOGS_MCP_SETUP.md (Phases 1-3). Read that doc first;
+# this file mirrors its reasoning and differs only where a laptop genuinely
+# differs from a shared production box.
+#
+# Deliberately a SEPARATE file from docker-compose.yml, not a merge into
+# it: a plain `docker compose up` (no -f flags beyond the default) must stay
+# exactly what it is today — Postgres + Redis, optionally the app roles
+# under --profile full — with no ES/Vector surprise. Bring this up
+# alongside it explicitly:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.logs.yml \
+#     --profile full --profile logs up -d
+#
+# Multiple -f files targeting the same project (the directory name, since
+# neither file sets `name:` or `-p`) merge into ONE compose project and
+# therefore share its default network — elasticsearch/vector reach
+# postgres/api/worker by service-name DNS the same way api reaches
+# postgres today, with no `networks:` block needed in either file.
+#
+# profiles: [logs] gates both services here, same spirit as docker-compose.yml's
+# [full] gate on the app roles: including this file is already an explicit
+# act, and the profile is a second, cheap guard against accidentally
+# starting Elasticsearch because COMPOSE_FILE or a shell alias happened to
+# reference this file.
+#
+# No container_name on either service — same reasoning as docker-compose.yml's
+# top comment: nothing in the local compose stack is pinned to a fixed
+# name, because no backup/restore script here `docker exec`/`docker
+# inspect`s one by a literal name the way cohost's pg-backup.sh does. That
+# reason doesn't exist for elasticsearch/vector either (they're new, no
+# script references them yet), so keeping "nothing pinned" uniform costs
+# nothing and is one less thing to remember.
+#
+# Heap sizing (decision, not the Hetzner doc's number copied over):
+# docs/LOGS_MCP_SETUP.md caps ES at 512m because that box is SHARED with
+# checkoutmate production and already runs tight on RAM/disk (DECISIONS
+# ADR-049). A laptop isn't shared with another tenant's production
+# workload, but it also isn't free: this same laptop is meant to run
+# docker-compose.yml's full --profile full stack (postgres, redis, api,
+# worker x1-4, scheduler) AT THE SAME TIME as this file, plus an IDE and a
+# browser. 512m is tight enough that Vector's bulk indexing can trip ES's
+# circuit breaker on anything beyond a trickle of log lines (well short of
+# actual production volume) and the mapping/replay tests. We size the JVM
+# heap at 1g (ES's own documented floor for "testing, not toy" single-node
+# use) and cap the container at 2g — the standard ES guidance of roughly
+# 2x heap for off-heap/Lucene/metaspace overhead — which is a small slice
+# of a modern dev laptop's RAM and still nowhere near what docker-compose.yml's
+# four Go processes + Postgres + Redis need.
+#
+# Vector gets no mem_limit: it is a thin log-shipping process (no JVM, no
+# in-memory index) and has never been the resource concern in either plan.
+services:
+  elasticsearch:
+    # Pinned to match docs/LOGS_MCP_SETUP.md Phase 1 exactly (8.x line) —
+    # same image the Hetzner rehearsal will use, so nothing here needs
+    # re-deriving when this gets copied to the server.
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g          # heap — see sizing note above
+      - xpack.security.enabled=true          # auth ON; read-only MCP key, separate write user for Vector
+      - xpack.security.http.ssl.enabled=false # TLS off on loopback HTTP — 127.0.0.1-only bind is the boundary
+      - xpack.license.self_generated.type=basic
+    mem_limit: 2g                            # ~2x heap — off-heap/Lucene/metaspace headroom
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - lg_logs_esdata:/usr/share/elasticsearch/data
+    ports:
+      # 127.0.0.1 ONLY — never 0.0.0.0. Same rule as the Hetzner doc: this
+      # is a laptop, but an ES with security misconfigured on a café wifi
+      # (or any shared network) is still a bad afternoon. Guarded by
+      # TestLogsComposeElasticsearchBindsLoopbackOnly in
+      # backend/internal/infrastructure/config/logs_compose_guard_test.go.
+      - "127.0.0.1:9200:9200"
+    profiles:
+      - logs
+
+  vector:
+    # Same line the Hetzner doc pins (0.41.x) — picking a different Vector
+    # version for the rehearsal than the eventual server copy would make
+    # the "verify docker_logs matching against the pinned version" step
+    # (docs/LOGS_MCP_SETUP.md Phase 3) apply to a version nobody actually
+    # runs on the server.
+    image: timberio/vector:0.41.1-debian
+    volumes:
+      # Read-only Docker socket mount — this is how Vector's docker_logs
+      # source discovers containers and tails their stdout/stderr; it does
+      # NOT go over the compose network.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./deploy/logging/vector.toml:/etc/vector/vector.toml:ro
+    environment:
+      # Separate write-only ES user — never the read-only MCP key. Set
+      # this in the shell before `docker compose ... up`, or in a local
+      # .env file that is already gitignored (never commit it).
+      - ES_WRITER_PASS=${ES_WRITER_PASS:?set ES_WRITER_PASS before starting the logs stack}
+    depends_on:
+      elasticsearch:
+        condition: service_started
+    profiles:
+      - logs
+
+volumes:
+  lg_logs_esdata:

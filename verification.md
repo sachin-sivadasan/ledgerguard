@@ -2165,3 +2165,47 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       stdlib assertions only, no new dependency.
 - [x] `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `CLAUDE.md` updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+---
+
+## Plan: Logs-over-MCP — local store, shipper, retention, MCP access
+**Date:** 2026-12-29
+
+- [x] `docker compose -f docker-compose.logs.yml config` — fails loudly with no
+      `ES_WRITER_PASS` set (the `:?` guard), succeeds with it set; `profiles: [logs]`
+      means it renders `services: {}` with no `--profile` flag and the full two
+      services with `--profile logs`.
+- [x] `docker compose -f docker-compose.yml -f docker-compose.logs.yml --profile full
+      --profile logs config --services` — lists all 8 services (postgres, redis,
+      migrate, api, worker, scheduler, elasticsearch, vector); confirms the two files
+      merge into one project (`name: ledgerguard`) sharing the default network with
+      no explicit `networks:` block in either file.
+- [x] Rendered `config` output for the logs file shows
+      `ports: [{host_ip: 127.0.0.1, target: 9200, published: "9200", ...}]` —
+      confirms the loopback-only bind at the compose-parse level.
+- [x] `deploy/logging/vector.toml` parses as valid TOML (`python3 -c "import tomllib;
+      tomllib.load(open('deploy/logging/vector.toml','rb'))"`) — syntax only; no
+      `vector` binary available on this machine to validate the schema (documented
+      as UNVERIFIED in `docs/LOGS_MCP_SETUP.md`).
+- [x] **Mutation** — temporarily changed the ES port binding in
+      `docker-compose.logs.yml` from `127.0.0.1:9200:9200` to `0.0.0.0:9200:9200`.
+      `go test ./internal/infrastructure/config/... -run
+      TestLogsComposePublishedPortsBindLoopbackOnly -v -count=1` FAILed:
+      `logs_compose_guard_test.go:98: service "elasticsearch" publishes port
+      "0.0.0.0:9200:9200" bound to "0.0.0.0", not 127.0.0.1 — the logging store must
+      never be reachable from outside the host`. Reverted; test passes again.
+- [x] Verified the Vector `include_containers` prefix-match claim against
+      vector.dev's own `docker_logs` reference page directly (fetched, not assumed
+      from the existing doc comment or from the task prompt): "Matching is prefix
+      first... a container whose name started with `foo`." Verified `include_labels`
+      multi-entry OR semantics by reading `vectordotdev/vector`'s source
+      (`src/sources/docker_logs/mod.rs`), since vector.dev's prose doesn't state the
+      multi-entry boolean explicitly.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, 1750 `=== RUN` lines (verbose; baseline 1748, +2 for the two new guard
+      tests), 0 failures. stdlib assertions only, no new dependency.
+- [x] `IMPLEMENTATION_LOG.md`, `docs/LOGS_MCP_SETUP.md`, `CLAUDE.md` updated.
+- [x] No container was started (`up`/`build`/`pull`/`exec`/`run` never called — only
+      `config`). No secret created. No MCP registration run, no Claude config
+      touched.
+- [x] No attribution/session trailers added to any file or commit message.

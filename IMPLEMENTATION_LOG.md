@@ -7168,3 +7168,86 @@ Files: `docker-compose.yml`,
 `verification.md`, `TEST_PLAN.md`.
 
 Full report: `.superpowers/sdd/local-compose-role-split-report.md`.
+
+## Logs-over-MCP: local store, shipper, retention, MCP access (2026-12-29)
+
+Built the local (laptop) rehearsal of `docs/LOGS_MCP_SETUP.md` Phases 1, 2, 3 and 5
+— previously planned only against the Hetzner box. Phases 0 and 4 (ECS JSON via
+zap, ~376 `log.Printf` sites migrated) were already done.
+
+**Store (`docker-compose.logs.yml`, repo root):** single-node Elasticsearch
+`8.15.3` + Vector `0.41.1-debian`, a separate file from `docker-compose.yml` so a
+plain `docker compose up` is unaffected; every service also `profiles: [logs]`
+gated as a second opt-in guard. ES port bound `127.0.0.1:9200` only — never
+`0.0.0.0`. No `container_name` on either service (same "nothing pinned" convention
+`docker-compose.yml` established in `8f60fc6`).
+
+**Heap: 1g/2g (not the Hetzner doc's 512m)** — the Hetzner box is shared with
+checkoutmate production and already tight (ADR-049); this laptop isn't shared with
+another tenant, but does run the full `--profile full` app stack (4 Go processes +
+Postgres + Redis) plus an IDE/browser at the same time. 1g JVM heap / 2g container
+cap is ES's documented floor for real (non-toy) single-node use and still small
+next to a modern dev laptop's RAM.
+
+**Retention: 7 days** (shorter than Hetzner's 15d) — chosen for data relevance
+(local log data goes stale as fast as the code under active development), not for
+disk pressure, which is a much smaller concern on an unshared laptop disk than on
+the shared Hetzner box. Applied via `scripts/logs-setup-local.sh` (ILM policy +
+index template), which must run before Vector's first write.
+
+**Shipper (`deploy/logging/vector.toml`) — the landmine fix.** The existing doc's
+Phase 3 draft used `include_containers = ["ledgerguard-api"]`, flagged
+"UNVERIFIED... likely matches nothing." Verified directly against vector.dev's
+`docker_logs` reference page (fetched, not assumed): `include_containers` IS a
+**prefix** match. On the local compose project this is worse than the Hetzner
+case — every container here shares the SAME prefix
+(`ledgerguard-<service>-<n>`, project name = repo directory), so no name-prefix
+fix can separate api/worker/scheduler/migrate from postgres/redis/elasticsearch/
+vector. Fixed by selecting on the **Docker label** `com.docker.compose.service`
+(set automatically by Compose, survives renames/scaling/project-name changes) via
+Vector's `include_labels`, with four entries (api/worker/scheduler/migrate) —
+confirmed to combine with OR by reading `vectordotdev/vector`'s source
+(`src/sources/docker_logs/mod.rs`; vector.dev's prose doesn't state the multi-entry
+boolean explicitly). The shipper parses the app's ECS JSON stdout into typed
+fields (`request_id`, `service.name`, etc.) rather than shipping a `message` blob,
+with a message-only fallback for lines that don't parse (startup banners,
+pre-`Init` output).
+
+**MCP access (`scripts/logs-mcp-local`):** same invariants as the Hetzner plan —
+read-only API key scoped to `logs-ledgerguard-*`, separate write-only user for
+Vector, key read from a `chmod 600` file outside the repo, never in Claude config
+— minus the SSH tunnel, which a same-machine loopback bind doesn't need. MCP
+server pinned `@elastic/mcp-server-elasticsearch@0.1.1` (unchanged: still ES
+8.x, so 0.2.0+'s ES v9 client requirement still doesn't apply).
+
+**Guard added** (`backend/internal/infrastructure/config/logs_compose_guard_test.go`):
+`TestLogsComposePublishedPortsBindLoopbackOnly` (discovers every `ports:` entry in
+the logs compose file, fails if any host_ip isn't `127.0.0.1`; confirmed to catch a
+real mutation — temporarily rebinding to `0.0.0.0` — before being reverted) and
+`TestLogsComposeServicesAreProfileGated` (every service must declare a non-empty
+`profiles:` list). No Go test attempts to validate the Vector config or ES mapping
+semantics — those need a running Vector/ES, which this task does not start.
+
+**Not started, not run (scope boundary):** no container was started (`up`,
+`build`, `pull`, `exec`, `run` were never called — only `docker compose ... config`
+to validate parsing). No secret was created — the API-key and bootstrap-password
+commands are documented for the operator to run themselves. No MCP registration
+was run; the exact `claude mcp add` command is in `docs/LOGS_MCP_SETUP.md`'s Local
+rehearsal section for the operator. `deploy/logging/vector.toml` was checked for valid
+TOML syntax only (Python `tomllib`) — no `vector` binary exists on this machine to
+validate the schema itself; this is called out as UNVERIFIED in the doc.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. 1750 `=== RUN` lines (verbose, up from the 1748 baseline, +2 for
+the two new guard tests), 0 failures. stdlib assertions only, no new dependency.
+
+Docs updated: `docs/LOGS_MCP_SETUP.md` (new "Local rehearsal" section, Phase 3's
+landmine comment marked RESOLVED for local with the verified source, invariants
+checklist extended), `verification.md`, `CLAUDE.md` (Quick Reference).
+
+Files: `docker-compose.logs.yml`, `deploy/logging/vector.toml`,
+`scripts/logs-setup-local.sh`, `scripts/logs-mcp-local`,
+`backend/internal/infrastructure/config/logs_compose_guard_test.go`,
+`docs/LOGS_MCP_SETUP.md`, `verification.md`, `CLAUDE.md`.
+
+Full report: `.superpowers/sdd/local-log-search-report.md`.

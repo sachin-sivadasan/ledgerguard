@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# MCP wrapper — local laptop variant of docs/LOGS_MCP_SETUP.md Phase 5.
+#
+# No SSH tunnel: on Hetzner, ES is 127.0.0.1-only on a remote box, so the
+# wrapper there opens a tunnel first. On a laptop, ES started by
+# docker-compose.logs.yml is ALREADY 127.0.0.1-only on THIS machine — the
+# tunnel step is simply not needed, not skipped for convenience.
+#
+# Secrets: read from a chmod 600 file outside the repo, never written by
+# this script and never placed in Claude config. This script does not
+# create the key — run the `_security/api_key` curl command in
+# docs/LOGS_MCP_SETUP.md's Local section yourself and save its `encoded`
+# value to the path below.
+#
+# Registering this with Claude is the operator's own action:
+#   claude mcp add ledgerguard-logs-local /path/to/scripts/logs-mcp-local
+#
+# chmod +x this file before registering it.
+set -euo pipefail
+
+KEY_FILE="${LEDGERGUARD_LOGS_KEY_FILE:-$HOME/.config/ledgerguard-logs/es.key}"
+
+if [[ ! -f "$KEY_FILE" ]]; then
+  echo "logs-mcp-local: no key file at $KEY_FILE" >&2
+  echo "Create a read-only API key (see docs/LOGS_MCP_SETUP.md, Local > Phase 5)" >&2
+  echo "and save its 'encoded' value there, then: chmod 600 $KEY_FILE" >&2
+  exit 1
+fi
+
+chmod 600 "$KEY_FILE"
+
+export ES_URL="${ES_URL:-http://127.0.0.1:9200}"
+export ES_API_KEY
+ES_API_KEY="$(cat "$KEY_FILE")"
+
+# PIN: @elastic/mcp-server-elasticsearch@0.1.1 — 0.2.0+ requires the ES v9
+# client, which ES 8.15.3 (the version this repo's logging store pins,
+# local and Hetzner alike) rejects. Re-check this pin if the ES image tag
+# in docker-compose.logs.yml / docs/LOGS_MCP_SETUP.md is ever bumped to the
+# 9.x line — that is the one change that would make 0.2.0+ the right
+# choice instead.
+exec npx -y @elastic/mcp-server-elasticsearch@0.1.1

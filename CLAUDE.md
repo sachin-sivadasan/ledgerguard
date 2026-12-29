@@ -594,6 +594,20 @@ read that before changing `DB_MAX_CONNS`/`DB_MIN_CONNS` or adding a replica.
 
 _(Legacy Bloc app `frontend/app/` — not deployed; use only if explicitly asked.)_
 
+### Local Logs-over-MCP (laptop rehearsal)
+| Action | Command |
+|--------|---------|
+| Bring up the logs stack alongside the app | `ES_WRITER_PASS=<pw> docker compose -f docker-compose.yml -f docker-compose.logs.yml --profile full --profile logs up -d` |
+| Apply retention + schema (run once, before any traffic) | `ES_PASS=<elastic bootstrap pw> ./scripts/logs-setup-local.sh` |
+| Register the MCP server (operator's own action) | `claude mcp add ledgerguard-logs-local /Users/sachins/development/ai_projects/ledgerguard/scripts/logs-mcp-local` |
+
+See `docs/LOGS_MCP_SETUP.md` → "Local rehearsal" section for the full setup (ES
+8.15.3 + Vector, loopback-only port, `com.docker.compose.service` label-based
+shipping across api/worker/scheduler/migrate, 7-day retention, read-only MCP key).
+This is the laptop analogue of the still-pending Hetzner build in the same doc's
+earlier phases — same reasoning, scaled down, the way `docker-compose.yml` already
+rehearses `deploy/cohost/docker-compose.cohost.yml`.
+
 ### GCP Staging Deployment
 | Action | Command |
 |--------|---------|

@@ -3021,3 +3021,49 @@ Full report:
   `prompts.md` (this entry) updated.
 - `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green; no
   Go files touched.
+
+## [2026-12-29] Logs-over-MCP: build the unbuilt half, targeted at the laptop
+
+**Original:**
+> Build the unbuilt half of the logging system — the store, the shipper, retention,
+> and the MCP access path — targeting the operator's laptop rather than a server.
+> Read docs/LOGS_MCP_SETUP.md first; it plans Phases 1, 2, 3, 5 against Hetzner.
+> Phases 0 and 4 are done. Don't start any container; don't modify Claude config;
+> don't create secrets; no SSH. Fix Vector's known include_containers landmine —
+> verify the prefix-matching claim rather than trusting the doc or the prompt, and
+> prefer a label over a name if the pinned version supports it. Ship all four app
+> services (api, worker, scheduler, migrate), not just api. Extend the existing
+> setup doc instead of starting a new one. go build/vet/test green from backend/,
+> no new Go dependency, feat: commit, no attribution.
+
+**Improved:** (the prompt already specified scope precisely; the main addition was
+making the verification instruction concrete — "fetch vector.dev's actual docs page
+and, if the multi-entry label boolean isn't stated there, read the Vector source
+rather than guessing" — and deciding upfront that this repo's local compose project
+makes every container share one name prefix, which is the reason label-based
+selection isn't just the safer choice but the only one that works here.)
+
+**Result:**
+- `docker-compose.logs.yml` (repo root) — ES 8.15.3 + Vector 0.41.1-debian, separate
+  file + `profiles: [logs]` double opt-in gate, ES bound `127.0.0.1:9200` only, 1g/2g
+  heap (laptop reasoning: not shared with another tenant, but runs the full app stack
+  concurrently).
+- `deploy/logging/vector.toml` — selects api/worker/scheduler/migrate by the
+  `com.docker.compose.service` Docker label (confirmed `include_containers` is a
+  prefix match via vector.dev's reference page; confirmed multi-entry `include_labels`
+  combines with OR by reading vectordotdev/vector's source, since vector.dev's prose
+  doesn't state it); parses ECS JSON stdout into typed fields.
+- `scripts/logs-setup-local.sh` — ILM (7d) + index template, before any data.
+- `scripts/logs-mcp-local` — wrapper, no tunnel (same-machine loopback), reads key
+  from a `chmod 600` file, pins `@elastic/mcp-server-elasticsearch@0.1.1`.
+- `backend/internal/infrastructure/config/logs_compose_guard_test.go` —
+  `TestLogsComposePublishedPortsBindLoopbackOnly` (mutation-tested: rebinding to
+  `0.0.0.0` fails it) and `TestLogsComposeServicesAreProfileGated`.
+- `docs/LOGS_MCP_SETUP.md` — new "Local rehearsal" section, Phase 3's UNVERIFIED
+  landmine comment updated to RESOLVED (local) with the verified source, invariants
+  checklist extended, Hetzner phases left intact.
+- Pre-commit checklist: `IMPLEMENTATION_LOG.md`, `verification.md`, `CLAUDE.md`,
+  `prompts.md` (this entry) updated.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green —
+  1750 `=== RUN` lines (baseline 1748, +2), 0 failures. No container started (`config`
+  only), no secret created, no MCP registration run, no Claude config touched.

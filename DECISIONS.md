@@ -2004,6 +2004,13 @@ request context, and nothing reads it yet, so install and uninstall remain inert
 is a separate change because it wakes `ProcessAppUninstalled`, which soft-deletes
 subscriptions and fires churn alerts and has never executed for a single delivery.
 
+> **Corrected 2026-12-30.** This paragraph is stale. `appGIDFromWebhook`/`FindAllByPartnerAppID`
+> were replaced by `appsForVerifiedEvent`, which resolves via `event.VerifiedAppID` set by
+> `middleware.WebhookIdentity` from the per-app token this ADR describes (`webhook_service.go:366-415`).
+> Both `ProcessAppInstalled` and `ProcessAppUninstalled` call it and are **not** inert — see
+> `docs/DERIVATION_FINDINGS.md` F80, now FIXED. What is still true: both remain unreachable while
+> `WEBHOOK_VERIFY_MODE` defaults to `off`, which is a separate, deliberate gate.
+
 **Shopify's HMAC is still unverified.** The token is the control. Adding the signature as a
 second factor needs the client secret we chose not to collect.
 

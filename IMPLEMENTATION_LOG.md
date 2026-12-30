@@ -7333,3 +7333,54 @@ Files: `docker-compose.logs.yml`, `deploy/logging/vector.toml`,
 `docs/LOGS_MCP_SETUP.md`, `verification.md`, `CLAUDE.md`.
 
 Full report: `.superpowers/sdd/local-log-search-report.md`.
+
+---
+
+## 2026-12-30 — Open-work inventory + findings tracker consistency pass
+
+**What:** `docs/DERIVATION_FINDINGS.md` had 146 findings in several tables; 82 carried
+a clear resolution marker (✅ FIXED / 🟡 MITIGATED / etc.), 64 did not — just "Verified",
+"Reviewed", "Drafted" or bare prose, which made "are all open defects covered?"
+unanswerable. A prior audit (`.superpowers/sdd/findings-audit-batch{1,2,3}.md`)
+re-verified all 64 against the current code: **35 OPEN, 12 PARTIAL, 14 FIXED but
+recorded only outside the tracker, 3 OBSOLETE.**
+
+**Tracker fix:** every one of the 64 rows now carries a consistent 🔴/🟡/✅/⚪ tag with
+a 2026-12-30 evidence citation, in the same Status-cell position the other 82 already
+used. A "Status convention" section was added near the top of the file explaining the
+four tags and recording that OPEN findings now carry an explicit tag for the first
+time (their previous absence of a tag looked identical to "nobody checked"). The F74
+row's stale "install/uninstall stay inert" clause (contradicted by F80's fix —
+`appsForVerifiedEvent`/`VerifiedAppID`, ADR-063) was corrected in place.
+
+**New standing inventory:** `docs/OPEN_WORK.md` — the one place to check "what's
+unfinished and what do I do next." Covers three sources: (1) the 47 OPEN/PARTIAL
+findings above, grouped by user-visible impact (24), operator impact (16), and
+internal/dead-code (7); (2) seven built-but-not-wired-or-blocked items verified
+against the code, not transcribed from memory — including two newly-found ones
+(`OnboardingHandler` has no routes, matching `ExportHandler`; the `deploy-staging` CI
+job still targets the decommissioned GCP project); (3) six parked-with-a-trigger
+decisions from `future.md`, with a note that two of them (fencing, the steal-path
+grain mismatch) turned out to have no stated trigger in `future.md` — they're really
+just open, grouped here only to match the requested shape. Linked from `CLAUDE.md`'s
+Documentation First table.
+
+**Two stale claims corrected:**
+- `future.md:129`'s "Config validation — Completed" entry: `Config.Validate()`/
+  `HasCriticalWarnings()` still have zero non-test callers (F55); corrected in place
+  with a citation to `degradation-policy.md:351,644`, which independently flagged the
+  same mismatch.
+- `DECISIONS.md` ADR-063's "install/uninstall remain inert" paragraph: stale since
+  F80's fix; corrected in place with a dated note. (CLAUDE.md §13 does **not**
+  actually contain this claim in the current file — verified by grep, zero hits for
+  "F74"/"inert"/"appGIDFromWebhook" — so no CLAUDE.md edit was made; the task's
+  framing of where this claim lives did not match the code. See the audit report for
+  detail.)
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green, no code touched (documentation-only change).
+
+Files: `docs/DERIVATION_FINDINGS.md`, `docs/OPEN_WORK.md`, `CLAUDE.md`, `DECISIONS.md`,
+`future.md`, `verification.md`, `prompts.md`.
+
+Full report: `.superpowers/sdd/open-work-inventory-report.md`.

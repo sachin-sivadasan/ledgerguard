@@ -126,7 +126,7 @@ Cross-referenced 15 user personas (`docs/USER_PERSONAS.md`) with existing Flutte
 | Subscription detail view | 2026-03-01 | GET /api/v1/subscriptions/{id}, /history, /risk-timeline |
 | Subscription list page | 2026-02-28 | GET /api/v1/apps/{appID}/subscriptions with filters, pagination, sorting |
 | Onboarding flow (backend) | 2026-03-01 | GET /api/v1/users/onboarding-status, POST /api/v1/users/onboarding-complete |
-| Config validation | 2026-03-01 | Added Validate() and HasCriticalWarnings() to config.go |
+| Config validation | 2026-03-01 | Added Validate() and HasCriticalWarnings() to config.go. **Corrected 2026-12-30 (F55, audit):** this entry is stale — both functions still have zero non-test callers tree-wide (confirmed by grep against `backend/internal/infrastructure/config/config.go:587,594`); nothing calls them at boot, so a critical misconfiguration still produces no warning. `docs/derivations/degradation-policy.md:351,644` independently flags the same mismatch. The code to *wire* this (call it in `main.go` at startup and log/refuse on critical warnings) is not written — see `docs/OPEN_WORK.md`. |
 | RegisterDevice error handling | 2026-03-01 | Fixed to only ignore duplicate key errors |
 | Webhook integration | 2026-03-01 | Real-time subscription updates, billing failures, app uninstalls |
 | GitHub Actions CI | 2026-03-01 | Backend tests, lint, frontend tests, marketing site build |

@@ -3130,3 +3130,36 @@ selection isn't just the safer choice but the only one that works here.)
   `=== RUN` lines (unchanged baseline — no Go code touched), 0 failures. No SSH, no `docker`
   beyond `config`, no container started, no live DB/Redis.
 - `IMPLEMENTATION_LOG.md`, `verification.md` (this task's entries) updated.
+
+### [2026-12-30] Open-work inventory + findings tracker consistency
+
+**Original:**
+> Create the repo's single standing inventory of unfinished work, and fix the tracker
+> that could not answer "are all open defects covered?" — 64 of 146 findings in
+> `docs/DERIVATION_FINDINGS.md` carried no consistent status marker, per a completed
+> audit in `.superpowers/sdd/findings-audit-batch{1,2,3}.md`.
+
+**Improved:**
+> (as given — already specified the three deliverables, the three unfinished-work
+> sources to cover, the grouping requirement, and the traceability constraint in
+> enough detail that no clarification was needed.)
+
+**Result:**
+- `docs/DERIVATION_FINDINGS.md` — all 64 audited rows now carry a 🔴/🟡/✅/⚪ status
+  tag with a 2026-12-30 evidence citation; added a "Status convention" section; fixed
+  the F74 row's stale "stay inert" clause.
+- `docs/OPEN_WORK.md` — new standing inventory: 47 OPEN/PARTIAL findings grouped by
+  user/operator/internal impact, 7 built-but-not-wired-or-blocked items (verified
+  against the code, including two not named in the task: `OnboardingHandler` has no
+  routes, and the `deploy-staging` CI job targets the decommissioned GCP project), 6
+  parked-with-a-trigger decisions (with a note that 2 of the 6 have no actual stated
+  trigger in `future.md`). Linked from `CLAUDE.md`.
+- `future.md:129` corrected — config-validation "Completed" claim was false (F55:
+  zero non-test callers).
+- `DECISIONS.md` ADR-063 corrected — "install/uninstall remain inert" was stale since
+  F80's fix. CLAUDE.md §13 did **not** contain the claim the task described (verified
+  by grep — zero hits); no CLAUDE.md edit made for that specific claim, reported as a
+  mismatch between the task's framing and the actual file instead of invented.
+- `IMPLEMENTATION_LOG.md`, `verification.md` updated with this entry.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green.
+- Commit: see `git log` (docs-only, prefixed `docs:`).

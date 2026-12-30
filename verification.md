@@ -2264,3 +2264,63 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       started — scope held throughout.
 - [x] `IMPLEMENTATION_LOG.md`, `verification.md` (this entry), `prompts.md` updated.
 - [x] No attribution/session trailers added to any file or commit message.
+
+## 2026-12-30 — Open-work inventory + findings tracker consistency pass
+
+- [x] Read all three audit files (`.superpowers/sdd/findings-audit-batch1.md`,
+      `batch2.md`, `batch3.md`) in full before touching the tracker; cross-summed
+      their verdict tallies (35 OPEN + 12 PARTIAL + 14 FIXED-elsewhere + 3 OBSOLETE =
+      64) against the task's stated counts before trusting them.
+- [x] Confirmed, for each of the 64 IDs, that it appears exactly once in
+      `docs/DERIVATION_FINDINGS.md` (`grep -c` per ID) before scripting the edit, so
+      no row was silently skipped or double-edited.
+- [x] Applied the 64 status-tag edits via a reviewed Python substitution (not
+      hand-typed), then spot-checked 5 of the 64 rows (F16, F57, F90, F133, F145)
+      against the source file to confirm the table structure (pipe count) survived.
+- [x] Added the "Status convention" section near the top of
+      `docs/DERIVATION_FINDINGS.md` stating where status lives and what each tag
+      means, so the inconsistency this pass fixed can't quietly return.
+- [x] Verified the F74 row's "install/uninstall stay inert" clause against F80's fix
+      (`appsForVerifiedEvent`/`VerifiedAppID`, `webhook_service.go:366-415`) before
+      correcting it — read the actual code, not just the audit's one-line verdict.
+- [x] For Deliverable 3: grepped `CLAUDE.md` for `F74`, `inert`, `appGIDFromWebhook` —
+      zero hits. The stale claim does **not** live in CLAUDE.md §13 as the task
+      described; it lives in `DECISIONS.md:2003` (ADR-063), `IMPLEMENTATION_LOG.md`,
+      and `verification.md`. Corrected `DECISIONS.md` in place (dated note, matching
+      its surrounding style) since it is read as authoritative; left
+      `IMPLEMENTATION_LOG.md`/this file's own history alone as append-only logs.
+      Reported the mismatch rather than silently editing a CLAUDE.md passage that
+      doesn't exist.
+- [x] Verified `future.md:129`'s "Config validation — Completed" claim is false by
+      grep: `.Validate()`/`HasCriticalWarnings()` have no non-test callers anywhere in
+      `backend/` (`config.go:587,594` only, both definitions). Corrected in place with
+      the F55 citation and a pointer to `docs/derivations/degradation-policy.md:351,644`.
+- [x] Verified every "built but not wired" claim in `docs/OPEN_WORK.md` against the
+      code before listing it (not transcribed from the task prompt): least-privilege
+      Postgres role (`docs/SECURITY_CHECKLIST.md:35,46`), Hetzner logging gap
+      (`docs/derivations/logging-and-log-search.md:238-256`), AI insights 501
+      (`insight.go:21-29,69`), chat `sync` module unregistered (`main.go` module list
+      vs `internal/chat/modules/sync/`), dead `revenue_api/.../router.go` (zero
+      callers, confirmed against the live equivalent mounted in
+      `internal/interfaces/http/router/router.go:637-689`), and the dead
+      `deploy-staging` CI job (`.github/workflows/deploy.yml:85-136`, targets the
+      GCP project CLAUDE.md records as decommissioned).
+- [x] Found, by scripted cross-check (every `New*Handler` constructor in
+      `internal/interfaces/http/handler/*.go` against calls in `cmd/server/main.go`),
+      that `OnboardingHandler` is uncalled exactly like `ExportHandler` — a second
+      unrouted handler the task didn't name but the verification surfaced; added it
+      to the inventory and flagged `future.md`'s "Onboarding flow (backend)" Completed
+      entry as consequently stale too (not edited — out of the two claims the task
+      asked for, noted instead).
+- [x] Verified the "parked with a trigger" items against `future.md`: cursor
+      pagination, idempotency keys, and chat input-token growth all have an explicit
+      stated trigger (quoted in `docs/OPEN_WORK.md`). Fencing and the steal-path grain
+      mismatch do **not** — `future.md` describes both as open residual risk, not a
+      parked decision with a condition. Recorded that distinction in the inventory
+      rather than inventing a trigger for them.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green, no Go code touched (documentation-only change).
+- [x] No SSH, no `docker`, no live database or Redis, nothing started — scope held
+      throughout; only `git`, file reads/edits, and `go build/vet/test` were used.
+- [x] `IMPLEMENTATION_LOG.md`, `verification.md` (this entry), `prompts.md` updated.
+- [x] No attribution/session trailers added to any file or the commit message.

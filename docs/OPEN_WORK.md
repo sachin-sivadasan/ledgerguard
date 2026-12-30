@@ -1,0 +1,129 @@
+# Open work — the standing inventory
+
+**Generated:** 2026-12-30. **How to regenerate:** this file is a snapshot, not a live
+query — it rots the moment code changes underneath it. To refresh it:
+1. Re-walk every 🔴 OPEN / 🟡 PARTIAL row in `docs/DERIVATION_FINDINGS.md` (see that
+   file's "Status convention" section) and re-verify each against the current code —
+   don't trust the prose, re-run the grep/read the file/line it cites.
+2. Re-check the "Built but not wired, or blocked" section below the same way: each
+   item names a concrete file/symbol to grep for.
+3. Re-read `future.md`'s "decided and parked" entries (search `defer`/`parked`) for
+   new ones, and re-check SECURITY_CHECKLIST.md for newly-blocked items.
+4. Update the counts in this file's own headings and the date above.
+
+This file answers one question: **what is unfinished, and what should I do next?**
+It does not replace `docs/DERIVATION_FINDINGS.md` (the full evidence trail for every
+finding ever logged, fixed or not) or `future.md` (the backlog of unbuilt features) —
+it is the index that sits on top of both, plus the one category neither file tracks
+well: work that is built but not wired up.
+
+---
+
+## 1. Findings still open or partially fixed (47: 35 OPEN, 12 PARTIAL)
+
+Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
+resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
+now reflected as 🔴/🟡/✅/⚪ tags in that file itself. Every row below links to its
+full finding by ID — look it up in `docs/DERIVATION_FINDINGS.md` (Ctrl-F the ID) for
+the file/line evidence; this table only gives the one-line "what's wrong now."
+
+### 1a. User-visible — a developer using the product sees this (24)
+
+| ID | Status | What's wrong right now |
+|---|---|---|
+| F16 | 🔴 OPEN | MRR is seeded from the last charge amount, so a prorated/refund-adjusted charge silently becomes the subscription's permanent "plan price." |
+| F21 | 🟡 PARTIAL | Earnings/fee calculator still falls back to static mock revenue-share tiers when live tiers are empty (the "shown as *your* tier" half is fixed; the raw fallback display isn't). |
+| F22 | 🔴 OPEN | A subscription 90+ days past due (CHURNED by timing, still `Status=ACTIVE`) is counted in the dashboard's `TotalMRRCents` but in neither published snapshot column — dashboard and snapshot can silently disagree by exactly that MRR. |
+| F27 | 🔴 OPEN | Mixed-currency subscriptions are summed and labelled with one arbitrary currency on every native (non-`display_currency`) report. |
+| F28 | 🔴 OPEN | `PlanName` is never populated from live Partner-API data — MRR-by-Plan and Retention-by-Plan always render one unnamed bucket; `?plan=` filters can never match. |
+| F29 | 🔴 OPEN | A paid upgrade writes `user.PlanTier` only; every org-scoped gate (app limits, webhooks-in-plan) still reads `organization.PlanTier`, which no runtime path raises. |
+| F30 | 🔴 OPEN | A developer-named plan label silently reverts to an auto-generated price label the moment a subscription takes a prorated/refund charge. |
+| F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) |
+| F47 | 🟡 PARTIAL | A STARTER purchase still can never be recorded (the `users.plan_tier` CHECK only allows FREE/PRO) — it now fails loudly and retries forever instead of silently no-op succeeding, but it still never resolves. |
+| F64 | 🔴 OPEN | The Fee Guard can't detect a consistent overcharge at a legal-looking rate — the expected rate is derived from the observed rate itself. |
+| F66 | 🔴 OPEN | `GET /api/v1/tiers` and the Flutter client disagree on field names — every live revenue-share tier renders as 0%. |
+| F67 | 🔴 OPEN | `TaxOnFeesCents` has no writer anywhere — every "tax on fees" figure shown is a hardcoded zero. |
+| F68 | 🔴 OPEN | The Ledger Reconciliation "reconciled" check is tautological by construction (`ProcessingFeeCents` is defined as the remainder it's checked against) — it cannot fail. |
+| F35 | 🔴 OPEN | No "as of" / freshness date on any KPI or report — a 3-day-old snapshot looks identical to a fresh one. |
+| F36 | 🔴 OPEN | The sync job list endpoint never emits `current_wave`/`progress_pct`, so the client's progress UI can't show real wave progress. |
+| F37 | 🔴 OPEN | "Finished" is an absence, not an event on the client — completed/failed/cancelled/partial-failure are indistinguishable while watching a sync. |
+| F38 | 🔴 OPEN | The client reads `json['id']` from a sync-job response keyed `job_id` — **the Cancel button 400s** in that window. |
+| F48 | 🔴 OPEN | The sync-finishes auto-reload can never fire (a guard requires a timestamp that the same code path nulls first) — user must pull-to-refresh. |
+| F49 | 🔴 OPEN | **The sync badge is always green** — it reads `last_sync_at`/`sync_status`, neither of which any endpoint emits; it silently defaults to "synced." |
+| F50 | 🔴 OPEN | **A screen silently reverts to a different app** — one provider's chip writes the selected app, a different provider's gate reads it; after a 2-minute window the visible data flips back. |
+| F57 | 🟡 PARTIAL | A backend 503 on 24 of 25 report screens still shows a false "Retrying automatically…" message with no real timer (only the dashboard screen has one and renders the real-outage widget). |
+| F58 | 🔴 OPEN | The Ledger Reconciliation report silently drops a month whose transaction query failed — the one report whose job is proving the money ties out reads "clean" over fewer rows. |
+| F62 | 🔴 OPEN | The Activation report's date-range picker is inert — the query params are sent and never read by the handler. |
+| F63 | 🔴 OPEN | CSV export is web-only; on any other platform it fetches the file then silently discards it, with a generic error — undocumented to the user. |
+
+### 1b. Operator-visible — operability, observability, silent outages (16)
+
+| ID | Status | What's wrong right now |
+|---|---|---|
+| F23 | 🟡 PARTIAL | Today's snapshot still has three writers with different windows and last-writer-wins; no longer leaves a stale row after the nightly catch-up, but the redundant write is still there. |
+| F26 | 🔴 OPEN | The webhook reinstall handler still unconditionally sets risk to SAFE (bypassing the classifier) — latent only because those routes are gated off by default (`WEBHOOK_VERIFY_MODE=off`). |
+| F39 | 🟡 PARTIAL | Recovery's rebuilt payload still drops `RequestID` (no field exists to carry it); `LookbackDays` is now carried correctly. |
+| F40 | 🟡 PARTIAL | Sync waves 2/3 still have no empty-wave guard and no unique index against duplicate active jobs — only Wave 1 is guarded. |
+| F42 | 🔴 OPEN | `POST /api/v1/auth/logout` is never called by the client — server-side token revocation guarantees nothing in practice. |
+| F43 | 🟡 PARTIAL | Panics still bypass the structured logger (`Recoverer` registered before `RequestID`); two plaintext-email log sites remain. |
+| F45 | 🔴 OPEN | No `max-size`/`max-file` on any container log in the shared Hetzner compose file — logs can fill the box's disk. |
+| F52 | 🔴 OPEN | **`/health` panics into a bare 500 when Postgres is unreachable** — a typed-nil `*PostgresDB` makes the "not configured" branch unreachable, and the test that should catch it passes an untyped nil. |
+| F53 | 🔴 OPEN | **A missing `ENCRYPTION_MASTER_KEY` silently removes 56 routes** (the whole `/apps` subtree) with no log line; the client renders the resulting 404s as "Connect Your First App." |
+| F54 | 🔴 OPEN | A nil push provider is dereferenced every tick; the panic is recovered silently (Error-level log only) — push notifications stop entirely with `/health` staying green. |
+| F55 | 🔴 OPEN | `Config.Validate()`/`HasCriticalWarnings()` are never called outside tests — an operator boots with a critical misconfiguration and sees no warning. (`future.md` corrected, see below.) |
+| F56 | 🔴 OPEN | 29 handler files answer an internal error with 503, 25 with 500, 5 with both — chronological, not principled; an outage's HTTP code depends on which line hit the error. |
+| F60 | 🔴 OPEN | Report paging is in-memory: every page fetches and KPI-recomputes the full result set — page 40 costs the same as page 1, on 7 report handlers. |
+| F82 | 🟡 PARTIAL | Transaction tenancy now has a server-side filter on the payload's own app GID (fixed), but still no `partner_app_gid` column — a bug in that filter would leave no stored column to audit or detect it. |
+| F120 | 🟡 PARTIAL | `TrackingEnabled` stops the sync paths but not `NotificationScheduler`'s daily summary — an app with tracking off still gets nightly emails. |
+| F140 | 🟡 PARTIAL | `waitForChildren` now has a deadline and logs errors (fixed); a `MarkStarted` write failure still leaves a job row permanently `pending`, visible in no queue. |
+
+### 1c. Internal / dead code / doc drift — no live symptom today (7)
+
+| ID | Status | What's wrong right now |
+|---|---|---|
+| F65 | 🔴 OPEN | `FeeVerificationService.VerifyTransaction` — the only code that checks a transaction against its stored fee entitlement — has zero production callers. |
+| F44 | 🟡 PARTIAL | Two of four `Transaction` carrier fields (`SubscriptionStatus`, `SubscriptionPeriodEnd`) are still never requested from the Partner API; their "prefer Shopify's value" branches are dead. |
+| F59 | 🔴 OPEN | `DECISIONS.md` ADR-042 still reads "Accepted" describing shell-only 503 handling; the actual code handles 503 per-screen in ~110 places, and the API client still collapses 500/502/503 into one message. |
+| F61 | 🔴 OPEN | The report catalog's only "Coming soon" gate is `route != null`, not whether the backend/data actually works — hand-maintained, drifts silently. |
+| F46 | 🔴 OPEN | `export_handler.go` (`ExportHandler`/3 methods) is dead code — no `/export` route and no handler field exist anywhere it could be reached. |
+| F85 | 🔴 OPEN | `DECISIONS.md` ADR-033 still reads "Accepted" for a re-parenting mechanism migration 000048 removed; a deleted-and-recreated app's transactions have no re-parenting path and the doc claims otherwise. |
+| F133 | 🔴 OPEN | Documents a real constraint, not a defect: the ledger rebuild cannot know subscription status by construction (the Partner API's `AppSubscriptionSale` carries no status field) — status-aware logic must live in `ApplyEventStatus`, never the rebuild. Listed here so nobody "discovers" it as a new bug. |
+
+---
+
+## 2. Built but not wired, or blocked (7)
+
+Tracked only in chat and `future.md` before this file. Each verified against the code
+on 2026-12-30, not transcribed from memory.
+
+| Item | State | Evidence |
+|---|---|---|
+| **Least-privilege Postgres role** | Blocked on the Hetzner host rebuild (step 4 of the six-step recovery plan) — and it in turn blocks audit-log immutability, since the app currently connects as the Postgres cluster superuser and no in-database control can bind it until that changes. | `docs/SECURITY_CHECKLIST.md:35,46`; `DECISIONS.md:2065-2066` |
+| **Hetzner half of the local-logging stack** | The local rehearsal (store, shipper, retention, MCP access) is built and merged to `main` (commits `3a53721`, `8f60fc6`, `c8af5ab`, `c3802df`). The Hetzner-deployed shipper/tunnel/MCP registration are still unbuilt. | `docs/derivations/logging-and-log-search.md:29,238-256` ("Verified absent (Hetzner, still true 2026-12-29)") |
+| **AI insights endpoint** | `GET /apps/{appID}/insights/daily` is routed and answers `501` ("Insights are generated daily after your first sync") by design (ADR-061) — but nothing implements the generator that would make that true; `InsightHandler.WithGenerator()` is never called. | `backend/internal/interfaces/http/handler/insight.go:21-29,69`; F103 in `docs/DERIVATION_FINDINGS.md` |
+| **Chat `sync` module** | `internal/chat/modules/sync/` exists, has tests, and its ownership gate was fixed (F72) — but it is still not among the six modules `main.go` registers (`apps`, `risk`, `subscriptions`, `metrics`, `store_health`, `earnings`). Whoever wires it up inherits the gate already built. | `backend/cmd/server/main.go` module registration; CLAUDE.md §12; F72 |
+| **Dead `internal/revenue_api/.../router.go`** | Defines a full chi router (API keys, subscription/usage status, GraphQL) that `main.go` never calls — it constructs `router.New`/`router.NewHealthOnly` from `internal/interfaces/http/router` instead. The live Revenue API handlers are mounted there, under different paths, by a different router entirely. This file is pure duplication; nothing currently reaches it. | `backend/internal/revenue_api/interfaces/http/router/router.go` (98 lines, zero callers); confirmed live equivalents at `internal/interfaces/http/router/router.go:637-689` |
+| **Two handlers with no routes** | `ExportHandler` (`export_handler.go`) and `OnboardingHandler` (`onboarding_handler.go`) are both defined, but neither is constructed in `main.go` nor routed anywhere. `OnboardingHandler.GetStatus`/`Complete` are the `GET /api/v1/users/onboarding-status` / `POST /api/v1/users/onboarding-complete` endpoints `future.md`'s Completed table claims exist — they don't; that table entry is now stale too (not one of the two claims this inventory was asked to fix, but found verifying this item, so recorded here rather than silently left). | `grep` of every `New*Handler` constructor against `cmd/server/main.go` found exactly these two uncalled; `future.md` "Onboarding flow (backend)" row |
+| **Dead `deploy-staging` CI job** | `.github/workflows/deploy.yml`'s `deploy-staging` job builds and pushes to GCP Artifact Registry and deploys to Cloud Run — the GCP project (`ledgerspear`) was decommissioned 2026-07-26 when the backend moved to Hetzner, and CLAUDE.md records `scripts/gcp-deploy.sh` as retired. The job (triggered on a `staging` branch push) still exists and would fail or deploy to nothing. | `.github/workflows/deploy.yml:85-136`; CLAUDE.md Environment URLs section |
+
+---
+
+## 3. Parked with a trigger (6)
+
+Deliberately deferred, each with a stated condition for revisiting — not oversights.
+Don't "rediscover" these; check the trigger first.
+
+| Item | Parked because | Trigger to revisit |
+|---|---|---|
+| **Cursor pagination** on transaction/report lists | Every list endpoint is offset/limit today; nobody pages deeply, and the ledger-rebuild-mid-page correctness argument (not just a performance one — see `future.md`) is currently unobserved. | First consumer that pages through transactions programmatically, or the first report of duplicated/missing rows in a long list. |
+| **Idempotency keys** for writes | The dangerous retry case (during an active sync) is already refused by state-based dedupe (`EnqueueSync`/`ErrDuplicateJob`); few API consumers exist today. | The first API consumer that retries a POST, or any new write endpoint not naturally guarded by resource state the way `EnqueueSync` is. Implementation is mostly solved — mirror `ClaimSend`. |
+| **Chat input-token growth** | Output size and tool-iteration count are capped (ADR-084); input (the resent message history) is not, but this was explicitly out of scope for that task ("do not build cost accounting, per-tenant budgets, or usage billing"). | The first chat bill driven primarily by prompt (input) tokens rather than completion tokens, or a client observed sending unusually large message histories. |
+| **Fencing** on the sync worker lock | *Not formally parked with a stated trigger in `future.md` — recorded as an acknowledged, currently-open residual risk instead ("NOT fixed... and remains open").* `heartbeatTTL` (20m) against a 10m beat interval leaves only two beats of slack; a failed `Heartbeat` write is logged and never retried, so no duplicate `sync_jobs` row is required for two workers to rebuild the same app. | None stated — treat as OPEN, not parked. Flagged here only because the task that produced this inventory grouped it with the parked items; don't let that grouping imply it has a trigger it doesn't have. |
+| **Steal-path grain mismatch** | Same caveat as fencing above: `worker.go`'s steal path never checks that the row it examines is the job the lock-holder is running — the identical bug already fixed on the sweep path (PR #183) by comparing `WorkerID`. Described in `future.md` as "never narrowed and never named," not as parked. | None stated — treat as OPEN. Worse in effect than the (fixed) sweep version: the steal hands the lock to a waiting worker that starts immediately. |
+| **MFA for admin accounts** | Blocked on a **Firebase Identity Platform** upgrade — a console/pricing change, not engineering. Sign-in is email+password only; the platform admin can list every user and reset any app's data behind one password. | Whenever that console upgrade is approved/paid for; `docs/superpowers/plans/2026-12-24-mfa.md` already has the implementation plan ready (Option A: Firebase MFA, TOTP and/or SMS). |
+
+**Note on the fencing/steal-path pair:** they're included here because that's how this
+inventory was scoped, but verifying them against `future.md` found no stated trigger
+condition for either — they read as acknowledged open defects, not parked decisions.
+Treat them as part of §1b's operator-impact OPEN work in practice; they're listed here
+only to match the inventory's requested shape.

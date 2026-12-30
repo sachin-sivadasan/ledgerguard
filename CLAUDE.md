@@ -18,6 +18,7 @@ Update these files when relevant changes occur:
 | `TEST_PLAN.md` | New test scenarios |
 | `prompts.md` | Log every prompt executed |
 | `future.md` | Postponed features/ideas |
+| `docs/OPEN_WORK.md` | **Read this first when picking up unfinished work.** Standing inventory of every open/partial defect (by user/operator/internal impact), built-but-not-wired or blocked items, and deliberately parked-with-a-trigger decisions. Regenerate per its own header when findings or wiring change — it's a snapshot, not a live query. |
 | `verification.md` | Append verification checklist from every plan |
 | `docs/superpowers/specs/` + `docs/superpowers/plans/` | Design docs and implementation plans (brainstorming → writing-plans) |
 | `IMPLEMENTATION_LOG.md` | Backend feature implementations |

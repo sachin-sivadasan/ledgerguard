@@ -61,7 +61,7 @@ class LedgerReconProvider extends ChangeNotifier {
   Future<Uint8List?> fetchCsvBytes() {
     final appId = _selectedAppId;
     if (appId == null) return Future.value(null);
-    return _service.fetchCsvBytes(appId);
+    return _service.fetchCsvBytes(appId, cancelToken: _cancelToken);
   }
 
   // Each month closes gross = net + revenue share (0% pre-$1M, 15% after) + processing

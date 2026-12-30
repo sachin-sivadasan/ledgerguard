@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -130,5 +131,55 @@ func TestRecon_AbsorbedFeeFlagged(t *testing.T) {
 	}
 	if resp["months_flagged"].(float64) != 1 {
 		t.Errorf("months_flagged = %v, want 1", resp["months_flagged"])
+	}
+}
+
+// TestRecon_FailedMonthQuery_f58: a transaction query failure used to be a bare
+// `continue` that dropped the month from `months` entirely, so the response silently
+// shrank its own range and could still read "reconciled" over fewer rows — on the one
+// report whose purpose is proving the money ties out (F58). The failed month must
+// appear in the response, flagged as a failure, and the report must not read reconciled.
+func TestRecon_FailedMonthQuery_f58(t *testing.T) {
+	appID := uuid.New()
+	pa := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: pa.ID, Name: "Test App"}
+	h := NewLedgerReconciliationReportHandler(
+		&mockTxRepo{findErr: fmt.Errorf("db timeout")},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: pa},
+		domainservice.NewFeeVerificationService(),
+	)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps/"+appID.String()+"/reports/ledger-reconciliation?months=1", nil)
+	req = withURLParam(req, "appID", appID.String())
+	req = req.WithContext(contextWithUser(req.Context(), &entity.User{ID: pa.UserID, Role: valueobject.RoleOwner}))
+	rec := httptest.NewRecorder()
+	h.GetLedgerReconciliation(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	months, ok := resp["months"].([]any)
+	if !ok || len(months) != 1 {
+		t.Fatalf("months = %v, want exactly 1 row — the failed month must still appear, not be dropped", resp["months"])
+	}
+	m := months[0].(map[string]any)
+	if m["query_failed"] != true {
+		t.Errorf("query_failed = %v, want true", m["query_failed"])
+	}
+	if m["reconciled"] != false {
+		t.Errorf("reconciled (month) = %v, want false — a failed query is not a clean month", m["reconciled"])
+	}
+	if resp["reconciled"] != false {
+		t.Errorf("reconciled (report) = %v, want false — a report with a failed month cannot claim everything ties out", resp["reconciled"])
+	}
+	if resp["months_failed"].(float64) != 1 {
+		t.Errorf("months_failed = %v, want 1", resp["months_failed"])
+	}
+	if resp["months_audited"].(float64) != 1 {
+		t.Errorf("months_audited = %v, want 1 — the failed month must be counted, not silently excluded from the range", resp["months_audited"])
 	}
 }

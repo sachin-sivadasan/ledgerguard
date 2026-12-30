@@ -13,6 +13,15 @@ class FeeAuditRow {
   final int feeVarianceCents;
   final bool feeGuardOk;
 
+  /// F64 (audit 2026-12-30): true when `expectedCutCents` came from a tier
+  /// configured independently of this month's own deductions (the app's
+  /// `RevenueShareTier` on file), so `feeGuardOk` is a real check. False means
+  /// no independent tier was on file and the guard fell back to comparing the
+  /// observed rate against itself — which cannot catch a steady overcharge at
+  /// a legal-looking rate. Absent on an older cached response, defaults to
+  /// false rather than silently claiming a check it didn't necessarily run.
+  final bool feeGuardIndependent;
+
   const FeeAuditRow({
     required this.month,
     required this.grossCents,
@@ -21,6 +30,7 @@ class FeeAuditRow {
     required this.expectedCutCents,
     required this.feeVarianceCents,
     required this.feeGuardOk,
+    required this.feeGuardIndependent,
   });
 
   factory FeeAuditRow.fromJson(Map<String, dynamic> json) => FeeAuditRow(
@@ -31,6 +41,7 @@ class FeeAuditRow {
         expectedCutCents: (json['expected_cut_cents'] as num?)?.toInt() ?? 0,
         feeVarianceCents: (json['fee_variance_cents'] as num?)?.toInt() ?? 0,
         feeGuardOk: json['fee_guard_ok'] as bool? ?? true,
+        feeGuardIndependent: json['fee_guard_independent'] as bool? ?? false,
       );
 }
 

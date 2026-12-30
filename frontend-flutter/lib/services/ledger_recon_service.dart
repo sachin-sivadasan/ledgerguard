@@ -18,6 +18,16 @@ class ReconMonth {
   final int txCount;
   final bool reconciled;
 
+  /// F58 (audit 2026-12-30): true when the backend's transaction query for this
+  /// month errored. Every other field on this row is zero/absent — NOT a
+  /// measured "no activity this month". This used to be a bare `continue` that
+  /// dropped the month from the response entirely, so the report silently
+  /// shrank its own range and could still read "reconciled" over fewer rows —
+  /// on the one report whose purpose is proving the money ties out. The
+  /// backend now includes the month and flags it; the UI must show it as a
+  /// failure, not as a clean or empty month.
+  final bool queryFailed;
+
   const ReconMonth({
     required this.month,
     required this.grossCents,
@@ -30,6 +40,7 @@ class ReconMonth {
     required this.residualCents,
     required this.txCount,
     required this.reconciled,
+    required this.queryFailed,
   });
 
   factory ReconMonth.fromJson(Map<String, dynamic> json) => ReconMonth(
@@ -44,6 +55,7 @@ class ReconMonth {
         residualCents: (json['residual_cents'] as num?)?.toInt() ?? 0,
         txCount: (json['tx_count'] as num?)?.toInt() ?? 0,
         reconciled: json['reconciled'] as bool? ?? true,
+        queryFailed: json['query_failed'] as bool? ?? false,
       );
 }
 
@@ -58,6 +70,7 @@ class ReconReport {
   final int monthsReconciled;
   final int monthsFlagged;
   final int monthsAudited;
+  final int monthsFailed;
   final List<ReconMonth> months;
 
   const ReconReport({
@@ -71,6 +84,7 @@ class ReconReport {
     required this.monthsReconciled,
     required this.monthsFlagged,
     required this.monthsAudited,
+    required this.monthsFailed,
     required this.months,
   });
 
@@ -87,6 +101,7 @@ class ReconReport {
         monthsReconciled: (json['months_reconciled'] as num?)?.toInt() ?? 0,
         monthsFlagged: (json['months_flagged'] as num?)?.toInt() ?? 0,
         monthsAudited: (json['months_audited'] as num?)?.toInt() ?? 0,
+        monthsFailed: (json['months_failed'] as num?)?.toInt() ?? 0,
         months: (json['months'] as List<dynamic>?)
                 ?.map((e) => ReconMonth.fromJson(e as Map<String, dynamic>))
                 .toList() ??
@@ -104,6 +119,7 @@ class ReconReport {
         monthsReconciled: 0,
         monthsFlagged: 0,
         monthsAudited: 0,
+        monthsFailed: 0,
         months: [],
       );
 }

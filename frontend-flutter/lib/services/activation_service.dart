@@ -80,18 +80,17 @@ class ActivationService {
 
   ActivationService(this._client);
 
+  ///
+  /// This is an all-time funnel by design (see `GetActivation` on the
+  /// backend) — there is no `from`/`to` to send, unlike every date-windowed
+  /// report in this app. A previous version sent them anyway even though the
+  /// handler never read them (F62).
   Future<ActivationReport> fetchReport(
     String appId, {
-    String? from,
-    String? to,
     CancelToken? cancelToken,
   }) async {
-    final queryParameters = <String, dynamic>{};
-    if (from != null) queryParameters['from'] = from;
-    if (to != null) queryParameters['to'] = to;
     final response = await _client.get(
       '/api/v1/apps/$appId/reports/activation',
-      queryParameters: queryParameters,
       cancelToken: cancelToken,
     );
     return ActivationReport.fromJson(response.data as Map<String, dynamic>);
@@ -105,16 +104,11 @@ class ActivationService {
   /// 401 because it carries no auth header).
   Future<Uint8List> fetchCsvBytes(
     String appId, {
-    String? from,
-    String? to,
     CancelToken? cancelToken,
   }) async {
-    final queryParameters = <String, dynamic>{'format': 'csv'};
-    if (from != null) queryParameters['from'] = from;
-    if (to != null) queryParameters['to'] = to;
     final response = await _client.get<List<int>>(
       '/api/v1/apps/$appId/reports/activation',
-      queryParameters: queryParameters,
+      queryParameters: const {'format': 'csv'},
       cancelToken: cancelToken,
       options: Options(responseType: ResponseType.bytes),
     );

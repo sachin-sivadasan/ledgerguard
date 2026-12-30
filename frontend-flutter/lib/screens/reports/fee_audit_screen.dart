@@ -162,8 +162,18 @@ class _FeeAuditScreenState extends State<FeeAuditScreen> with DataLoadingMixin {
             _AuditTable(report: report),
             const SizedBox(height: LgSpacing.s400),
             Text(
-              'Expected = gross × the detected revenue-share rate (${report.detectedFeePct.toStringAsFixed(0)}%). '
-              'A month is flagged when the actual cut deviates by more than 1% of gross.',
+              // F64 (audit 2026-12-30): previously said "Expected = gross × the
+              // detected rate" unconditionally — the detected rate IS the observed
+              // rate, so that was comparing the data against itself. "Expected" is
+              // only a real check when a tier is configured independently of these
+              // deductions; say which applies.
+              (report.months.isNotEmpty && report.months.first.feeGuardIndependent)
+                  ? 'Expected = gross × the configured revenue-share tier '
+                      '(${report.configuredFeePct.toStringAsFixed(0)}%) — an expectation independent of what Shopify actually '
+                      'charged. A month is flagged when the actual cut deviates by more than 1% of gross.'
+                  : 'No revenue-share tier is configured, so "Expected" falls back to this month\'s own '
+                      'observed rate snapped to the nearest known tier (0/15/20%) — it can only catch an '
+                      'off-tier or transitional month, not a steady overcharge at a real tier rate.',
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
@@ -185,6 +195,12 @@ class _VerdictBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final ok = report.allClear;
     final color = ok ? LgColors.success : LgColors.warning;
+    // F64 (audit 2026-12-30): "detected" is snapped from the very deductions being
+    // audited; comparing against it is self-consistency, not independent proof. Only
+    // when a tier is configured on the app (independent of these deductions) is
+    // "expected" a real expectation, so the verdict must say which one it is.
+    final independent =
+        report.months.isNotEmpty && report.months.first.feeGuardIndependent;
     return LgCard(
       child: Row(
         children: [
@@ -200,7 +216,9 @@ class _VerdictBanner extends StatelessWidget {
               children: [
                 Text(
                   ok
-                      ? 'All clear — Shopify charged the expected rate'
+                      ? (independent
+                          ? 'All clear — Shopify charged the configured rate'
+                          : 'Internally consistent — no tier configured to check against')
                       : '${report.flaggedMonths} of ${report.monthsAudited} months flagged',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -210,8 +228,10 @@ class _VerdictBanner extends StatelessWidget {
                 const SizedBox(height: LgSpacing.s100),
                 Text(
                   ok
-                      ? 'Every audited month matches the detected ${report.detectedFeePct.toStringAsFixed(0)}% revenue share.'
-                      : 'Some months deviate from the detected ${report.detectedFeePct.toStringAsFixed(0)}% rate — review the table below (a tier transition can cause a one-off).',
+                      ? (independent
+                          ? 'Every audited month matches the configured ${report.configuredFeePct.toStringAsFixed(0)}% revenue share.'
+                          : 'No revenue-share tier is configured for this app, so this only confirms each month is self-consistent with its own observed rate — it cannot catch a steady overcharge at a real tier rate. Set a tier to get a real check.')
+                      : 'Some months deviate from the ${independent ? 'configured' : 'detected'} ${(independent ? report.configuredFeePct : report.detectedFeePct).toStringAsFixed(0)}% rate — review the table below (a tier transition can cause a one-off).',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: LgColors.textSecondary,
                   ),
@@ -420,10 +440,16 @@ class _AuditTable extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: m.feeGuardOk
-                    ? const Icon(
+                    // F64 (audit 2026-12-30): a check mark with no independent tier on
+                    // file proves only that this month is internally consistent with
+                    // itself, not that the rate is right — render it muted rather than
+                    // the same confident green as a real, independently-checked pass.
+                    ? Icon(
                         Icons.check_circle_outline,
                         size: 16,
-                        color: LgColors.success,
+                        color: m.feeGuardIndependent
+                            ? LgColors.success
+                            : LgColors.textDisabled,
                       )
                     : Row(
                         mainAxisSize: MainAxisSize.min,

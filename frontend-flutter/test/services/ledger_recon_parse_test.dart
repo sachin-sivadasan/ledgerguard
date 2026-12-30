@@ -50,5 +50,47 @@ void main() {
       expect(r.reconciled, isTrue);
       expect(r.monthsAudited, 0);
     });
+
+    // F58 (audit 2026-12-30): a month whose transaction query failed on the
+    // backend now appears in `months` flagged `query_failed: true` instead of
+    // being dropped. The parsed model must carry that through, not default it
+    // away to a reconciled-looking empty month.
+    test('parses query_failed months distinctly from a clean empty month', () {
+      final r = ReconReport.fromJson({
+        'reconciled': false,
+        'months_failed': 1,
+        'months_audited': 1,
+        'months': [
+          {
+            'month': 'Aug',
+            'gross_cents': 0,
+            'net_cents': 0,
+            'revenue_share_cents': 0,
+            'processing_cents': 0,
+            'accounted_cents': 0,
+            'processing_pct': 0.0,
+            'processing_suspect': false,
+            'residual_cents': 0,
+            'tx_count': 0,
+            'reconciled': false,
+            'query_failed': true,
+          },
+        ],
+      });
+      expect(r.monthsFailed, 1);
+      final m = r.months.single;
+      expect(m.queryFailed, isTrue);
+      expect(m.reconciled, isFalse);
+    });
+
+    test('defaults queryFailed/monthsFailed to false/0 when absent', () {
+      final r = ReconReport.fromJson({
+        'months': [
+          {'month': 'Sep', 'reconciled': true},
+        ],
+      });
+      expect(r.monthsFailed, 0);
+      expect(r.months.single.queryFailed, isFalse);
+    });
   });
 }

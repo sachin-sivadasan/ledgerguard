@@ -91,7 +91,7 @@ class ChurnProvider extends ChangeNotifier {
     final appId = _selectedAppId;
     if (appId == null) return Future.value(null);
     final range = resolveDateRange(_dateRange, DateTime.now());
-    return _service.fetchCsvBytes(appId, from: range.from, to: range.to);
+    return _service.fetchCsvBytes(appId, from: range.from, to: range.to, cancelToken: _cancelToken);
   }
 
   /// Fetches a single server-paged window of the churned-stores table for the

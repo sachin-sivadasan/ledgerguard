@@ -28,6 +28,20 @@ import (
 // sale at sync time (gross − shopifyFee − net), a normal sales month closes to ~0; a
 // residual now isolates refund/credit rows whose fee reversal never synced — a real gap,
 // not the processing fee the old version wrongly flagged on every month.
+//
+// F68 (audit 2026-12-30) — what this identity can and cannot prove: ProcessingFeeCents is
+// DEFINED as the remainder gross − shopifyFee − net (shopify_partner_client.go), not an
+// independently-reported figure. For every row that remainder derivation ran on, the
+// identity checked here is an algebraic restatement of that definition, not a test of the
+// data — "accounted == gross" holds BY CONSTRUCTION, so a zero residual is not evidence
+// the fee data actually arrived. There is no independent source for any of the three
+// buckets in this system to make the identity provable (Shopify's Partner API exposes no
+// processing-fee field at all, and the app's revenue-share tier is a configuration value,
+// not a per-transaction one). The one check in this report that CAN fail for a real
+// reason is processingSuspect below: it asks whether the derived processing rate looks
+// plausible, independent of whether the three buckets sum. A residual can still appear —
+// only for rows the remainder derivation skipped (refund/credit rows, and rows where the
+// remainder gate didn't fire) — which is real but narrower than "any dollar unexplained".
 type LedgerReconciliationReportHandler struct {
 	txRepo      repository.TransactionRepository
 	appRepo     repository.AppRepository
@@ -70,20 +84,31 @@ type reconMonthJSON struct {
 	ResidualCents int64 `json:"residual_cents"`
 	TxCount       int   `json:"tx_count"`
 	Reconciled    bool  `json:"reconciled"`
+	// QueryFailed ⇒ the transaction query for this month errored, so every other
+	// field on this row is zero/absent, NOT a measured "no activity this month".
+	// F58: this used to be a bare `continue` that dropped the month from the
+	// response entirely, so the report quietly shrank its own range and still
+	// read "reconciled" over fewer rows — on the one report whose purpose is
+	// proving the money ties out. A failed month must be visible as a failure.
+	QueryFailed bool `json:"query_failed"`
 }
 
 type reconReport struct {
-	Currency               string           `json:"currency"`
-	TotalGrossCents        int64            `json:"total_gross_cents"`
-	TotalNetCents          int64            `json:"total_net_cents"`
-	TotalRevenueShareCents int64            `json:"total_revenue_share_cents"`
-	TotalProcessingCents   int64            `json:"total_processing_cents"`
-	ResidualCents          int64            `json:"residual_cents"`
-	Reconciled             bool             `json:"reconciled"` // every month reconciled
-	MonthsReconciled       int              `json:"months_reconciled"`
-	MonthsFlagged          int              `json:"months_flagged"`
-	MonthsAudited          int              `json:"months_audited"`
-	Months                 []reconMonthJSON `json:"months"`
+	Currency               string `json:"currency"`
+	TotalGrossCents        int64  `json:"total_gross_cents"`
+	TotalNetCents          int64  `json:"total_net_cents"`
+	TotalRevenueShareCents int64  `json:"total_revenue_share_cents"`
+	TotalProcessingCents   int64  `json:"total_processing_cents"`
+	ResidualCents          int64  `json:"residual_cents"`
+	Reconciled             bool   `json:"reconciled"` // every month reconciled AND no query failures
+	MonthsReconciled       int    `json:"months_reconciled"`
+	MonthsFlagged          int    `json:"months_flagged"`
+	// MonthsFailed counts months whose transaction query errored (F58). These
+	// months are included in Months (flagged as query_failed, not reconciled)
+	// and counted in MonthsFlagged/MonthsAudited — they are never dropped.
+	MonthsFailed  int              `json:"months_failed"`
+	MonthsAudited int              `json:"months_audited"`
+	Months        []reconMonthJSON `json:"months"`
 }
 
 // GetLedgerReconciliation returns the Ledger Reconciliation report for an app.
@@ -119,6 +144,19 @@ func (h *LedgerReconciliationReportHandler) GetLedgerReconciliation(w http.Respo
 
 		txs, err := h.txRepo.FindByAppID(r.Context(), app.ID, monthStart, monthEnd)
 		if err != nil {
+			// F58: a failed month used to be a bare `continue` — dropped from
+			// `report.Months` entirely, so the response silently shrank its own
+			// range and could still read "reconciled" over fewer rows. Surface
+			// it as a failed, unreconciled month instead of making it vanish.
+			logging.FromContext(r.Context()).Error("ledger reconciliation: transaction query failed",
+				zap.String("month", monthStart.Format("Jan")), zap.Error(err))
+			report.MonthsFailed++
+			report.MonthsFlagged++
+			report.Months = append(report.Months, reconMonthJSON{
+				Month:       monthStart.Format("Jan"),
+				QueryFailed: true,
+				Reconciled:  false,
+			})
 			continue
 		}
 		if report.Currency == "" {
@@ -191,7 +229,7 @@ func writeReconCSV(ctx context.Context, w http.ResponseWriter, report reconRepor
 	w.Header().Set("Content-Disposition", `attachment; filename="ledger-reconciliation.csv"`)
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"month", "gross_cents", "net_cents", "revenue_share_cents", "processing_cents", "accounted_cents", "residual_cents", "processing_suspect", "tx_count", "reconciled"})
+	_ = cw.Write([]string{"month", "gross_cents", "net_cents", "revenue_share_cents", "processing_cents", "accounted_cents", "residual_cents", "processing_suspect", "tx_count", "reconciled", "query_failed"})
 	for _, m := range report.Months {
 		_ = cw.Write([]string{
 			m.Month,
@@ -204,6 +242,7 @@ func writeReconCSV(ctx context.Context, w http.ResponseWriter, report reconRepor
 			strconv.FormatBool(m.ProcessingSuspect),
 			strconv.Itoa(m.TxCount),
 			strconv.FormatBool(m.Reconciled),
+			strconv.FormatBool(m.QueryFailed),
 		})
 	}
 	cw.Flush()

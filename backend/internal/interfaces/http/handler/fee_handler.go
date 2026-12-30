@@ -133,12 +133,22 @@ func (h *FeeHandler) GetFeeSummary(w http.ResponseWriter, r *http.Request) {
 			"total_gross_cents":          summary.TotalGrossAmountCents,
 			"total_revenue_share_cents":  summary.TotalRevenueShareCents,
 			"total_processing_fee_cents": summary.TotalProcessingFeeCents,
-			"total_tax_on_fees_cents":    summary.TotalTaxOnFeesCents,
-			"total_fees_cents":           summary.TotalFeesCents,
-			"total_net_cents":            summary.TotalNetAmountCents,
-			"avg_revenue_share_pct":      summary.AverageRevenueSharePct,
-			"avg_processing_fee_pct":     summary.AverageProcessingFeePct,
-			"effective_fee_pct":          summary.EffectiveFeePercent,
+			// F67 (audit 2026-12-30): no path ever writes Transaction.TaxOnFeesCents
+			// on real data (NewTransactionWithFees, the only constructor that would
+			// set it, has zero callers — sync builds transactions with NewTransaction
+			// and sets ShopifyFeeCents/ProcessingFeeCents directly; Shopify's Partner
+			// API exposes no tax-on-fees field to derive it from either). Summing it
+			// here always produced a hardcoded zero presented as a measured total.
+			// Decision: removed rather than displayed, since there is no path to ever
+			// make it real on live data — a zero that silently means "unknown" is
+			// worse than not showing the figure. GetTierBreakdown's "tax_on_fees_cents"
+			// is unaffected: that is an explicit hypothetical (stated tax_rate) for a
+			// what-if amount, never a measurement of real transactions.
+			"total_fees_cents":       summary.TotalFeesCents,
+			"total_net_cents":        summary.TotalNetAmountCents,
+			"avg_revenue_share_pct":  summary.AverageRevenueSharePct,
+			"avg_processing_fee_pct": summary.AverageProcessingFeePct,
+			"effective_fee_pct":      summary.EffectiveFeePercent,
 		},
 		"savings": map[string]interface{}{
 			"compared_to":        "DEFAULT_20",
@@ -249,25 +259,35 @@ func (h *FeeHandler) GetMonthlyProfitBreakdown(w http.ResponseWriter, r *http.Re
 		ExpectedCutCents int64 `json:"expected_cut_cents"`
 		FeeVarianceCents int64 `json:"fee_variance_cents"`
 		FeeGuardOk       bool  `json:"fee_guard_ok"`
+		// FeeGuardIndependent ⇒ expected_cut_cents came from a tier configured
+		// independently of this month's deductions ("override" tier_source below),
+		// so fee_guard_ok is a real check rather than a comparison against a rate
+		// snapped from the very deductions being audited (F64).
+		FeeGuardIndependent bool `json:"fee_guard_independent"`
 		// Deprecated: Shopify's Partner API does not report processing fee / tax
 		// separately (shopifyFee is the total retained). Kept at 0 for compatibility.
 		ProcessingFeeCents int64 `json:"processing_fee_cents"`
 		TaxCents           int64 `json:"tax_cents"`
 	}
 
-	audit := buildFeeAudit(r.Context(), h.transactionRepo, h.feeService, app.ID, tier, months, now)
+	// F64: only an "override" tier is configured independently of these deductions;
+	// "observed"/"unknown" are themselves derived from them (see resolveTier), so
+	// they cannot supply a non-circular expectation for the Fee Guard.
+	tierIsIndependent := tierSource == "override"
+	audit := buildFeeAudit(r.Context(), h.transactionRepo, h.feeService, app.ID, tier, tierIsIndependent, months, now)
 	result := make([]monthBreakdown, 0, len(audit.Months))
 	for _, m := range audit.Months {
 		result = append(result, monthBreakdown{
-			Month:            m.Month,
-			GrossCents:       m.GrossCents,
-			ShopifyCutCents:  m.ShopifyCutCents,
-			NetCents:         m.NetCents,
-			ProfitMarginPct:  m.ProfitMarginPct,
-			EffectiveFeePct:  m.EffectiveFeePct,
-			ExpectedCutCents: m.ExpectedCutCents,
-			FeeVarianceCents: m.FeeVarianceCents,
-			FeeGuardOk:       m.FeeGuardOk,
+			Month:               m.Month,
+			GrossCents:          m.GrossCents,
+			ShopifyCutCents:     m.ShopifyCutCents,
+			NetCents:            m.NetCents,
+			ProfitMarginPct:     m.ProfitMarginPct,
+			EffectiveFeePct:     m.EffectiveFeePct,
+			ExpectedCutCents:    m.ExpectedCutCents,
+			FeeVarianceCents:    m.FeeVarianceCents,
+			FeeGuardOk:          m.FeeGuardOk,
+			FeeGuardIndependent: m.FeeGuardIndependent,
 		})
 	}
 

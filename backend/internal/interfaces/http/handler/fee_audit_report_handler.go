@@ -47,6 +47,12 @@ type feeAuditRowJSON struct {
 	ExpectedCutCents int64   `json:"expected_cut_cents"`
 	FeeVarianceCents int64   `json:"fee_variance_cents"`
 	FeeGuardOk       bool    `json:"fee_guard_ok"`
+	// FeeGuardIndependent ⇒ expected_cut_cents came from the app's configured
+	// tier (independent of this month's own deductions), so fee_guard_ok is a
+	// real check. False means no independent tier is on file and the guard
+	// fell back to snapping this month's own observed rate — which cannot
+	// catch a steady overcharge at a legal-looking rate (F64).
+	FeeGuardIndependent bool `json:"fee_guard_independent"`
 }
 
 type feeAuditReport struct {
@@ -88,7 +94,12 @@ func (h *FeeAuditReportHandler) GetFeeAudit(w http.ResponseWriter, r *http.Reque
 	}
 
 	tier := app.RevenueShareTier
-	audit := buildFeeAudit(r.Context(), h.txRepo, h.feeService, app.ID, tier, months, time.Now())
+	// F64: app.RevenueShareTier is a configured value (defaults to SMALL_DEV_0 for
+	// every app at creation — entity/app.go) stored independently of any month's
+	// observed deductions, so when it's set it gives the Fee Guard a real, non-
+	// circular expectation. Unset means no independent source is on file.
+	tierIsIndependent := tier.IsValid()
+	audit := buildFeeAudit(r.Context(), h.txRepo, h.feeService, app.ID, tier, tierIsIndependent, months, time.Now())
 
 	var effectivePct float64
 	if audit.TotalGrossCents > 0 {
@@ -115,13 +126,14 @@ func (h *FeeAuditReportHandler) GetFeeAudit(w http.ResponseWriter, r *http.Reque
 	}
 	for _, m := range audit.Months {
 		report.Months = append(report.Months, feeAuditRowJSON{
-			Month:            m.Month,
-			GrossCents:       m.GrossCents,
-			ShopifyCutCents:  m.ShopifyCutCents,
-			EffectiveFeePct:  m.EffectiveFeePct,
-			ExpectedCutCents: m.ExpectedCutCents,
-			FeeVarianceCents: m.FeeVarianceCents,
-			FeeGuardOk:       m.FeeGuardOk,
+			Month:               m.Month,
+			GrossCents:          m.GrossCents,
+			ShopifyCutCents:     m.ShopifyCutCents,
+			EffectiveFeePct:     m.EffectiveFeePct,
+			ExpectedCutCents:    m.ExpectedCutCents,
+			FeeVarianceCents:    m.FeeVarianceCents,
+			FeeGuardOk:          m.FeeGuardOk,
+			FeeGuardIndependent: m.FeeGuardIndependent,
 		})
 	}
 
@@ -142,7 +154,7 @@ func writeFeeAuditCSV(ctx context.Context, w http.ResponseWriter, report feeAudi
 	w.Header().Set("Content-Disposition", `attachment; filename="fee-audit.csv"`)
 
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"month", "gross_cents", "shopify_cut_cents", "effective_fee_pct", "expected_cut_cents", "fee_variance_cents", "fee_guard_ok"})
+	_ = cw.Write([]string{"month", "gross_cents", "shopify_cut_cents", "effective_fee_pct", "expected_cut_cents", "fee_variance_cents", "fee_guard_ok", "fee_guard_independent"})
 	for _, m := range report.Months {
 		_ = cw.Write([]string{
 			m.Month,
@@ -152,6 +164,7 @@ func writeFeeAuditCSV(ctx context.Context, w http.ResponseWriter, report feeAudi
 			strconv.FormatInt(m.ExpectedCutCents, 10),
 			strconv.FormatInt(m.FeeVarianceCents, 10),
 			strconv.FormatBool(m.FeeGuardOk),
+			strconv.FormatBool(m.FeeGuardIndependent),
 		})
 	}
 	cw.Flush()

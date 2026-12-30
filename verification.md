@@ -2393,3 +2393,75 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       evidence), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this
       entry) all updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Fix: figures that are not measurements (F67, F68, F64, F58, F62, F63 — user-visible-defects Task 2, 2026-12-30)
+
+- [x] Located each finding by name/construct, not by the audit's line numbers (which
+      had drifted) — re-read every cited file before changing it.
+- [x] F67 — confirmed `NewTransactionWithFees` (the only writer of `TaxOnFeesCents`)
+      has zero production callers via `grep -rn "NewTransactionWithFees("`, and that
+      Shopify's Partner API response parsing (`shopify_partner_client.go`) has no
+      tax-on-fees field to derive one from. Decision made and recorded: removed the
+      display (`total_tax_on_fees_cents`) rather than invent a writer with no real
+      data source. `GetTierBreakdown`'s hypothetical `tax_on_fees_cents` (explicit
+      `tax_rate`, not a measurement) was confirmed as a different, unaffected code path.
+- [x] F68 — read `docs/derivations/earnings-and-fees.md` and `reports-layer.md`
+      before deciding, per the task instructions. The derivation already concludes
+      (⑱) no independent source exists for any of the three reconciliation buckets in
+      this system, so "make it prove something" was not available; "state plainly
+      what it can/cannot prove" was the only applicable branch of the plan's
+      decision. Fixed the overclaiming copy (handler doc comment,
+      `ledger_recon_screen.dart` verdict/explainer) without touching the actual
+      identity or any figure.
+- [x] F64 — confirmed the circularity directly: `expectedPct :=
+      snapToTierRate(res.Months[idx].EffectiveFeePct)` in `fee_shared.go` compared
+      the observed rate against itself. Found the independent source the plan's
+      phrasing pointed at: the app's own configured `RevenueShareTier`, already
+      present and already surfaced as `tier_source: "override"` by `resolveTier`.
+      Wired it through `buildFeeAudit` as `tierIsIndependent`.
+- [x] F58 — confirmed the bare `continue` on a `FindByAppID` error in
+      `ledger_reconciliation_report_handler.go`'s per-month loop, dropping the month
+      from the response with no trace.
+- [x] F62 — confirmed `buildActivationReport` takes no date-range argument at all and
+      `GetActivation` never reads `from`/`to`, while `activation_provider.dart`
+      resolved a date range and sent it on every load. Confirmed via the sibling
+      Installs report's own doc comment that "all-time" is the deliberate design here,
+      not an oversight — informed the removal decision over inventing a windowed mode.
+- [x] F63 — verified the "generic error, undocumented" half of the claim against the
+      actual code: all 21 CSV-export screens show a named, specific message already.
+      That half of the finding is stale and is recorded as such rather than
+      "fixed" — no code change was needed or made for it. The cancel-token half was
+      independently verified true for all 21 providers (the audit sampled 10) and fixed
+      for all 21, not just the sampled subset.
+- [x] Required mutations run, each confirmed failing with the right symptom, then
+      reverted and confirmed `git status --porcelain` clean before moving on:
+      1. F58 reverted to the old bare `continue` →
+         `TestRecon_FailedMonthQuery_f58` failed: `months = [], want exactly 1 row —
+         the failed month must still appear, not be dropped`.
+      2. F67 reverted (added `total_tax_on_fees_cents` back to the response map) →
+         `TestFeeSummary_NoTaxOnFeesField_f67` failed naming the reintroduced field.
+      3. F64 reverted (dropped the `if tierIsIndependent` branch) →
+         `TestMonthlyFees_DetectsActualTierAndFlagsMismatch` and
+         `TestMonthlyFees_SteadyOvercharge_f64` both failed, each showing the old
+         self-referential `expected_cut_cents`/`fee_guard_ok` values.
+      4. F62 reverted (a `git checkout` of `activation_provider.dart`, which also
+         reverted F63's cancel-token fix on that one file as a side effect) →
+         `activation_provider_no_date_params_test.dart` failed to compile (the
+         service's `from`/`to` params no longer exist) and
+         `csv_export_cancel_token_test.dart` failed naming the file — both guards
+         caught it independently.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green (every package `ok`).
+- [x] `flutter analyze && flutter test` from `frontend-flutter/` — `flutter analyze`:
+      "No issues found!"; `flutter test`: 204 passed, 1 pre-existing skip, 0 failures.
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`/`t.Fatalf`.
+- [x] No HTTP status code or `error.message` changed anywhere in this diff.
+- [x] No SSH, no `docker`, no live database or Redis — local source and `go`/
+      `flutter` test runs only.
+- [x] `docs/OPEN_WORK.md` (§1a, six rows moved out, header counts updated 18→12 /
+      41→35 / 29→23 OPEN), `docs/DERIVATION_FINDINGS.md` (six Status cells updated —
+      four ✅ FIXED, one 🟡 PARTIAL→FIXED-partial for F63's stale half, one 🟡 PARTIAL
+      for F68 since the underlying tautology is intentionally unresolved),
+      `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this entry) all
+      updated.
+- [x] No attribution/session trailers added to any file or the commit message.

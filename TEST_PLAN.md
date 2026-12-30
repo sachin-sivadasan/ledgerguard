@@ -2346,3 +2346,45 @@ are regression-tested by the mutation+revert cycle recorded in `verification.md`
 
 Full verification run: `verification.md` → "Fix: sync lifecycle (F38, F49, F37, F48,
 F36, F50 — user-visible-defects Task 1, 2026-12-30)".
+
+## Figures that are not measurements: F67, F68, F64, F58, F62, F63 (user-visible-defects Task 2, 2026-12-30)
+
+**Backend** (`backend/internal/interfaces/http/handler/`), stdlib assertions:
+- `TestFeeSummary_NoTaxOnFeesField_f67` (`fee_handler_test.go`, new) — `GetFeeSummary`'s
+  `summary` object has no `total_tax_on_fees_cents` key at all. Mutation: add the field
+  back to the response map → fails with `summary contains total_tax_on_fees_cents = 0`.
+- `TestMonthlyFees_DetectsActualTierAndFlagsMismatch` (`fee_handler_test.go`, rewritten) —
+  a 0%-configured app charged a steady 15% now gets `expected_cut_cents=0` (the
+  configured tier) and `fee_guard_ok=false`, not the old self-consistent "pass". This
+  test previously pinned the F64 bug as correct behavior.
+- `TestMonthlyFees_SteadyOvercharge_f64` (new) — a 15%-entitled app charged a steady
+  20% (a real, legal-looking Shopify tier) is flagged, `fee_guard_independent=true`.
+  Mutation: drop the `if tierIsIndependent` branch in `buildFeeAudit` → fails
+  (`expected_cut_cents = 2000, want 1500`, `fee_guard_ok = true, want false`).
+- `TestMonthlyFees_NoIndependentTier_FallsBackToSelfReferential_f64` (new) — with no
+  tier configured, the guard falls back to the old self-referential snap AND says so
+  via `fee_guard_independent=false`, pinning the documented limitation rather than a
+  silent claim of independence.
+- `TestRecon_FailedMonthQuery_f58` (`ledger_reconciliation_report_handler_test.go`,
+  new) — a `mockTxRepo.findErr` makes `months` still contain exactly one row, flagged
+  `query_failed: true`, `reconciled: false` (both the row and the report). Mutation:
+  revert to the old bare `continue` → fails with `months = []`.
+
+**Frontend** (`frontend-flutter/test/`), `flutter test`:
+- `test/csv_export_cancel_token_test.dart` (F63, new) — a discovering guard over
+  `lib/providers/*.dart`: every `_service.fetchCsvBytes(` call-site must pass
+  `cancelToken`. Mutation: strip `cancelToken: _cancelToken` from one provider's call →
+  fails naming that file and the exact call-site text.
+- `test/providers/activation_provider_no_date_params_test.dart` (F62, new) —
+  `ActivationProvider.loadReport` sends no `from`/`to` query parameters (this report is
+  all-time by design), and the provider exposes no `dateRange`/`setDateRange` surface
+  for a screen to bind a picker to.
+- `test/services/fee_audit_parse_test.dart` — added cases for `fee_guard_independent`
+  parsing (true from JSON; defaults to `false`, not silently claiming independence,
+  when absent).
+- `test/services/ledger_recon_parse_test.dart` — added cases for `query_failed`/
+  `months_failed` parsing, distinct from a clean empty month, and their false/0
+  defaults when absent.
+
+Full verification run: `verification.md` → "Fix: figures that are not measurements
+(F67, F68, F64, F58, F62, F63 — user-visible-defects Task 2, 2026-12-30)".

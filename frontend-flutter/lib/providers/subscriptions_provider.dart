@@ -69,7 +69,7 @@ class SubscriptionsProvider extends ChangeNotifier {
   Future<Uint8List?> fetchCsvBytes() {
     final appId = _selectedAppId;
     if (appId == null) return Future.value(null);
-    return _service.fetchCsvBytes(appId);
+    return _service.fetchCsvBytes(appId, cancelToken: _cancelToken);
   }
 
 }

@@ -37,5 +37,35 @@ void main() {
       expect(r.allClear, isTrue);
       expect(r.tierMatches, isTrue); // defaults safe
     });
+
+    // F64 (audit 2026-12-30): feeGuardIndependent says whether expected_cut_cents
+    // came from a tier configured independently of the deductions being audited,
+    // or fell back to a self-referential snap of the observed rate.
+    test('parses fee_guard_independent', () {
+      final r = FeeAuditReport.fromJson({
+        'months': [
+          {
+            'month': 'Jun',
+            'gross_cents': 10000,
+            'shopify_cut_cents': 2000,
+            'effective_fee_pct': 20,
+            'expected_cut_cents': 1500,
+            'fee_variance_cents': 500,
+            'fee_guard_ok': false,
+            'fee_guard_independent': true,
+          },
+        ],
+      });
+      expect(r.months.single.feeGuardIndependent, isTrue);
+    });
+
+    test('defaults fee_guard_independent to false when absent', () {
+      final r = FeeAuditReport.fromJson({
+        'months': [
+          {'month': 'Jun', 'fee_guard_ok': true},
+        ],
+      });
+      expect(r.months.single.feeGuardIndependent, isFalse);
+    });
   });
 }

@@ -134,11 +134,9 @@ class _ActivationScreenState extends State<ActivationScreen>
       title: 'Activation',
       breadcrumb: 'Reports › Growth',
       subtitle:
-          'Install-to-paid conversion funnel — how installs become recurring revenue',
+          'Install-to-paid conversion funnel (all-time) — how installs become recurring revenue',
       backAction: () => context.go('/reports'),
       onRefresh: refreshData,
-      dateRange: provider.dateRange,
-      onDateRangeChanged: provider.setDateRange,
       secondaryActions: [
         LgPageAction(label: 'Export CSV', onPressed: _exportCsv),
       ],

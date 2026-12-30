@@ -159,7 +159,15 @@ class _LedgerReconScreenState extends State<LedgerReconScreen>
             _ReconTable(report: report),
             const SizedBox(height: LgSpacing.s400),
             Text(
-              'Reconciled when net + revenue share + processing accounts for gross (within 1%). Processing (~3%) is Shopify\'s payment fee, derived per sale. A residual is money those buckets don\'t explain — usually a refund whose fee reversal hasn\'t synced.',
+              // F68 (audit 2026-12-30): processing is not reported by Shopify — it is
+              // DERIVED as gross − revenue_share − net, so for a normal synced sale the
+              // three buckets summing to gross is definitional, not an independent test.
+              // The check that can actually fail is whether the derived processing rate
+              // looks plausible (an implausibly high rate usually means revenue-share
+              // data never synced and got folded into processing); it misses that gap
+              // below roughly 15-20% of a month's gross. A query-failed month is shown
+              // as a failure, not a zero.
+              'Net + revenue share + processing accounts for gross (within 1%) by construction for a synced sale — processing isn\'t reported by Shopify, it\'s derived as the gap between the other two. The real check is whether that derived rate looks plausible; an implausible rate usually means revenue-share data didn\'t sync. A residual still shows up for refunds and other excluded rows.',
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
@@ -195,7 +203,7 @@ class _Verdict extends StatelessWidget {
               children: [
                 Text(
                   ok
-                      ? 'Reconciled — every dollar accounted for'
+                      ? 'No fee-data gaps detected'
                       : '${report.monthsFlagged} of ${report.monthsAudited} months don\'t reconcile',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
@@ -205,8 +213,19 @@ class _Verdict extends StatelessWidget {
                 const SizedBox(height: LgSpacing.s100),
                 Text(
                   ok
-                      ? 'Net + revenue share + processing accounts for gross in every audited month.'
-                      : 'Some months leave a residual the buckets don\'t explain — usually an unsynced refund fee; review the table.',
+                      // F68 (audit 2026-12-30): "every dollar accounted for" overclaimed
+                      // what this check can prove. Processing is DERIVED as the gap
+                      // between gross and net+revenue-share, so for a synced sale the
+                      // three buckets sum to gross by construction, not by independent
+                      // agreement — a clean identity is expected, not evidence. The one
+                      // check that can fail for a real reason is whether the processing
+                      // rate itself looks plausible (it catches most, not all, missing
+                      // revenue-share data — see the note below).
+                      ? 'The three buckets close for every audited month, and no month\'s '
+                          'derived processing rate looks implausible.'
+                      : 'Some months leave a residual the buckets don\'t explain, an '
+                          'implausible processing rate (likely unsynced revenue-share '
+                          'data), or a failed query — review the table.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: LgColors.textSecondary,
                   ),
@@ -381,14 +400,27 @@ class _ReconTable extends StatelessWidget {
         ),
         ...report.months.map(
           (m) => TableRow(
-            children: [
-              _cell(m.month),
-              _cell(_money(m.grossCents, report.currency)),
-              _cell(_money(m.netCents, report.currency)),
-              _cell(_money(m.revenueShareCents, report.currency)),
-              _processingCell(m),
-              _statusCell(m),
-            ],
+            children: m.queryFailed
+                ? [
+                    _cell(m.month),
+                    // F58: a failed month's figures are not zero — they are
+                    // unknown. Rendering "$0.00" here would be the exact
+                    // defect this fix removes: a blank/dash is honest, a
+                    // number that looks measured is not.
+                    _cell('—'),
+                    _cell('—'),
+                    _cell('—'),
+                    _cell('—'),
+                    _statusCell(m),
+                  ]
+                : [
+                    _cell(m.month),
+                    _cell(_money(m.grossCents, report.currency)),
+                    _cell(_money(m.netCents, report.currency)),
+                    _cell(_money(m.revenueShareCents, report.currency)),
+                    _processingCell(m),
+                    _statusCell(m),
+                  ],
           ),
         ),
       ],
@@ -422,8 +454,26 @@ class _ReconTable extends StatelessWidget {
   }
 
   // Status reflects WHY a month is flagged: a bucket gap (residual) vs an implausible
-  // processing rate (absorbed revenue-share data), so the two never read the same.
+  // processing rate (absorbed revenue-share data) vs the transaction query itself
+  // failing (queryFailed, F58) — these three never read the same, and a failed query
+  // must never be mistaken for a clean or empty month.
   Widget _statusCell(ReconMonth m) {
+    if (m.queryFailed) {
+      return const Padding(
+        padding: EdgeInsets.all(8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, size: 16, color: LgColors.critical),
+            SizedBox(width: 4),
+            Text(
+              'query failed',
+              style: TextStyle(fontSize: 12, color: LgColors.critical),
+            ),
+          ],
+        ),
+      );
+    }
     if (m.reconciled) {
       return const Padding(
         padding: EdgeInsets.all(8),

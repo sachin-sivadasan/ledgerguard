@@ -115,7 +115,10 @@ class EarningsReportProvider extends ChangeNotifier {
     if (appId == null) return Future.value(null);
     final range = resolveDateRange(_dateRange, DateTime.now());
     return _service.fetchCsvBytes(appId,
-        from: range.from, to: range.to, displayCurrency: _settings?.currency ?? '');
+        from: range.from,
+        to: range.to,
+        displayCurrency: _settings?.currency ?? '',
+        cancelToken: _cancelToken);
   }
 
   /// Fetches a single server-paged window of the charges table for the dedicated

@@ -7481,3 +7481,115 @@ screens/apps/apps_screen,screens/dashboard/dashboard_screen}.dart`,
 dashboard_app_filter_survives_staleness_test}.dart` (new).
 
 Full report: `.superpowers/sdd/2026-12-30-user-visible/task-1-report.md`.
+
+## [2026-12-30] Fix: figures that are not measurements (F67, F68, F64, F58, F62, F63 — Task 2 of the user-visible-defects plan)
+
+Six findings that each presented something as a measured figure when it was a constant,
+a tautology, or silently incomplete. Per finding: what the audit claimed vs. what was
+found, the decision, and what a user sees differently now.
+
+**F67 — `TaxOnFeesCents` has no writer anywhere.** Confirmed: `NewTransactionWithFees`
+(the only constructor that sets it) has zero production callers; sync builds real
+transactions via `NewTransaction` and sets `ShopifyFeeCents`/`ProcessingFeeCents`
+directly, and Shopify's Partner API exposes no tax-on-fees field to derive one from.
+Decision: removed the display rather than add a writer — there is no path to ever make
+it real on live data. `total_tax_on_fees_cents` is gone from `GetFeeSummary`'s JSON.
+`GetTierBreakdown`'s `tax_on_fees_cents` is untouched: it's an explicit hypothetical with
+a stated `tax_rate`, never presented as a measurement of real transactions. A developer
+reading `/fees/summary` now sees no tax-on-fees field at all instead of a silent `0`.
+
+**F68 — the Ledger Reconciliation identity is tautological.** Confirmed and re-derived
+independently: `ProcessingFeeCents` is defined as `gross − shopifyFee − net`, so
+`accounted ≡ gross` for every row the derivation ran on. Read
+`docs/derivations/earnings-and-fees.md` (⑱) and `reports-layer.md` first, per the plan's
+instruction — the derivation already concludes no independent source for any of the
+three buckets exists in this system (Shopify's Partner API has no processing-fee field;
+the revenue-share tier is a per-app config value, not per-transaction), so making the
+identity itself provable was not attempted. Decision: state plainly what it can and
+cannot prove, since it cannot be made to prove more. `ledger_reconciliation_report_handler.go`'s
+doc comment now says so explicitly; `ledger_recon_screen.dart`'s verdict text changed
+from "Reconciled — every dollar accounted for" (an overclaim) to "No fee-data gaps
+detected", and the explainer states the identity is definitional for a synced sale, not
+independent evidence, and that `processing_suspect` is the one check that can fail for a
+real reason. No figure changed — what changed is what the report claims about itself.
+
+**F64 — the Fee Guard's circular expectation.** Confirmed: `expectedPct :=
+snapToTierRate(observed EffectiveFeePct)` compared the data against itself. Fix: when
+the caller holds a tier configured independently of these deductions (`app.RevenueShareTier`
+when set — `fee_audit_report_handler.go`'s `tier.IsValid()`; or `resolveTier`'s
+`"override"` source in `fee_handler.go`), `buildFeeAudit`'s `expectedPct` now comes from
+that tier's own rate instead of the self-referential snap; a new `FeeGuardIndependent` /
+`fee_guard_independent` field says which happened, per month. Without an independent
+tier, the old self-referential snap remains the only available fallback (real tiers
+cannot be read from anywhere else) — documented, not silently presented as equivalent.
+`TestMonthlyFees_DetectsActualTierAndFlagsMismatch` was rewritten: it previously pinned
+the exact tautology as *correct* ("fee_guard_ok = true, want true (data is
+self-consistent at 15%)" for a 0%-configured app charged 15%) — that assertion was the
+bug description turned into a test. It and two new tests
+(`TestMonthlyFees_SteadyOvercharge_f64`, `TestMonthlyFees_NoIndependentTier_FallsBackToSelfReferential_f64`)
+now pin the fixed behavior. Flutter: `fee_audit_screen.dart`'s verdict banner, explainer
+text, and per-month check icon (muted green when not independent) now say which kind of
+check actually ran.
+
+**F58 — the dropped month.** Confirmed: a failed `FindByAppID` hit a bare `continue`
+inside `GetLedgerReconciliation`'s per-month loop, excluding the month from `months`
+entirely while `reconciled` could still read `true` over the remaining rows. Fixed: the
+failure now appends `reconMonthJSON{QueryFailed: true, Reconciled: false}`, counted in a
+new `months_failed` (and in `months_flagged`, so the top-level verdict goes false too);
+`months_audited` still reflects the requested range. `ledger_recon_service.dart`/
+`ledger_recon_screen.dart` carry `query_failed` through and render the row with dashes
+and a "query failed" status, not a zero or a clean checkmark.
+
+**F62 — the inert date picker.** Confirmed: `GetActivation`/`buildActivationReport` never
+read `from`/`to`, while the screen's picker called `ActivationProvider.setDateRange`,
+which re-fetched with them. Decision: removed the control rather than invent a windowed
+semantics this report never had — `computeLifecycleAndConversion` is deliberately
+all-time (matching the Installs report's own lifecycle/conversion tiles). Removed
+`dateRange`/`setDateRange` from `ActivationProvider`, the `from`/`to` parameters from
+`ActivationService.fetchReport`/`fetchCsvBytes` entirely (not just left unused), and the
+`dateRange`/`onDateRangeChanged` wiring from `activation_screen.dart`; subtitle now says
+"(all-time)". A developer can no longer pick a range that silently does nothing.
+
+**F63 — CSV export is web-only, undocumented.** Partially stale: all 21 CSV-export
+screens already show a specific, named message ("CSV export is only available on the
+web app.") on the non-web path — not a generic error, and documented to the user right
+there, since the first export shipped in July 2026. The real, confirmed-live defect was
+narrower than claimed: none of the 21 providers (the audit sampled 10) passed a cancel
+token to `fetchCsvBytes`, though every `*Service.fetchCsvBytes` already accepts one.
+Fixed by threading each provider's own `_cancelToken` through. An export in flight when
+the user switches apps is now actually cancelled instead of resolving later and being
+attributed to whichever app is selected by then.
+
+**Mutation testing (each reverted after confirming, `git status --porcelain` clean
+before the real commit):**
+1. Reverted F58's fix to the old bare `continue` →
+   `TestRecon_FailedMonthQuery_f58` failed: `months = [], want exactly 1 row — the failed
+   month must still appear, not be dropped`.
+2. Reverted F67's removal (added `total_tax_on_fees_cents` back to the JSON map) →
+   `TestFeeSummary_NoTaxOnFeesField_f67` failed: `summary contains
+   total_tax_on_fees_cents = 0; this field has no writer...`.
+3. Reverted F64's independent-expectation branch (dropped the `if tierIsIndependent`
+   override) → both `TestMonthlyFees_DetectsActualTierAndFlagsMismatch` and
+   `TestMonthlyFees_SteadyOvercharge_f64` failed, each showing the self-referential
+   values (`expected_cut_cents` from the detected/observed rate, `fee_guard_ok = true`).
+4. Reverted F62's param removal (a `git checkout` of `activation_provider.dart` back to
+   its pre-fix content, which also happened to re-revert F63's cancel-token fix on that
+   one file) → `test/providers/activation_provider_no_date_params_test.dart` failed to
+   compile (the service no longer has `from`/`to` params) and
+   `test/csv_export_cancel_token_test.dart` failed naming the file.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green (all packages `ok`). `flutter analyze && flutter test` from
+`frontend-flutter/` — green (0 issues; 204 passed, 1 pre-existing skip, 0 failures).
+
+Files: `backend/internal/interfaces/http/handler/{fee_handler,fee_shared,
+fee_audit_report_handler,ledger_reconciliation_report_handler}.go` (+ their
+`_test.go`), `frontend-flutter/lib/providers/*_provider.dart` (all 21 CSV-export
+providers), `frontend-flutter/lib/services/{activation_service,fee_audit_service,
+ledger_recon_service}.dart`, `frontend-flutter/lib/screens/reports/{activation_screen,
+fee_audit_screen,ledger_recon_screen}.dart`,
+`frontend-flutter/test/csv_export_cancel_token_test.dart` (new),
+`frontend-flutter/test/providers/activation_provider_no_date_params_test.dart` (new),
+`frontend-flutter/test/services/{fee_audit_parse_test,ledger_recon_parse_test}.dart`.
+
+Full report: `.superpowers/sdd/2026-12-30-user-visible/task-2-report.md`.

@@ -19,9 +19,22 @@ type feeAuditMonth struct {
 	NetCents         int64
 	ProfitMarginPct  float64
 	EffectiveFeePct  float64 // actual cut ÷ gross
-	ExpectedCutCents int64   // gross × the DETECTED tier rate
+	ExpectedCutCents int64   // gross × the EXPECTED rate (see FeeGuardIndependent)
 	FeeVarianceCents int64   // actual − expected
 	FeeGuardOk       bool    // |variance| ≤ 1% of gross
+	// FeeGuardIndependent ⇒ ExpectedCutCents came from the app's CONFIGURED
+	// revenue-share tier (a value stored independently of this month's — or any
+	// month's — observed deductions), so FeeGuardOk is a real check: it can
+	// catch a consistent overcharge at a legal-looking rate (F64).
+	//
+	// When false, no independent tier is on file and ExpectedCutCents falls
+	// back to snapping THIS MONTH's own observed rate to the nearest known
+	// tier — which cannot, by construction, detect a steady overcharge at a
+	// rate that happens to equal a real Shopify tier (e.g. 20% withheld from a
+	// developer entitled to 15%, every month, snaps to 20 and reads "All
+	// clear" forever). That fallback still catches an off-tier, transitional,
+	// or refund-heavy month; it just proves nothing about which tier is right.
+	FeeGuardIndependent bool
 }
 
 // feeAuditResult is the computed monthly fee audit + the derived tier verdict.
@@ -44,12 +57,17 @@ type feeAuditResult struct {
 // the observed shopifyFee/gross (snapped to a Shopify tier — see RPT-FEES-2, since
 // the configured tier defaults to 0% and is wrong past $1M), and flags each month
 // whose actual cut deviates from that detected rate.
+// tierIsIndependent tells buildFeeAudit whether tier is a value configured
+// independently of the deductions being audited (an explicit override), as
+// opposed to one inferred FROM those same deductions. Only an independent
+// tier can give the Fee Guard an expectation that isn't circular (F64).
 func buildFeeAudit(
 	ctx context.Context,
 	txRepo repository.TransactionRepository,
 	feeService *service.FeeVerificationService,
 	appID uuid.UUID,
 	tier valueobject.RevenueShareTier,
+	tierIsIndependent bool,
 	months int,
 	now time.Time,
 ) feeAuditResult {
@@ -95,14 +113,28 @@ func buildFeeAudit(
 	// window spanning that crossing has a misleading blended rate (e.g. 5% → would snap
 	// to 0% and wrongly flag every paying month). Per-month snapping flags only the
 	// months that DON'T sit cleanly on a tier — a transition month or a real mischarge.
+	//
+	// F64: when the caller has an independently-configured tier, use ITS rate as the
+	// expectation instead of snapping this month's own observed rate — snapping the
+	// observed rate to the nearest tier and then comparing against that same snap is
+	// tautological and cannot catch a consistent overcharge at a legal-looking rate
+	// (20% withheld from a developer entitled to 15%, every month, snaps to 20 and
+	// reads "All clear" forever). Without an independent tier there is nothing else
+	// in this system to check against, so the old self-referential snap remains the
+	// fallback — it still catches an off-tier or transitional month, just not a
+	// steady mischarge at a real tier rate.
 	for idx := range res.Months {
 		gross := res.Months[idx].GrossCents
 		expectedPct := snapToTierRate(res.Months[idx].EffectiveFeePct)
+		if tierIsIndependent {
+			expectedPct = tier.RevenueSharePercent()
+		}
 		expected := int64(float64(gross) * expectedPct / 100)
 		variance := res.Months[idx].ShopifyCutCents - expected
 		res.Months[idx].ExpectedCutCents = expected
 		res.Months[idx].FeeVarianceCents = variance
 		res.Months[idx].FeeGuardOk = gross <= 0 || abs64(variance) <= gross/100
+		res.Months[idx].FeeGuardIndependent = tierIsIndependent
 	}
 
 	// The app's CURRENT tier = the most recent month with revenue, snapped. Tiers only

@@ -19,7 +19,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (41: 29 OPEN, 12 PARTIAL)
+## 1. Findings still open or partially fixed (35: 23 OPEN, 12 PARTIAL)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -33,7 +33,16 @@ user actually watches") — were fixed 2026-12-30 and moved out of this section;
 Status cells and fix evidence are now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED**
 2026-12-30, Task 1).
 
-### 1a. User-visible — a developer using the product sees this (18)
+F67, F68, F64, F58, F62 and F63 — Task 2 of the same plan ("figures that are not
+measurements") — were fixed 2026-12-30 and moved out of this section; their Status
+cells and fix evidence are now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED**
+2026-12-30, Task 2). F63 was partially stale: the "generic error, undocumented"
+half of its claim was already false (every CSV-export screen already shows a named
+"CSV export is only available on the web app." message) — the real remaining
+defect, confirmed and fixed, was that no provider passed a cancel token to
+`fetchCsvBytes`.
+
+### 1a. User-visible — a developer using the product sees this (12)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -46,15 +55,9 @@ Status cells and fix evidence are now in `docs/DERIVATION_FINDINGS.md` (✅ **FI
 | F30 | 🔴 OPEN | A developer-named plan label silently reverts to an auto-generated price label the moment a subscription takes a prorated/refund charge. |
 | F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) |
 | F47 | 🟡 PARTIAL | A STARTER purchase still can never be recorded (the `users.plan_tier` CHECK only allows FREE/PRO) — it now fails loudly and retries forever instead of silently no-op succeeding, but it still never resolves. |
-| F64 | 🔴 OPEN | The Fee Guard can't detect a consistent overcharge at a legal-looking rate — the expected rate is derived from the observed rate itself. |
 | F66 | 🔴 OPEN | `GET /api/v1/tiers` and the Flutter client disagree on field names — every live revenue-share tier renders as 0%. |
-| F67 | 🔴 OPEN | `TaxOnFeesCents` has no writer anywhere — every "tax on fees" figure shown is a hardcoded zero. |
-| F68 | 🔴 OPEN | The Ledger Reconciliation "reconciled" check is tautological by construction (`ProcessingFeeCents` is defined as the remainder it's checked against) — it cannot fail. |
 | F35 | 🔴 OPEN | No "as of" / freshness date on any KPI or report — a 3-day-old snapshot looks identical to a fresh one. |
 | F57 | 🟡 PARTIAL | A backend 503 on 24 of 25 report screens still shows a false "Retrying automatically…" message with no real timer (only the dashboard screen has one and renders the real-outage widget). |
-| F58 | 🔴 OPEN | The Ledger Reconciliation report silently drops a month whose transaction query failed — the one report whose job is proving the money ties out reads "clean" over fewer rows. |
-| F62 | 🔴 OPEN | The Activation report's date-range picker is inert — the query params are sent and never read by the handler. |
-| F63 | 🔴 OPEN | CSV export is web-only; on any other platform it fetches the file then silently discards it, with a generic error — undocumented to the user. |
 
 ### 1b. Operator-visible — operability, observability, silent outages (16)
 

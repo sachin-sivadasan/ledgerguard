@@ -57,6 +57,15 @@ services:
     # re-deriving when this gets copied to the server.
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
     environment:
+      # Bootstrap the `elastic` superuser password on first init, from the
+      # shell or a gitignored .env. Carried over from the closed PR #108,
+      # which had this and the healthcheck below while the first local
+      # build had neither: it removes the manual
+      # `elasticsearch-reset-password` step, and — the real point — gives
+      # the healthcheck a credential to authenticate with, without which
+      # it cannot distinguish "ES is up" from "ES is up and refusing me".
+      # Use the same value as ES_PASS when running scripts/logs-setup-local.sh.
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD before starting the logs stack}
       - discovery.type=single-node
       - ES_JAVA_OPTS=-Xms1g -Xmx1g          # heap — see sizing note above
       - xpack.security.enabled=true          # auth ON; read-only MCP key, separate write user for Vector
@@ -76,6 +85,19 @@ services:
       # TestLogsComposeElasticsearchBindsLoopbackOnly in
       # backend/internal/infrastructure/config/logs_compose_guard_test.go.
       - "127.0.0.1:9200:9200"
+    # Elasticsearch takes ~20-30s from container start to answering queries.
+    # Without this, Vector's depends_on can only wait for the CONTAINER to
+    # exist (service_started), so Vector connects to a port that is not
+    # listening yet, fails, and looks like a Vector config bug when it is a
+    # timing one. $$ELASTIC_PASSWORD (doubled) is escaped so Compose passes
+    # it through for the container's own shell to expand, rather than
+    # interpolating it at parse time.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
     profiles:
       - logs
 
@@ -99,7 +121,8 @@ services:
       - ES_WRITER_PASS=${ES_WRITER_PASS:?set ES_WRITER_PASS before starting the logs stack}
     depends_on:
       elasticsearch:
-        condition: service_started
+        # service_healthy, not service_started — see the healthcheck above.
+        condition: service_healthy
     profiles:
       - logs
 

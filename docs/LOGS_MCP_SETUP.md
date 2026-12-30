@@ -345,20 +345,36 @@ here into it (see the Phase 3 comment above) rather than re-deriving it.
 
 **Operator steps (none run by this agent — commands only):**
 
-1. Bring up Postgres/Redis/app roles as usual, then the logs stack:
+**Prerequisite:** Docker Desktop needs **≥6 GB** of memory. Elasticsearch is
+configured for a 1 GB heap with a 2 GB container cap, and the app stack runs
+alongside it. Checked on this machine at 1.9 GB, where ES will not start — raise
+it in Settings → Resources first, or the first symptom is an ES container that
+dies without a clear reason.
+
+1. Pick both passwords once and export them — the same `elastic` password is used
+   to bootstrap ES, by its healthcheck, and by the setup script in step 3:
    ```bash
-   ES_WRITER_PASS=<pick a password> \
-     docker compose -f docker-compose.yml -f docker-compose.logs.yml \
+   export ELASTIC_PASSWORD=<pick one>
+   export ES_WRITER_PASS=<pick another>
+   ```
+   *(Changed 2026-12-30: ES now bootstraps `ELASTIC_PASSWORD` on first init, so
+   the manual `elasticsearch-reset-password` step is gone. The healthcheck needs
+   a credential, which is why the password has to exist before ES starts rather
+   than being set afterwards.)*
+
+2. Bring up Postgres/Redis/app roles as usual, then the logs stack:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.logs.yml \
      --profile full --profile logs up -d
    ```
-2. Set the `elastic` bootstrap password once ES is healthy:
-   ```bash
-   docker compose -f docker-compose.logs.yml exec elasticsearch \
-     bin/elasticsearch-reset-password -u elastic
-   ```
+   Vector waits on Elasticsearch's **healthcheck**, not merely on its container
+   existing, so it will not start until ES is actually answering queries. On a
+   cold start that is 20–30 seconds; `docker compose ps` shows ES as `starting`
+   until then, which is expected rather than a fault.
+
 3. Apply retention + schema **before** any real traffic:
    ```bash
-   ES_PASS=<password from step 2> ./scripts/logs-setup-local.sh
+   ES_PASS="$ELASTIC_PASSWORD" ./scripts/logs-setup-local.sh
    ```
 4. Create the write-only user Vector authenticates as
    (`vector_writer`, referenced in `vector.toml`) via Kibana/ES security

@@ -7,35 +7,89 @@ skinparam shadowing false
 skinparam defaultFontName Helvetica
 skinparam componentStyle rectangle
 
-actor "Developer\n(Claude Code)" as Dev
-
-node "Local machine" {
-  component "logs MCP wrapper\n(chmod-600 ES API key)" as Wrapper
-  component "@elastic/mcp-server-\nelasticsearch@0.1.1" as MCP
-  Dev --> MCP : list_indices / query by request_id
-  MCP <-- Wrapper : launches, injects read-only key
+skinparam package<<unbuilt>> {
+  BorderStyle dashed
+  BorderThickness 2
+}
+skinparam package<<built>> {
+  BorderThickness 2
 }
 
-cloud "SSH tunnel\n(-L 19200 -> 127.0.0.1:9200)\nno open port" as Tunnel
+actor "Developer\n(Claude Code,\nthis laptop)" as Dev
 
-node "Hetzner VPS (Docker Compose, lg-internal)" {
-  component "ledgerguard-api\n(Go + zap/ecszap -> stdout JSON)" as API
-  component "ledgerguard-db\n(postgres)" as DB
-  component "ledgerguard-redis" as Redis
-  component "Vector\n(docker_logs -> parse -> ES)\nwrite-only user" as Vector
-  database "Elasticsearch 8.x\n127.0.0.1:9200 only\nILM delete @15d" as ES
+package "LOCAL — laptop rehearsal\n<<built, merged to main @ 3a53721>>" <<built>> {
+  component "logs MCP wrapper\nscripts/logs-mcp-local\n(no SSH tunnel — same host)" as LWrapper
+  component "@elastic/mcp-server-\nelasticsearch@0.1.1" as LMCP
+  Dev --> LMCP : list_indices / query by request_id
+  LMCP <-- LWrapper : launches, injects read-only key
 
-  API ..> DB
-  API ..> Redis
-  API --> Vector : container stdout (docker.sock ro)
-  Vector --> ES : bulk -> logs-ledgerguard-YYYY.MM.DD
+  node "docker-compose.yml + docker-compose.logs.yml\n(--profile full --profile logs)" as LCompose {
+    component "api" as LApi
+    component "worker" as LWorker
+    component "scheduler" as LScheduler
+    component "migrate\n(one-shot)" as LMigrate
+    component "postgres" as LDb
+    component "redis" as LRedis
+    component "Vector\n(docker_logs, selects containers by\ncom.docker.compose.service label)\nwrite-only ES user" as LVector
+    database "Elasticsearch 8.15.3\n127.0.0.1:9200 only, auth on\nILM delete @7d" as LES
+
+    LApi ..> LDb
+    LApi ..> LRedis
+    LApi --> LVector : stdout (docker.sock, ro)
+    LWorker --> LVector : stdout
+    LScheduler --> LVector : stdout
+    LMigrate --> LVector : stdout\n(only if migrate is\nstill running when\nVector connects)
+    LVector --> LES : bulk -> logs-ledgerguard-YYYY.MM.DD
+  }
+
+  LMCP --> LES : read-only key,\nloopback, no tunnel
 }
 
-MCP --> Tunnel
-Tunnel --> ES : read-only (logs-ledgerguard-*)
+package "HETZNER — the actual deployment\n<<not built; PR #108 open>>" <<unbuilt>> {
+  actor "Developer\n(remote session)" as DevRemote
 
-note bottom of ES
-  Read-only API key: read + view_index_metadata on logs-ledgerguard-*
-  Secrets live only in the chmod-600 file, never in Claude config
+  component "logs MCP wrapper\n(chmod-600 ES API key)\nPLANNED" as Wrapper
+  component "@elastic/mcp-server-\nelasticsearch@0.1.1\nPLANNED" as MCP
+  DevRemote ..> MCP : PLANNED
+
+  cloud "SSH tunnel\n(-L 19200 -> 127.0.0.1:9200)\nno open port\nPLANNED" as Tunnel
+
+  node "deploy/cohost/docker-compose.cohost.yml (lg-internal)\nco-hosted with checkoutmate" as HCompose {
+    component "ledgerguard-api\n(Go + zap/ecszap -> stdout JSON)" as API
+    component "worker" as HWorker
+    component "scheduler" as HScheduler
+    component "migrate" as HMigrate
+    component "ledgerguard-db\n(postgres)" as DB
+    component "ledgerguard-redis" as Redis
+    component "Vector\nPLANNED — needs the local fix's\nlabel selector ported here" as Vector
+    database "Elasticsearch 8.x\nPLANNED — 127.0.0.1:9200 only\nILM delete @15d" as ES
+
+    API ..> DB
+    API ..> Redis
+    API ..> Vector : stdout (docker.sock, ro)\nPLANNED
+    HWorker ..> Vector : PLANNED
+    HScheduler ..> Vector : PLANNED
+    HMigrate ..> Vector : PLANNED
+    Vector ..> ES : bulk -> logs-ledgerguard-YYYY.MM.DD\nPLANNED
+  }
+
+  MCP ..> Tunnel : PLANNED
+  Tunnel ..> ES : read-only (logs-ledgerguard-*)\nPLANNED
+}
+
+note bottom
+  One pipeline, two deployments — only one of them exists. LOCAL (solid
+  border, solid arrows) is built and merged to main (3a53721): ES, Vector
+  and the MCP wrapper all run on this laptop, gated behind manual operator
+  steps (key creation, MCP registration) in docs/LOGS_MCP_SETUP.md's
+  "Local rehearsal" section. HETZNER (dashed border, dashed arrows) is the
+  deployment this was always meant to reach and remains entirely unbuilt:
+  PR #108 (the ES service) is open since 2026-09-27, and the host it
+  targeted was lost that same day (docs/DISASTER_RECOVERY.md). Both
+  deployments select the api/worker/scheduler/migrate container roles by
+  the com.docker.compose.service Docker label, not by container name —
+  see docs/derivations/logging-and-log-search.md, steps 16-18, and
+  deploy/logging/vector.toml's header comment for why a name-based filter
+  does not work on either compose project.
 end note
 @enduml

@@ -4,6 +4,88 @@ A chronological record of all features implemented with detailed summaries.
 
 ---
 
+## [2026-12-30] Docs: bring the logging derivation, diagram, ADR and TAD up to the local-rehearsal build (`3a53721`)
+
+**Summary:**
+No application code changed, except one Vector config line. `3a53721` built the
+local-laptop half of the logs-over-MCP system (ES + Vector + MCP, Phases 1-3 and 5 of
+`docs/LOGS_MCP_SETUP.md`), and the documents describing it had not caught up: the
+derivation still described ⑯-⑱ as entirely unbuilt, the PlantUML diagram still showed
+only the Hetzner topology (and a stale single-component view of the api/worker/scheduler
+role split), and there was no ADR recording why the local half got built before the
+Hetzner one it rehearses.
+
+**`docs/derivations/logging-and-log-search.md`:**
+Added dated 2026-12-29 lines (not silent rewrites) to steps ⑯, ⑰ and ⑱ recording the
+local ADD alongside the still-unbuilt Hetzner one, and to the "choice" table recording why
+the local wrapper skips the SSH tunnel. Rewrote the `CONSUMER:` line, which previously
+named one real consumer (a human reading `docker logs`) and one hypothetical one (Claude
+over MCP); it now names the same two consumers with their actual, different reach — the
+human applies to both deployments, Claude-over-MCP applies to local only, and only after
+an operator runs the manual steps in `LOGS_MCP_SETUP.md`. Updated "What this does not
+include" to stop saying ⑯-⑱ aren't working at all (they are, locally) and to flag that the
+three already-logged plaintext emails become searchable the moment the local MCP path is
+registered, not only in some future Hetzner store.
+Ran `scripts/verify-citations.sh` on the file after editing: the only new citation
+introduced by this diff is `docker-compose.logs.yml:54-79`, which resolves `ok` (lands on
+the `elasticsearch:` service block). Pre-existing SUSPECT/MISSING lines (blank-line and
+comment citations, and two `chi/v5` vendor paths the script can't resolve because they're
+not in this repo) were already present before this change and are out of scope.
+
+**`docs/LOGS_MCP_ACTORS.puml`:**
+Replaced the single Hetzner-only topology with two labelled packages in the same
+monochrome style — `LOCAL — laptop rehearsal <<built, merged to main @ 3a53721>>` (solid
+border) and `HETZNER — the actual deployment <<not built; PR #108 open>>` (dashed
+border, via `skinparam package<<unbuilt>> { BorderStyle dashed }`), both showing the
+api/worker/scheduler/migrate role split (not a single `ledgerguard-api` box) feeding
+Vector by the `com.docker.compose.service` label. Rendered with
+`/opt/homebrew/bin/plantuml -tsvg docs/LOGS_MCP_ACTORS.puml` — zero errors; the rendered
+SVG was a verification artifact only and was not committed (no other `.puml` in this repo
+has a tracked `.svg` counterpart).
+
+**`DECISIONS.md` — ADR-085** (next number after ADR-084, checked first): "Logs-over-MCP —
+build the local rehearsal first, not the Hetzner target." Records the local-first
+rationale (no Hetzner host exists to build against; a laptop is the cheaper place to find
+a wrong Vector config, and this task did find one — the Hetzner draft's
+`include_containers` selector would have matched nothing), what is deliberately different
+locally (1g/2g heap vs. Hetzner's 512m/1200m, 7-day vs. 15-day retention, no SSH tunnel,
+no `container_name`), and what has to change to port the fix to Hetzner.
+
+**`TAD.md` §12 Observability — Logging:** rewritten to name the actual logger/encoder
+(zap + ecszap, ADR-050), the correlation fields and where they stop (pointing at the
+derivation's "Where request_id stops" section rather than restating it), and the
+local/Hetzner split explicitly, with the diagram and ADR-085 cross-referenced.
+
+**Code change — `deploy/logging/vector.toml`:** the one concrete mismatch forcing a
+second Vector config for Hetzner was the `api` service's `com.docker.compose.service`
+label value — `api` locally, `ledgerguard-api` on cohost (renamed to avoid colliding with
+checkoutmate's own `api` service; `worker`/`scheduler`/`migrate` are unchanged in both
+places). Checked Vector's documentation for the pinned line (0.41.1) rather than assuming
+support: `vector.dev/docs/reference/environment_variables/` states interpolation "is
+disabled by default since v0.57.0" (opt-in from that release on via
+`--dangerously-allow-env-var-interpolation`) — read literally, every earlier release,
+including 0.41.1, has it enabled by default — and confirms `${VAR:-default}` syntax works
+inside quoted TOML array string values, which is exactly this shape. Changed the one
+`include_labels` entry to
+`"com.docker.compose.service=${LOG_SHIPPER_API_SERVICE:-api}"`; local behavior is
+unchanged (the env var is unset, so it falls back to `"api"`), and porting to Hetzner now
+needs only `LOG_SHIPPER_API_SERVICE=ledgerguard-api` set on that Vector service, not a
+second copy of the file. Verified `docker compose -f docker-compose.logs.yml config`
+still parses and `python3 -c "import tomllib; tomllib.load(...)"` still accepts the file.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. 1750 `=== RUN` lines (unchanged from the `3a53721` baseline — no Go
+code touched by this task), 0 failures. No SSH, no `docker` beyond `config`, no container
+started, no live database or Redis touched.
+
+Files: `docs/derivations/logging-and-log-search.md`, `docs/LOGS_MCP_ACTORS.puml`,
+`DECISIONS.md`, `TAD.md`, `deploy/logging/vector.toml`, `IMPLEMENTATION_LOG.md`,
+`verification.md`, `prompts.md`.
+
+Full report: `.superpowers/sdd/logging-docs-refresh-report.md`.
+
+---
+
 ## [2026-12-28] Docs: record the error-contract conformance fix (Task 3 of api-error-contract plan, final task)
 
 **Summary:**

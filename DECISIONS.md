@@ -3633,3 +3633,93 @@ the route test still fails (200 instead of 429), proving the test catches the
 silently-no-op version, which is the whole point of testing through the real router
 instead of the limiter in isolation; (3) dropping `MaxTokens` from the
 `ChatCompletionRequest` the handler builds — the max-tokens test fails.
+
+## ADR-085: Logs-over-MCP — build the local rehearsal first, not the Hetzner target (2026-12-29)
+
+**Date:** 2026-12-29
+**Status:** Adopted (shipped — `3a53721`)
+
+**Context:**
+ADR-050/051 recorded the logging stack's *choice* (zap/ecszap, single-node Elasticsearch,
+Vector, MCP over SSH) but not its *build order*. ⑯-⑱ of
+`docs/derivations/logging-and-log-search.md` had sat unbuilt since 2026-09-27: the ES
+service for Hetzner exists only on an unmerged branch (PR #108, open), and the Vector
+config it was drafted against had never been executed against a real Docker daemon — its
+`include_containers` selector was flagged as a probable no-op (the derivation's own
+landmine comment) with no way to confirm or disprove it, because the host it targeted was
+lost the same day the branch was written (`docs/DISASTER_RECOVERY.md`). Building the
+untested half of a pipeline directly on the one production-adjacent box this product has
+is how a config error becomes a disk-filling incident on a box shared with checkoutmate.
+
+**Decision:**
+Build the laptop analogue first: `docker-compose.logs.yml` (ES 8.15.3 + Vector
+0.41.1-debian, opt-in `profiles: [logs]`), `deploy/logging/vector.toml`,
+`scripts/logs-setup-local.sh` (ILM + index template), `scripts/logs-mcp-local` (MCP
+wrapper). Treat it as a real rehearsal, not a toy — same image pins, same security
+posture (auth on, loopback-only bind, TLS off only because the boundary is the loopback
+itself) — and use it to find out whether the Vector config actually works before writing
+a second copy of it for a server that does not currently exist.
+
+**Why local-first, stated plainly:** there is no Hetzner host to build against. The
+previous host was lost 2026-09-27; the recovery plan (`docs/DECISIONS.md` ADR-082,
+`recovery-plan-2026-12.md`) rebuilds it later, as a later step, not this one. A laptop is
+also strictly cheaper to find the Vector config's actual behaviour wrong on: this task
+*did* find the Hetzner draft's `include_containers` selector would have matched nothing
+on real Docker container names (confirmed against vector.dev's own reference page — prefix
+matching — and against `vectordotdev/vector`'s source for the multi-entry `include_labels`
+OR semantics), and the fix (`com.docker.compose.service` label, not container name) is one
+that generalises to Hetzner rather than one that is local-only. Finding that on a laptop
+cost nothing; finding it after shipping to the shared box would have cost a repeat of the
+disk-hygiene incidents ADR-049 already exists to prevent.
+
+**What is deliberately different, local vs. the Hetzner target it rehearses** — none of
+these are oversights, each has a reason that does not transfer to Hetzner as-is:
+- **Heap/mem_limit: 1g/2g, not 512m/1200m.** The Hetzner number is sized for a box shared
+  with checkoutmate production (ADR-049); this laptop isn't shared with another tenant,
+  but does run the full `docker-compose.yml` `--profile full` stack (4 Go processes +
+  Postgres + Redis) plus an IDE and a browser concurrently — 1g is ES's own documented
+  floor for non-toy single-node use.
+- **Retention: 7 days, not 15.** Chosen for data relevance (local code and its logs churn
+  every session) rather than disk pressure, which is a much smaller concern on an
+  unshared laptop disk.
+- **No SSH tunnel.** `scripts/logs-mcp-local` connects to `127.0.0.1:9200` directly — ES
+  is already loopback-local to the same machine running Claude. This is not a relaxation
+  of the loopback-only rule; Hetzner's ES and its MCP client are on different hosts, so
+  the tunnel stays necessary there.
+- **No `container_name` on either service**, matching this repo's existing local-compose
+  convention (`docker-compose.yml`'s own top comment) rather than the Hetzner compose's
+  mixed convention (fixed names on singletons, none on scaled roles — ADR for that split
+  is Finding 1, 2026-12-26, cited in `deploy/cohost/docker-compose.cohost.yml`).
+
+**What must change to port this to Hetzner** — the open work, not done here:
+1. A Hetzner host has to exist again (blocked on the recovery plan's later step, not on
+   this ADR).
+2. `deploy/logging/vector.toml`'s `include_labels` selector now reads the `api` service's
+   label from `LOG_SHIPPER_API_SERVICE`, defaulting to `"api"` (today's local value) —
+   Hetzner's Vector service sets `LOG_SHIPPER_API_SERVICE=ledgerguard-api` (cohost renamed
+   that one service to avoid colliding with checkoutmate's own `api`; `worker`/`scheduler`/
+   `migrate` keep their plain names in both places, so this is the only mismatch). Checked
+   against Vector 0.41.1's own documentation before relying on it: env var interpolation
+   was the always-on default behavior for this line (the docs state it became opt-in,
+   behind `--dangerously-allow-env-var-interpolation`, "since v0.57.0" — read literally,
+   meaning every earlier release including 0.41.1 had it on by default) and is documented
+   to work inside quoted TOML array string values, which is exactly this shape. With this
+   change, one `vector.toml` serves both deployments; porting used to need a second copy
+   differing in one line.
+3. Re-apply the still-open Hetzner heap/retention/tunnel numbers above — they do not
+   change just because the file is now shared.
+4. Re-run the operator steps in `docs/LOGS_MCP_SETUP.md` Phases 1-3 and 5 against the real
+   box once it exists; nothing here starts a container or creates a secret on it.
+
+**Consequences:**
+- `docs/derivations/logging-and-log-search.md` steps ⑯-⑱ each now carry a second, built
+  ADD (the local rehearsal) alongside the still-unbuilt Hetzner one, and the chain's
+  `CONSUMER` line now distinguishes two consumers with different reach — see that
+  document's 2026-12-29 updates.
+- The local rehearsal is real attack surface the moment an operator runs its registration
+  steps: a laptop with a loopback-only ES holding plaintext log content, including the
+  three sites already noted in the derivation as logging email addresses. The chain's "PII
+  review of log contents" gap (`What this does not include`) is no longer hypothetical for
+  "ships" once those steps are run.
+- Nothing here commits to building the Hetzner half on any particular schedule; this ADR
+  is only about which half got built first, and why.

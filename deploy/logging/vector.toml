@@ -36,10 +36,35 @@
 # plumbing was read directly, not inferred from vector.dev's prose, which
 # does not state the multi-entry boolean explicitly — flagging that half
 # as "read from source, not vector.dev" rather than FACT-from-the-docs-page.)
-[sources.docker]
-type = "docker_logs"
+# ENV INTERPOLATION, so this ONE file can serve both deployments: cohost's
+# compose (deploy/cohost/docker-compose.cohost.yml) renames the api service
+# to `ledgerguard-api` to avoid a name collision with checkoutmate's own
+# `api` service on the shared box; worker/scheduler/migrate keep their
+# plain names in both places. That rename is a `com.docker.compose.service`
+# LABEL VALUE change (the service name IS the label value Compose sets),
+# so without this, the Hetzner copy needs its own vector.toml differing in
+# exactly one line.
+#
+# Checked Vector's docs for the PINNED line (0.41.1) rather than assuming:
+# vector.dev/docs/reference/environment_variables/ states interpolation
+# "is disabled by default since v0.57.0" (opt-in via
+# --dangerously-allow-env-var-interpolation from that release on) — which,
+# read literally, means every earlier release, including 0.41.1, has it
+# ENABLED BY DEFAULT, no flag needed. The same page confirms `${VAR}` (with
+# a `:-default` fallback) works inside array/list string values in TOML,
+# the exact shape below, as long as the placeholder is inside a quoted
+# string (it is). Not inferred from this file's own earlier (wrong)
+# landmine comment and not taken on faith from vector.dev's prose alone —
+# the "since v0.57.0" phrasing is itself the version-caveat check this
+# comment exists to record.
+#
+# LOG_SHIPPER_API_SERVICE is unset in docker-compose.logs.yml (this file's
+# local deployment), so it falls back to "api" — today's local behavior,
+# unchanged. Porting this file to Hetzner means setting
+# LOG_SHIPPER_API_SERVICE=ledgerguard-api in that environment's Vector
+# service definition; nothing else in this file needs to differ.
 include_labels = [
-  "com.docker.compose.service=api",
+  "com.docker.compose.service=${LOG_SHIPPER_API_SERVICE:-api}",
   "com.docker.compose.service=worker",
   "com.docker.compose.service=scheduler",
   "com.docker.compose.service=migrate",

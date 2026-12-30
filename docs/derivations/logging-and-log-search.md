@@ -25,6 +25,14 @@ built ones were shaped for, and a reader who stops at ⑭ cannot tell why ② ch
 > further down. ⑮ is on `main` at `bbce19b`; ⑯ is the unmerged one. This was the single
 > most load-bearing status fact in the document and the first line a reader orients on.
 
+> *Updated 2026-12-29 (`3a53721`):* ⑯, ⑰ and ⑱ now each have a second ADD — a **local,
+> laptop-only rehearsal** of the same shape, built and merged to `main`. The Hetzner ADDs
+> described above are exactly as unbuilt as this document already said; nothing below
+> changes that half. What changed is that the WANTs for ⑯-⑱ are now also satisfied by a
+> *different deployment* of the same pieces, on the machine that runs Claude. See the ⚠
+> lines inside each of those three steps and the CONSUMER line, which now has two
+> consumers with different reach instead of one hypothetical one.
+
 ```
 ① WANT: an operator can ask "show me every failure for this app" instead of
         eyeballing a wall of text
@@ -184,6 +192,14 @@ built ones were shaped for, and a reader who stops at ⑭ cannot tell why ② ch
                     actual forcing reason is parity with the zoko-logs stack already
                     run on this machine (docs/LOGS_MCP_SETUP.md:3-8) — operational
                     familiarity and a working MCP server, not a property of ES.
+                  ⚠ Updated 2026-12-29: a SEPARATE local ADD now exists and is merged
+                    to main — the same image (8.15.3), loopback-only bind, auth on,
+                    but 1g/2g heap sized for a laptop running the whole app stack
+                    concurrently, not the Hetzner draft's 512m/1200m sized for a box
+                    shared with checkoutmate (ADR-085).
+                    docker-compose.logs.yml:54-79
+                    The Hetzner service cited above is unaffected by this — still on
+                    feat/logs-mcp-phase1 only, still unmerged.
 
 ⑰ WANT: the log volume cannot fill a disk shared with another product, and the fields
         from ② keep the types they were designed to have
@@ -193,6 +209,14 @@ built ones were shaped for, and a reader who stops at ⑭ cannot tell why ② ch
                   specified in docs/LOGS_MCP_SETUP.md, Phase 2
                   ⚠ Ordering is not cosmetic: index first and dynamic mapping types the
                     fields for you, and correcting it means a reindex.
+                  ⚠ Updated 2026-12-29: a local analogue is built and merged —
+                    scripts/logs-setup-local.sh:31-40 applies the same two-part shape
+                    (ILM delete policy, then the index template) against the loopback
+                    ES from ⑯'s local ADD, run manually by the operator before Vector's
+                    first write. Retention is 7 days, not 15 — chosen for data
+                    relevance on a laptop running code that changes every session, not
+                    for disk pressure (scripts/logs-setup-local.sh:13-22). The Hetzner
+                    ILM/template remain exactly as unbuilt as before.
 
 ⑱ WANT: the operator asks Claude "what happened to this org last Tuesday" and Claude
         answers from the real logs
@@ -211,20 +235,55 @@ built ones were shaped for, and a reader who stops at ⑭ cannot tell why ② ch
                     SSH is forced only by an unstated constraint, "add no new daemon to
                     the shared box". The MCP server itself IS forced by the want: Claude
                     answering from real logs requires some MCP server over the store.
-                  ⚠ Verified absent: no vector config in the tree, no
-                    ~/.local/bin/ledgerguard-logs-mcp, no ~/.config/ledgerguard-logs.
+                  ⚠ Verified absent (Hetzner, still true 2026-12-29): no Hetzner vector
+                    config in the tree, no ~/.local/bin/ledgerguard-logs-mcp, no
+                    ~/.config/ledgerguard-logs. See below — this is no longer true of
+                    the repo tree as a whole, only of the Hetzner-targeted pieces.
+                  ⚠ Updated 2026-12-29: a SEPARATE local ADD exists, built and merged —
+                    deploy/logging/vector.toml (shipper; selects api/worker/scheduler/
+                    migrate by the com.docker.compose.service Docker label rather than
+                    by container name, which resolves this step's own Hetzner-draft
+                    landmine — "a Vector shipper reading the api container's Docker
+                    logs" by name was never going to match on this repo's local compose
+                    project, where every container shares one name prefix — for the
+                    LOCAL deployment only; porting the fix to Hetzner is still open, see
+                    docs/LOGS_MCP_SETUP.md's Local rehearsal section) and
+                    scripts/logs-mcp-local:1-42 (Phase 5 wrapper, no SSH tunnel — ES is
+                    already loopback-local to the same machine running Claude, not a
+                    relaxation of the loopback-only rule). Same MCP server pin,
+                    0.1.1. Neither a container was started nor a key created by that
+                    work — see its own "What could not be verified" section. The
+                    Hetzner shipper/tunnel/MCP registration remain unbuilt.
 
-CONSUMER: today, a human reading `docker compose -f deploy/cohost/docker-compose.cohost.yml
-          logs ledgerguard-api` (ledgerguard-api has no fixed container_name as of the
-          Task 7 multi-instance compose, so a bare `docker logs ledgerguard-api` no
-          longer resolves) — who gets ECS JSON with
-          correlation fields INTERLEAVED with chi's unstructured access lines and any raw
-          panic stacks (centrepiece 6 and 7), and must grep it by hand, because ⑯-⑱ are
-          not running.
-          Once they are: an operator querying Elasticsearch, and Claude answering log
-          questions over MCP through the read-only key. The whole chain's payoff is a
-          filter on one keyword field, request_id, returning one request's complete
-          story — which is why ⑦ and ⑩-⑭ all exist to defend that one field.
+CONSUMER: two consumers, two different reaches. Updated 2026-12-29 — the chain used to
+          have one real consumer and one hypothetical one; it now has one real consumer
+          with two different reaches, which is a different claim and the reason this
+          line was rewritten rather than appended to.
+
+          (a) A human reading `docker compose ... logs <service>` directly. True in
+          BOTH deployments — `docker compose -f deploy/cohost/docker-compose.cohost.yml
+          logs ledgerguard-api` on Hetzner (once a Hetzner host exists again;
+          ledgerguard-api has no fixed container_name as of the Task 7 multi-instance
+          compose, so a bare `docker logs ledgerguard-api` no longer resolves), or
+          `docker compose -f docker-compose.yml -f docker-compose.logs.yml logs api` on
+          a laptop. Either way this reader gets ECS JSON with correlation fields
+          INTERLEAVED with chi's unstructured access lines and any raw panic stacks
+          (centrepiece 6 and 7), and must grep it by hand — true everywhere ⑯-⑱'s store
+          and shipper are not the thing actually being read.
+
+          (b) Claude, querying Elasticsearch over MCP through the read-only key. True
+          LOCAL-ONLY, today, and only once the operator has run the steps in
+          docs/LOGS_MCP_SETUP.md's Local rehearsal section (no container was started,
+          no key created, no MCP server registered by the work that built ⑯-⑱ locally —
+          that is deliberately the operator's own action). Not true for Hetzner at all:
+          there is no host, so there is no store, no shipper, and no MCP path to reach
+          there, full stop — this is not "built but not running", it is "does not
+          exist."
+
+          The whole chain's payoff — a filter on one keyword field, request_id,
+          returning one request's complete story, which is why ⑦ and ⑩-⑭ all exist to
+          defend that one field — is realised for consumer (b) once those local operator
+          steps are run. It remains entirely theoretical for Hetzner.
 ```
 
 ## Where request_id stops — nine places correlation breaks
@@ -488,6 +547,13 @@ decisions look inevitable.*
 | ⑯ | Elasticsearch | Loki, ClickHouse, logrotate + off-box copy | Parity with the `zoko-logs` stack already running on this machine — familiarity + a working MCP server — **ADR-051** |
 | ⑱ | Vector; SSH tunnel | Filebeat / Fluent Bit / Promtail; Tailscale / WireGuard | Same parity reason; tunnel forced by "add no new daemon to the shared box" — **ADR-051** |
 
+*Updated 2026-12-29:* the local rehearsal's analogue of ⑱ (`scripts/logs-mcp-local`)
+skips the SSH tunnel deliberately, not as a relaxation of the loopback-only rule —
+ES is already bound to `127.0.0.1` on the same machine that runs Claude, so there is
+no network hop for a tunnel to secure. The tunnel is still the right call for Hetzner,
+where ES and the MCP client are on different hosts. Recorded as **ADR-085**, which also
+records the broader local-first decision this whole update is about.
+
 Genuinely forced, by contrast: ⑥, ⑦, ⑩, ⑪ and ⑬ (nothing but a payload field carries an id
 across a queue) and ⑰'s ordering (forced by how ES dynamic mapping works).
 
@@ -569,7 +635,14 @@ discovering them mid-incident.
   also logs `firebase_uid`), and `infrastructure/external/email_noop.go:21`
   (`zap.String("to", msg.To)`). Combined with the index-not-tenant scoping above, shipping
   ⑱ as specified turns the log store into a searchable email index. Decide before it ships.
-- **Any of ⑯-⑱ working.** Repeated here because the chain reads as a finished system and
-  is not: there is no log store running, nothing shipping to one, and no MCP connection.
-  What exists today is well-structured JSON going to `docker logs` on a host that is
-  itself currently down.
+  *Updated 2026-12-29:* this stopped being hypothetical for "ships" the moment the local
+  rehearsal merged. Once an operator runs the steps in docs/LOGS_MCP_SETUP.md's Local
+  rehearsal section, those three sites' output becomes searchable in a real ES index on
+  this machine today — not in some future Hetzner store. Nothing about the local build
+  reviews or redacts them first.
+- **Any of ⑯-⑱ working, on Hetzner.** There is no Hetzner log store running, nothing
+  shipping to one there, and no MCP connection to it — because there is no Hetzner host
+  at all right now. *Updated 2026-12-29:* this is no longer true of the whole chain.
+  Locally, ⑯-⑱ are now built and merged (`3a53721`) and are one set of manual operator
+  steps away from actually running — see the CONSUMER line above for exactly what that
+  local build does and does not prove by itself.

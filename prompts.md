@@ -3067,3 +3067,66 @@ selection isn't just the safer choice but the only one that works here.)
 - `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green —
   1750 `=== RUN` lines (baseline 1748, +2), 0 failures. No container started (`config`
   only), no secret created, no MCP registration run, no Claude config touched.
+
+### [2026-12-30] Logging docs refresh — bring derivation, diagram, ADR, TAD up to the local rehearsal
+
+**Original:**
+> Bring the logging system's documentation and diagram up to what the code now does.
+> `3a53721` built the previously-unbuilt half of the logging system, for the laptop only
+> (Elasticsearch + Vector + a read-only MCP access path). The Hetzner version is still
+> unbuilt. Update `docs/derivations/logging-and-log-search.md`, `docs/LOGS_MCP_ACTORS.puml`,
+> an ADR in `DECISIONS.md`, and `TAD.md`'s observability section — plus check whether
+> Vector's env-var interpolation can remove the one hardcoded mismatch
+> (`deploy/logging/vector.toml`'s `api` label vs. cohost's `ledgerguard-api`) forcing a
+> second config for Hetzner. Documentation and diagrams only; no SSH, no `docker` beyond
+> `config`, no live DB/Redis, no containers started; verify with
+> `go build ./... && go vet ./... && go test ./... -count=1`.
+
+**Improved:**
+> Read `3a53721` and the "Local rehearsal" section of `docs/LOGS_MCP_SETUP.md` as ground
+> truth (not this prompt's summary) before editing anything. In the derivation, follow the
+> `derivations` skill's update rules for an existing chain — dated lines, not silent
+> rewrites — at steps ⑯/⑰/⑱ and the choice table, and rewrite the `CONSUMER:` line to name
+> two consumers (a human reading container logs, true in both deployments; Claude over MCP,
+> true local-only and only after manual operator steps) rather than one real and one
+> hypothetical. Run `scripts/verify-citations.sh` on the file afterwards, read its own
+> printed limit, and spot-check load-bearing new citations by eye — including the `.sh`
+> files the script's extension filter skips. Update `docs/LOGS_MCP_ACTORS.puml` to show
+> both deployments and which is built, using a stereotype/border distinction that survives
+> the file's `skinparam monochrome true`, and actually render it
+> (`plantuml -tsvg`, zero errors) rather than only `-checkonly`. Check the last ADR number
+> in `DECISIONS.md` before assigning a new one (a duplicate has cost a renumbering before).
+> For the Vector question, check the documentation for the *pinned* version (0.41.1) before
+> assuming interpolation is supported or safe by default, the way the previous task checked
+> `include_containers`' matching semantics against the docs and the source rather than
+> assuming. Update `IMPLEMENTATION_LOG.md`, `verification.md`, and this file; commit
+> `docs:`, no attribution trailers.
+
+**Result:**
+- `docs/derivations/logging-and-log-search.md` — dated 2026-12-29 lines at ⑯/⑰/⑱ and the
+  choice table recording the local ADDs alongside the still-unbuilt Hetzner ones; rewrote
+  `CONSUMER:`; updated "What this does not include" (PII exposure is no longer hypothetical
+  for "ships"; ⑯-⑱ working is now true locally, not at all for Hetzner).
+  `scripts/verify-citations.sh` run; the one new citation (`docker-compose.logs.yml:54-79`)
+  resolves `ok`.
+- `docs/LOGS_MCP_ACTORS.puml` — now shows a built `LOCAL` package (solid border) and an
+  unbuilt `HETZNER` package (dashed border, via a `skinparam package<<unbuilt>>` rule),
+  each with the real api/worker/scheduler/migrate role split feeding Vector by the
+  `com.docker.compose.service` label. Rendered with `plantuml -tsvg`, zero errors; the SVG
+  itself was not committed.
+- `DECISIONS.md` — **ADR-085**: "Logs-over-MCP — build the local rehearsal first, not the
+  Hetzner target," recording the local-first rationale, what's deliberately different
+  (heap, retention, no SSH tunnel, no `container_name`), and the Hetzner port-over steps.
+- `TAD.md` §12 Observability — rewritten to describe the pipeline as built, with the
+  local/Hetzner split named explicitly and cross-referenced to the diagram and ADR-085.
+- `deploy/logging/vector.toml` — confirmed (fetched `vector.dev`'s environment-variables
+  reference page directly) that interpolation is the always-on default for every Vector
+  release before v0.57.0, including the pinned 0.41.1, and that `${VAR:-default}` works
+  inside quoted TOML array strings. Changed the one mismatched `include_labels` entry to
+  `"com.docker.compose.service=${LOG_SHIPPER_API_SERVICE:-api}"` (defaults to today's local
+  value, so local behavior is unchanged) — one file now serves both deployments once Hetzner
+  sets that one env var, instead of needing a second copy.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green — 1750
+  `=== RUN` lines (unchanged baseline — no Go code touched), 0 failures. No SSH, no `docker`
+  beyond `config`, no container started, no live DB/Redis.
+- `IMPLEMENTATION_LOG.md`, `verification.md` (this task's entries) updated.

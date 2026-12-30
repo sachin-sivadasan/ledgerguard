@@ -627,9 +627,41 @@ retrier := retry.New(
 ## 12. Observability
 
 ### Logging
-- **Format:** Structured JSON
-- **Levels:** DEBUG, INFO, WARN, ERROR
-- **Fields:** request_id, workspace_id, user_id, duration
+- **Format:** Structured JSON, ECS-shaped (`@timestamp`, `log.level`, `message`,
+  `service.name`/`service.version`) — zap v1.27.0 + the `go.elastic.co/ecszap` v1.0.2
+  encoder (`internal/infrastructure/logging`), chosen so field names match the
+  Elasticsearch index template directly (ADR-050).
+- **Levels:** DEBUG, INFO, WARN, ERROR — read from `LOG_LEVEL` at boot; an unparseable
+  level warns loudly rather than silently falling back to info.
+- **Correlation fields:** `request_id` (HTTP edge, propagated onto async job payloads
+  across the Redis queue boundary), `org_id` + `user_id` (after org authorization),
+  `app_id` + `job_id` (sync jobs). Not every line carries all of them, and some lines
+  (chi's own access log, panics, the domain layer's four stdlib `log.Printf` sites)
+  carry none by construction — see `docs/derivations/logging-and-log-search.md`
+  ("Where request_id stops") for the full, audited list of where correlation breaks
+  and why.
+- **Store + search — two deployments, only one of them running:**
+  - **Local (laptop), BUILT and merged (`3a53721`):** `docker-compose.logs.yml` brings
+    up a single-node Elasticsearch 8.15.3 (loopback-only, `profiles: [logs]`
+    opt-in) and a Vector 0.41.1 shipper (`deploy/logging/vector.toml`) that tails
+    api/worker/scheduler/migrate's Docker stdout — selected by the
+    `com.docker.compose.service` label, not container name, because this repo's local
+    compose project gives every container the same name prefix. Access is
+    `@elastic/mcp-server-elasticsearch@0.1.1` over `scripts/logs-mcp-local`, no SSH
+    tunnel needed (ES is already loopback-local to the machine running Claude).
+    Retention: 7-day ILM. Gated behind manual operator steps (API key creation, MCP
+    registration) documented in `docs/LOGS_MCP_SETUP.md`'s "Local rehearsal" section
+    — no container has been started and no secret created as part of building it.
+  - **Hetzner (the actual target), NOT BUILT:** the equivalent ES service exists only
+    on an unmerged branch (PR #108, open since 2026-09-27); no Vector config, shipper,
+    SSH tunnel, or MCP registration exist for it. The host it targeted was lost the
+    same day the branch was written (`docs/DISASTER_RECOVERY.md`); rebuilding it is a
+    later step of the recovery plan, not something this logging work depends on or
+    advances. Until then, the only way to read Hetzner logs is `docker compose -f
+    deploy/cohost/docker-compose.cohost.yml logs <service>` by hand.
+  - See `docs/LOGS_MCP_ACTORS.puml` for both deployments drawn side by side, and
+    `DECISIONS.md` ADR-050/051 (the stack choice) and ADR-085 (why local-first, and
+    what changes to port the fix to Hetzner).
 
 ### Metrics
 - **Built (phase 2 Task 8):** Prometheus `/metrics`, internal-key gated,

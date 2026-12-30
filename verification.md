@@ -2209,3 +2209,58 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `config`). No secret created. No MCP registration run, no Claude config
       touched.
 - [x] No attribution/session trailers added to any file or commit message.
+
+---
+
+## Plan: Logging docs refresh — derivation, diagram, ADR, TAD up to the local rehearsal
+**Date:** 2026-12-30
+
+- [x] Read `3a53721` (`git show --stat` + the touched files) and
+      `docs/LOGS_MCP_SETUP.md`'s "Local rehearsal" section before writing anything, per
+      the task's explicit instruction not to take its own summary as ground truth.
+- [x] `docs/derivations/logging-and-log-search.md` updated per the `derivations` skill's
+      rules for an existing chain: dated lines added at ⑯, ⑰, ⑱ and the choice table
+      rather than silent rewrites; the `CONSUMER:` line rewritten (not appended to) because
+      it now makes a different claim — two consumers with different reach, not one real
+      and one hypothetical.
+- [x] `scripts/verify-citations.sh docs/derivations/logging-and-log-search.md` run after
+      editing. `git diff` of the file shows exactly one new `file:line` citation
+      introduced by this task — `docker-compose.logs.yml:54-79` — which the script
+      resolves to `ok` (`elasticsearch:`). Read the script's own printed limit ("'ok' only
+      means the line holds code") and spot-checked the load-bearing new lines by eye
+      (`docker-compose.logs.yml:54-79`, `scripts/logs-setup-local.sh:31-40` and `:13-22`,
+      `scripts/logs-mcp-local:1-42` — the latter three are `.sh` files, which the script's
+      own extension filter (`go|sql|yml|yaml|puml|md`) does not check, so they were
+      verified by hand instead of by the tool). Pre-existing SUSPECT/MISSING lines in the
+      file were not introduced by this diff and are out of scope.
+- [x] `docs/LOGS_MCP_ACTORS.puml` updated to show both deployments (local built, Hetzner
+      not) and the post-role-split api/worker/scheduler/migrate shape, keeping
+      `skinparam monochrome true`. Rendered with `/opt/homebrew/bin/plantuml -tsvg` —
+      zero errors. The generated `.svg` was deleted after rendering (verification
+      artifact only; no other `.puml` in this repo has a tracked `.svg`).
+- [x] `DECISIONS.md` — checked the last ADR number (`## ADR-084`) before adding
+      **ADR-085**, to avoid the duplicate-ADR-number renumbering this repo has already
+      paid for once.
+- [x] `TAD.md` §12 Observability rewritten to name the actual logger (zap/ecszap), the
+      correlation fields, and the local/Hetzner split, cross-referencing the diagram and
+      ADR-085.
+- [x] Checked Vector 0.41.1's own documentation for environment variable interpolation
+      before relying on it (not assumed): fetched
+      `vector.dev/docs/reference/environment_variables/`, which states interpolation "is
+      disabled by default since v0.57.0" — read literally, enabled by default in every
+      earlier release including the pinned 0.41.1 — and confirmed `${VAR:-default}`
+      syntax works inside quoted TOML array string values. Changed
+      `deploy/logging/vector.toml`'s one mismatched `include_labels` entry to
+      `"com.docker.compose.service=${LOG_SHIPPER_API_SERVICE:-api}"`, defaulting to
+      today's local value so local behavior is unchanged.
+- [x] `docker compose -f docker-compose.logs.yml config` (with `ES_WRITER_PASS` set) still
+      parses cleanly after the `vector.toml` change.
+- [x] `python3 -c "import tomllib; tomllib.load(open('deploy/logging/vector.toml','rb'))"`
+      — still valid TOML after the change.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green,
+      1750 `=== RUN` lines (unchanged from the `3a53721` baseline — no Go code touched),
+      0 failures.
+- [x] No SSH, no `docker` beyond `config`, no live database or Redis, no container
+      started — scope held throughout.
+- [x] `IMPLEMENTATION_LOG.md`, `verification.md` (this entry), `prompts.md` updated.
+- [x] No attribution/session trailers added to any file or commit message.

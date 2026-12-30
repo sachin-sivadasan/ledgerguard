@@ -10,6 +10,17 @@ class AppSyncState {
   final DateTime? lastSyncAt;
   final String? error;
 
+  /// The terminal status of the most recently finished job this provider has
+  /// seen for this app — 'completed', 'failed', 'cancelled' or
+  /// 'partial_failure' — or null while syncing or before any job has run.
+  ///
+  /// Carries the F37 fix: without this, "not currently syncing" was the only
+  /// signal a watching screen had, so success, failure, cancellation and
+  /// partial failure all rendered identically (nothing). It reflects the
+  /// latest poll only — it is not "seen/dismissed" state — so it clears the
+  /// moment a new sync starts or a newer job supersedes it.
+  final String? outcome;
+
   const AppSyncState({
     this.isSyncing = false,
     this.message,
@@ -17,6 +28,7 @@ class AppSyncState {
     this.jobId,
     this.lastSyncAt,
     this.error,
+    this.outcome,
   });
 
   static const idle = AppSyncState();
@@ -66,15 +78,30 @@ class SyncStatusProvider extends ChangeNotifier {
 
       for (final appId in _watchedAppIds) {
         try {
-          final jobs = await _service.getActiveSyncJobs(appId);
-          final sel = SyncProgressSelection.from(jobs);
+          final jobs = await _service.getRecentSyncJobs(appId);
+          final activeJobs = jobs.where((j) => j.isActive).toList();
+          final sel = SyncProgressSelection.from(activeJobs);
           if (sel != null) {
             newStates[appId] = AppSyncState(
               isSyncing: true,
-              message: sel.lead.message ??
-                  _waveMessage(sel.lead.jobType ?? sel.lead.currentWave),
+              message: sel.lead.message ?? _waveMessage(sel.lead.jobType),
               progress: sel.lead.progress,
               jobId: sel.cancelTarget.id,
+            );
+          } else {
+            // Nothing active: the most recent job (if any) tells us how the
+            // last sync actually ended (F37) — completed, failed, cancelled
+            // or partial_failure — rather than reporting a bare absence.
+            final prev = _appStates[appId];
+            SyncJob? latest;
+            for (final j in jobs) {
+              if (latest == null || j.createdAt.isAfter(latest.createdAt)) {
+                latest = j;
+              }
+            }
+            newStates[appId] = AppSyncState(
+              outcome: latest?.status,
+              lastSyncAt: latest?.completedAt ?? prev?.lastSyncAt,
             );
           }
         } catch (e) {
@@ -82,7 +109,8 @@ class SyncStatusProvider extends ChangeNotifier {
         }
       }
 
-      // For watched apps with no active job, preserve lastSyncAt or go idle
+      // Watched apps this poll never heard about at all (e.g. the request
+      // failed) keep their previous lastSyncAt instead of going blank.
       for (final appId in _watchedAppIds) {
         if (!newStates.containsKey(appId)) {
           final prev = _appStates[appId];

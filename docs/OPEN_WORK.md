@@ -19,7 +19,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (47: 35 OPEN, 12 PARTIAL)
+## 1. Findings still open or partially fixed (41: 29 OPEN, 12 PARTIAL)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -27,7 +27,13 @@ now reflected as 🔴/🟡/✅/⚪ tags in that file itself. Every row below lin
 full finding by ID — look it up in `docs/DERIVATION_FINDINGS.md` (Ctrl-F the ID) for
 the file/line evidence; this table only gives the one-line "what's wrong now."
 
-### 1a. User-visible — a developer using the product sees this (24)
+F36, F37, F38, F48, F49 and F50 — Task 1 of
+`docs/superpowers/plans/2026-12-30-user-visible-defects.md` ("the sync lifecycle the
+user actually watches") — were fixed 2026-12-30 and moved out of this section; their
+Status cells and fix evidence are now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED**
+2026-12-30, Task 1).
+
+### 1a. User-visible — a developer using the product sees this (18)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -45,12 +51,6 @@ the file/line evidence; this table only gives the one-line "what's wrong now."
 | F67 | 🔴 OPEN | `TaxOnFeesCents` has no writer anywhere — every "tax on fees" figure shown is a hardcoded zero. |
 | F68 | 🔴 OPEN | The Ledger Reconciliation "reconciled" check is tautological by construction (`ProcessingFeeCents` is defined as the remainder it's checked against) — it cannot fail. |
 | F35 | 🔴 OPEN | No "as of" / freshness date on any KPI or report — a 3-day-old snapshot looks identical to a fresh one. |
-| F36 | 🔴 OPEN | The sync job list endpoint never emits `current_wave`/`progress_pct`, so the client's progress UI can't show real wave progress. |
-| F37 | 🔴 OPEN | "Finished" is an absence, not an event on the client — completed/failed/cancelled/partial-failure are indistinguishable while watching a sync. |
-| F38 | 🔴 OPEN | The client reads `json['id']` from a sync-job response keyed `job_id` — **the Cancel button 400s** in that window. |
-| F48 | 🔴 OPEN | The sync-finishes auto-reload can never fire (a guard requires a timestamp that the same code path nulls first) — user must pull-to-refresh. |
-| F49 | 🔴 OPEN | **The sync badge is always green** — it reads `last_sync_at`/`sync_status`, neither of which any endpoint emits; it silently defaults to "synced." |
-| F50 | 🔴 OPEN | **A screen silently reverts to a different app** — one provider's chip writes the selected app, a different provider's gate reads it; after a 2-minute window the visible data flips back. |
 | F57 | 🟡 PARTIAL | A backend 503 on 24 of 25 report screens still shows a false "Retrying automatically…" message with no real timer (only the dashboard screen has one and renders the real-outage widget). |
 | F58 | 🔴 OPEN | The Ledger Reconciliation report silently drops a month whose transaction query failed — the one report whose job is proving the money ties out reads "clean" over fewer rows. |
 | F62 | 🔴 OPEN | The Activation report's date-range picker is inert — the query params are sent and never read by the handler. |

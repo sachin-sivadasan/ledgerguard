@@ -2324,3 +2324,72 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       throughout; only `git`, file reads/edits, and `go build/vet/test` were used.
 - [x] `IMPLEMENTATION_LOG.md`, `verification.md` (this entry), `prompts.md` updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Fix: sync lifecycle (F38, F49, F37, F48, F36, F50 — user-visible-defects Task 1, 2026-12-30)
+
+- [x] Verified each finding against current code before changing anything (line
+      numbers in the plan/audit had drifted, but all six still reproduced as
+      described):
+      - F38: `EnqueueSync` responded `job_id`; `SyncJob.fromJson` reads `json['id']`.
+      - F49: `app_model.dart` defaulted `syncStatus`/`lastSyncAt` to `'synced'`/null;
+        `grep -rn "sync_status\|last_sync_at"` across `backend/internal` found zero
+        writers before this change.
+      - F37: `SyncStatusService.getActiveSyncJobs` queried `status: 'processing'`
+        server-side — a finished job (any terminal status) vanished from the response
+        entirely, not just from `isSyncing`.
+      - F48: confirmed by reading the guard, not just the comment —
+        `_onSyncStatusChanged` sets `_lastLoadedAt = null`; `_evaluateAndLoad`'s
+        `isStale` disjunct is `_lastLoadedAt != null && ...`, so nulling it sets that
+        disjunct to **false**, and with `_lastLoadedAppId` still non-null and no app
+        change, every disjunct is false — no reload.
+      - F36: `grep -rn "current_wave\|progress_pct" backend/internal` (excluding
+        `_test.go`) — zero hits outside tests. Confirmed there genuinely is no backend
+        representation to wire up, not merely an unwired one.
+      - F50: traced both reads — `dashboard_screen.dart`'s chip calls
+        `DashboardProvider.setSelectedApp`; `data_loading_mixin.dart`'s
+        `_evaluateAndLoad` reads `AppsProvider.selectedAppId` and calls
+        `loadData(currentAppId)` unconditionally on a stale/sync-finish tick, which
+        Dashboard's `loadData` forwarded straight into `setSelectedApp`.
+- [x] F49/F37/F36 settled server+client together, per the plan's explicit warning:
+      added the `ListApps` writer (`appSyncStatus`, `SetSyncJobRepo`) before loosening
+      the client default; broadened `getRecentSyncJobs` (server-reachable data) before
+      adding the `outcome` field that reads it; and for F36, verified there was no
+      cheap path to Redis-overlay wave data from the list endpoint before deciding to
+      remove the dead fields rather than invent a writer — recorded as "stop
+      pretending" in `docs/DERIVATION_FINDINGS.md`.
+- [x] F50 ownership decision made explicitly, not left implicit in the diff:
+      `DashboardProvider` keeps "selected app" (it has an "All Apps" state
+      `AppsProvider` cannot express); `DataLoadingMixin` gained
+      `lastLoadWasAppSwitch` so the screen can tell a real switch from a
+      refresh-in-place. No sync was added between the two providers — confirmed by
+      re-reading the diff for exactly that anti-pattern before committing.
+- [x] Required mutations run, each confirmed failing with the right symptom, then
+      reverted and confirmed `git status --porcelain` clean before moving on:
+      1. F38 key reverted to `job_id`-only →
+         `TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads` failed naming the
+         missing `"id"` key, not something incidental.
+      2. F49 server-side writer block removed from `ListApps` →
+         `TestAppHandler_ListApps_SyncStatus` and `_SyncStatusNeverSynced` both failed
+         naming `sync_status` directly (`sync_status = "", want "synced"` /
+         `"failed"` / `"never"`) — proves the test covers the server half.
+      3. F48's `_forceReload` reverted to the original `_lastLoadedAt = null` →
+         `data_loading_mixin_sync_finish_test.dart` failed (`Expected: <2> Actual:
+         <1>` — the post-sync reload never ran).
+      4. (Extra, not in the required three but matching the same discipline) F50's
+         `loadData` reverted to unconditional `setSelectedApp(appId)` →
+         `dashboard_app_filter_survives_staleness_test.dart` failed with the exact
+         revert (`Expected: app2, Actual: app1`).
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green (every package `ok`, including the three new/updated test files).
+- [x] `flutter analyze && flutter test` from `frontend-flutter/` — `flutter analyze`:
+      "No issues found!"; `flutter test`: 197 passed, 1 pre-existing skip, 0 failures.
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`/`t.Fatalf`.
+- [x] No HTTP status code or `error.message` changed anywhere in this diff (grep of
+      the diff for `apierror.WriteStatus` calls: none added, none modified).
+- [x] No SSH, no `docker`, no live database or Redis — local source and `go`/
+      `flutter` test runs only.
+- [x] `docs/OPEN_WORK.md` (§1a, six rows moved out, header counts updated),
+      `docs/DERIVATION_FINDINGS.md` (six Status cells flipped to ✅ FIXED with
+      evidence), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this
+      entry) all updated.
+- [x] No attribution/session trailers added to any file or the commit message.

@@ -31,7 +31,7 @@ class ShopifyApp {
     required this.avgRating,
     this.revenueShareTier = 0.80,
     this.lastSyncAt,
-    this.syncStatus = 'synced',
+    this.syncStatus = 'never',
     this.isDemo = false,
   });
 
@@ -47,7 +47,11 @@ class ShopifyApp {
       lastSyncAt: json['last_sync_at'] != null
           ? DateTime.tryParse(json['last_sync_at'].toString())
           : null,
-      syncStatus: json['sync_status'] as String? ?? 'synced',
+      // ListApps now populates both keys from the latest full_sync job
+      // (F49). 'never' — not 'synced' — is the honest default for the rare
+      // case the key is absent (an older server, or the repo unwired): an
+      // unknown sync state must not render as the green "all good" badge.
+      syncStatus: json['sync_status'] as String? ?? 'never',
       // Absent means not a demo app. Defaulting to false is the safe direction:
       // an unlabelled real app is correct, an unlabelled DEMO app is the bug.
       isDemo: json['is_demo'] as bool? ?? false,

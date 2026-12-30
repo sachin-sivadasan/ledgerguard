@@ -43,7 +43,18 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   @override
   void loadData(String appId) {
-    context.read<DashboardProvider>().setSelectedApp(appId);
+    final dp = context.read<DashboardProvider>();
+    // DashboardProvider owns its own app selection here (it offers an "All
+    // Apps" view AppsProvider has no concept of), so only a real app switch —
+    // signalled by lastLoadWasAppSwitch — should overwrite it. A staleness or
+    // sync-finish reload refreshes whatever this screen is already showing
+    // instead of silently reverting a chip pick back to the global app
+    // (F50).
+    if (lastLoadWasAppSwitch) {
+      dp.setSelectedApp(appId);
+    } else {
+      dp.refreshSelected();
+    }
   }
 
   @override

@@ -52,10 +52,17 @@ type AppHandler struct {
 	syncTrigger   SyncTrigger
 	tracker       domainservice.EventTracker
 	auditor       AppActivityAuditor
+	syncJobRepo   repository.SyncJobRepository
 }
 
 // SetAuditor supplies the activity audit sink.
 func (h *AppHandler) SetAuditor(a AppActivityAuditor) { h.auditor = a }
+
+// SetSyncJobRepo supplies the sync job repository used by ListApps to
+// populate sync_status/last_sync_at (F49). Optional, like the other
+// late-wired collaborators on this handler: nil-safe, and ListApps omits
+// both keys rather than guessing when it is unset.
+func (h *AppHandler) SetSyncJobRepo(r repository.SyncJobRepository) { h.syncJobRepo = r }
 
 // SetSyncTrigger sets the sync trigger for auto-syncing on app selection
 func (h *AppHandler) SetSyncTrigger(st SyncTrigger) {
@@ -288,7 +295,7 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 		// This ID can be used directly with other endpoints like /apps/{id}/subscriptions
 		appID := extractNumericAppID(app.PartnerAppID)
 
-		appResponses[i] = map[string]interface{}{
+		resp := map[string]interface{}{
 			"id":                 appID,
 			"uuid":               app.ID.String(),
 			"name":               app.Name,
@@ -300,12 +307,57 @@ func (h *AppHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 			"created_at":         app.CreatedAt,
 			"updated_at":         app.UpdatedAt,
 		}
+
+		// sync_status / last_sync_at (F49): the Flutter client defaults these
+		// to 'synced' / null when absent, which is why the sync badge was
+		// always green — no endpoint emitted either key. Populated here from
+		// the latest full_sync job per app; omitted (not defaulted) when the
+		// repo isn't wired, so the client's own default stays visibly honest
+		// about "we don't know" rather than this handler inventing a value.
+		if h.syncJobRepo != nil {
+			syncStatus, lastSyncAt := appSyncStatus(r.Context(), h.syncJobRepo, app.ID)
+			resp["sync_status"] = syncStatus
+			if lastSyncAt != nil {
+				resp["last_sync_at"] = *lastSyncAt
+			}
+		}
+
+		appResponses[i] = resp
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"apps": appResponses,
 	})
+}
+
+// appSyncStatus derives ListApps' sync_status/last_sync_at from the app's
+// most recent full_sync job (F49).
+//
+// sync_status is "synced" only when that latest job completed; otherwise it
+// is the job's own status string ("pending", "processing", "failed",
+// "cancelled", "partial_failure") or "never" if no full_sync has ever run —
+// never a default that invents health the server hasn't observed.
+// last_sync_at is the completion time of the most recent job that actually
+// completed, which can be older than "now" even while the latest job is
+// failed/processing — that is the point: it answers "when did data here last
+// actually update," not "when did we last try."
+func appSyncStatus(ctx context.Context, repo repository.SyncJobRepository, appID uuid.UUID) (string, *time.Time) {
+	var lastSyncAt *time.Time
+	if completed, _, err := repo.ListByAppID(ctx, appID, string(entity.SyncJobStatusCompleted), entity.SyncJobTypeFullSync, 1, 0); err == nil && len(completed) > 0 {
+		lastSyncAt = completed[0].CompletedAt
+	}
+
+	latest, _, err := repo.ListByAppID(ctx, appID, "", entity.SyncJobTypeFullSync, 1, 0)
+	if err != nil || len(latest) == 0 {
+		return "never", lastSyncAt
+	}
+
+	job := latest[0]
+	if job.Status == entity.SyncJobStatusCompleted {
+		return "synced", lastSyncAt
+	}
+	return string(job.Status), lastSyncAt
 }
 
 // extractNumericAppID extracts the numeric ID from a Shopify GID

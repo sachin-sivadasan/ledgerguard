@@ -411,6 +411,12 @@ func run() error {
 	if partnerRepo != nil && appRepo != nil && encryptor != nil {
 		appHandler = handler.NewAppHandler(partnerClient, partnerRepo, appRepo, encryptor)
 		appHandler.SetTracker(tracker)
+		if syncJobRepo != nil {
+			// Populates sync_status/last_sync_at on ListApps from the latest
+			// full_sync job per app (F49) — without this, the Flutter client's
+			// defaults ('synced' / null) make the badge always green.
+			appHandler.SetSyncJobRepo(syncJobRepo)
+		}
 		zap.L().Info("App handler initialized with Partner client")
 	}
 

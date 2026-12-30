@@ -125,14 +125,21 @@ func (h *QueueSyncHandler) EnqueueSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every other sync-job response (GetJobStatus, ListJobs) goes through
+	// jobToJSON, keyed "id". This one used to hand-roll its own map keyed
+	// "job_id" instead — the one field the client actually reads
+	// (SyncJob.fromJson parses json['id']) was never in it, so
+	// job.id became the string "null" and Cancel posted to
+	// /sync/jobs/null/cancel, which 400s (F38). jobToJSON is additive here:
+	// "job_id" is kept for any existing non-Flutter caller relying on it, and
+	// everything jobToJSON emits (including "id") is new, never removed.
+	response := jobToJSON(job)
+	response["job_id"] = job.ID.String()
+	response["message"] = "Sync job enqueued"
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"job_id":   job.ID.String(),
-		"job_type": job.JobType,
-		"status":   string(job.Status),
-		"message":  "Sync job enqueued",
-	})
+	json.NewEncoder(w).Encode(response)
 }
 
 // GetJobStatus returns a job's current status

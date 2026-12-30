@@ -185,12 +185,7 @@ class _AppCardWithSync extends StatelessWidget {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      LgBadge(
-                        label: app.syncStatus == 'synced' ? 'Synced' : 'Pending',
-                        tone: app.syncStatus == 'synced'
-                            ? BadgeTone.success
-                            : BadgeTone.warning,
-                      ),
+                      _syncOutcomeBadge(syncState.outcome, app.syncStatus),
                       if (app.lastSyncAt != null) ...[
                         const SizedBox(height: LgSpacing.s100),
                         Text(
@@ -306,6 +301,31 @@ class _AppCardWithSync extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// The badge for an app that is not currently syncing.
+  ///
+  /// [outcome] is the most recent job's terminal status from
+  /// [SyncStatusProvider] (F37) — 'completed', 'failed', 'cancelled',
+  /// 'partial_failure', or null if the poller hasn't seen a job yet. A real
+  /// failure/cancellation takes priority over [syncStatus] (the server's
+  /// last-COMPLETED-sync summary, F49): otherwise a failed sync would still
+  /// show the green badge from the last time a sync actually succeeded.
+  LgBadge _syncOutcomeBadge(String? outcome, String syncStatus) {
+    switch (outcome) {
+      case 'failed':
+        return const LgBadge(label: 'Sync failed', tone: BadgeTone.critical);
+      case 'cancelled':
+        return const LgBadge(label: 'Cancelled', tone: BadgeTone.warning);
+      case 'partial_failure':
+        return const LgBadge(
+            label: 'Partially synced', tone: BadgeTone.warning);
+      default:
+        return LgBadge(
+          label: syncStatus == 'synced' ? 'Synced' : 'Pending',
+          tone: syncStatus == 'synced' ? BadgeTone.success : BadgeTone.warning,
+        );
+    }
   }
 
   String _formatSyncTime(DateTime syncAt) {

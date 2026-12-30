@@ -2302,3 +2302,47 @@ New scenarios covered: a local role service declaring `container_name` (blocks
 `--scale`), a local role service skipping `depends_on: migrate`, a local role
 service omitting `ROLE` (silently defaults to the most-privileged role). All three
 are regression-tested by the mutation+revert cycle recorded in `verification.md`.
+
+## Sync lifecycle: F38, F49, F37, F48, F36, F50 (user-visible-defects Task 1, 2026-12-30)
+
+**Backend** (`backend/internal/interfaces/http/handler/queue_sync_test.go`,
+`app_test.go`), stdlib assertions:
+- `TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads` (F38) — `EnqueueSync`'s
+  response carries an `"id"` key matching the created job (not just `"job_id"`), and
+  it is never the literal string `"null"`. Mutation: revert the response to the old
+  `job_id`-only map → fails naming the missing `"id"` key.
+- `TestAppHandler_ListApps_SyncStatus` (F49) — a completed `full_sync` job yields
+  `sync_status: "synced"` and a non-empty `last_sync_at`; a later failed job flips
+  `sync_status` to `"failed"` while `last_sync_at` still reports the last
+  *successful* sync, not blank. Mutation: remove the `ListApps` writer block → fails
+  naming `sync_status` on every assertion.
+- `TestAppHandler_ListApps_SyncStatusNeverSynced` (F49) — an app with no `full_sync`
+  job ever reports `"never"`, not `"synced"`, with `last_sync_at` absent.
+- `mockSyncJobRepoForHandler.ListByAppID` was extended to actually filter by
+  status/job_type and sort by `created_at` DESC (previously ignored both filters) —
+  needed so the F49 tests exercise the real filtering/ordering logic, not a mock that
+  returns everything regardless of query.
+
+**Frontend** (`frontend-flutter/test/`), `flutter test`:
+- `services/sync_job_progress_test.dart` (F36) — updated: a job with no item counts
+  (and an unknown `progress_pct`/`current_wave` payload) now yields progress `0.0`
+  via the real signal only, pinning that the dead fallback field is gone rather than
+  silently reachable.
+- `providers/sync_status_provider_test.dart` (F37, new) — a failed/cancelled/
+  completed job with nothing active surfaces as `AppSyncState.outcome`, not a bare
+  idle state; an active job alongside an older finished one still reports
+  `isSyncing` with no outcome.
+- `widgets/data_loading_mixin_sync_finish_test.dart` (F48, new) — a sync transitioning
+  from active to finished triggers an immediate `loadData` call on the watching
+  screen, not just a loop iteration. Mutation: restore
+  `_lastLoadedAt = null` in `_onSyncStatusChanged` → fails (`Expected: <2> Actual:
+  <1>`).
+- `widgets/dashboard_app_filter_survives_staleness_test.dart` (F50, new) — after the
+  user picks a different app via the Dashboard's own chip, a sync-finish reload
+  (the same transition DataLoadingMixin reacts to) refreshes metrics for that chosen
+  app rather than reverting the selection to the globally selected app. Mutation:
+  revert `DashboardScreen.loadData` to unconditional `setSelectedApp(appId)` → fails
+  with the exact revert (`Expected: app2, Actual: app1`).
+
+Full verification run: `verification.md` → "Fix: sync lifecycle (F38, F49, F37, F48,
+F36, F50 — user-visible-defects Task 1, 2026-12-30)".

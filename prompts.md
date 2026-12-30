@@ -3163,3 +3163,63 @@ selection isn't just the safer choice but the only one that works here.)
 - `IMPLEMENTATION_LOG.md`, `verification.md` updated with this entry.
 - `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` green.
 - Commit: see `git log` (docs-only, prefixed `docs:`).
+
+## [2026-12-30] Fix: the sync lifecycle the user actually watches (Task 1 of the user-visible-defects plan)
+
+**Original:**
+> Implement Task 1 of `docs/superpowers/plans/2026-12-30-user-visible-defects.md` —
+> F38, F49, F37, F48, F36, F50. Verify each against current code first; settle F49/
+> F37/F36's server+client sides together; make an explicit ownership decision for
+> F50; decide and record F36's "emit vs stop pretending" call. Required mutations:
+> revert F38's key, remove F49's server-side writer, restore F48's `_lastLoadedAt =
+> null` bug — each confirmed failing, then reverted. `go build/vet/test` green from
+> `backend/`, `flutter analyze && flutter test` green from `frontend-flutter/`.
+> stdlib assertions only in Go. No attribution/session trailers. Update
+> `docs/OPEN_WORK.md`, `docs/DERIVATION_FINDINGS.md`, `IMPLEMENTATION_LOG.md`,
+> `TEST_PLAN.md`, `verification.md`.
+
+**Improved:**
+> (as given — already specified the verification-before-fixing requirement, the
+> "don't fix one side only" trap for F49/F37/F36, the ownership-decision requirement
+> for F50, the exact three required mutations and what each should prove, and the
+> full doc-update list.)
+
+**Result:**
+- **F38** — `EnqueueSync` (`queue_sync.go`) now encodes `jobToJSON(job)` (keyed `id`,
+  matching every other sync-job response) instead of a hand-rolled `job_id`-only map;
+  `job_id` kept for back-compat. Pinned by
+  `TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads`.
+- **F49** — server-side writer added first: `AppHandler.ListApps` populates
+  `sync_status`/`last_sync_at` from the app's latest `full_sync` job
+  (`appSyncStatus()`, wired via the new optional `SetSyncJobRepo`); client default
+  changed `'synced'` → `'never'`. Pinned by `TestAppHandler_ListApps_SyncStatus` /
+  `_SyncStatusNeverSynced`.
+- **F37** — `getActiveSyncJobs` (hardcoded `status: 'processing'`) replaced with
+  `getRecentSyncJobs` (unfiltered); `SyncStatusProvider` now surfaces
+  `AppSyncState.outcome` (completed/failed/cancelled/partial_failure) when nothing is
+  active; `apps_screen.dart` renders a distinct badge for the unsuccessful outcomes.
+  Pinned by `sync_status_provider_test.dart`.
+- **F48** — `_onSyncStatusChanged` now sets a dedicated `_forceReload` flag instead of
+  nulling `_lastLoadedAt` (which `isStale` required non-null, so nulling it did the
+  opposite of what the comment claimed). Pinned by
+  `data_loading_mixin_sync_finish_test.dart`.
+- **F36** — decided "stop pretending": no cheap path from the list endpoint to the
+  Redis overlay's wave data exists, and `current_wave`/`progress_pct` were fields the
+  client could parse but no endpoint ever sent. Removed both from `SyncJob`;
+  `progress` now derives solely from `completed_items`/`total_items`.
+- **F50** — ownership decision: `DashboardProvider` keeps "selected app" (it has an
+  "All Apps" state `AppsProvider` can't express); `DataLoadingMixin` gained
+  `lastLoadWasAppSwitch` so `DashboardScreen.loadData` can tell a real app switch
+  from a refresh-in-place and only overwrite the selection on the former. No sync
+  added between the two providers. Pinned by
+  `dashboard_app_filter_survives_staleness_test.dart`.
+- Mutations run and reverted per the plan (plus one extra for F50, matching the same
+  discipline) — all four failed with the expected, specific symptom; `git status
+  --porcelain` confirmed clean after each revert. Detail in `verification.md`.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green.
+  `flutter analyze && flutter test` from `frontend-flutter/` — green (197 passed, 1
+  pre-existing skip).
+- `docs/OPEN_WORK.md` (§1a: 24 → 18 user-visible rows, header counts updated),
+  `docs/DERIVATION_FINDINGS.md` (six rows flipped to ✅ FIXED with evidence),
+  `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` updated.
+- Commit: see `git log` (prefixed `fix:`, no attribution trailers).

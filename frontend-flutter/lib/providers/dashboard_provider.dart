@@ -87,6 +87,22 @@ class DashboardProvider extends ChangeNotifier {
     }
   }
 
+  /// Re-fetches metrics for whatever is already selected, without changing
+  /// the selection itself.
+  ///
+  /// Used by [DataLoadingMixin]'s staleness and sync-finish reloads (via
+  /// `DashboardScreen.loadData`), which must not call [setSelectedApp] in
+  /// that case — that would silently overwrite a chip pick (including "All
+  /// Apps", `_selectedAppId == null`) with the globally selected app (F50).
+  /// "All Apps" has no live aggregate fetch yet, so there is nothing to
+  /// refresh in that case.
+  void refreshSelected() {
+    final appId = _selectedAppId;
+    if (appId != null) {
+      loadMetrics(appId);
+    }
+  }
+
   void setTimeRange(DashboardTimeRange range) {
     if (range == _timeRange) return;
     _timeRange = range;

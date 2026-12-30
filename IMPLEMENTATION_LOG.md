@@ -7384,3 +7384,100 @@ Files: `docs/DERIVATION_FINDINGS.md`, `docs/OPEN_WORK.md`, `CLAUDE.md`, `DECISIO
 `future.md`, `verification.md`, `prompts.md`.
 
 Full report: `.superpowers/sdd/open-work-inventory-report.md`.
+
+---
+
+## [2026-12-30] Fix: the sync lifecycle the user actually watches (F38, F49, F37, F48, F36, F50 — Task 1 of the user-visible-defects plan)
+
+**Summary:** Six findings sharing one root cause — "the client cannot tell what the
+sync is doing" — fixed together per
+`docs/superpowers/plans/2026-12-30-user-visible-defects.md` Task 1.
+
+**F38 — the key mismatch.** `EnqueueSync` (`backend/internal/interfaces/http/handler/queue_sync.go`)
+hand-rolled its own response map keyed `job_id`; every other sync-job response goes
+through `jobToJSON`, keyed `id`, which is the field `SyncJob.fromJson`
+(`frontend-flutter/lib/services/sync_status_service.dart`) actually reads. `job.id` was
+becoming the string `"null"`, so Cancel posted to `/sync/jobs/null/cancel` (400). Fixed
+by encoding `jobToJSON(job)` plus `job_id` (kept for back-compat) and `message`. Pinned
+by `TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads`.
+
+**F49 — the always-green badge, server-side writer first.** `AppHandler.ListApps`
+(`backend/internal/interfaces/http/handler/app.go`) now populates `sync_status`/
+`last_sync_at` per app via the new `appSyncStatus()` helper, derived from the app's
+latest `full_sync` job (`SetSyncJobRepo`, wired optionally in `main.go` like the
+handler's other late-bound collaborators — nil-safe, keys simply omitted if unset).
+`"synced"` only when that job completed; otherwise the job's own status string, or
+`"never"` if none exists; `last_sync_at` is the last job that actually completed, which
+can be older than the latest (failed) attempt. Client default changed `'synced'` →
+`'never'` (`app_model.dart`) for the rare absent-key case — the plan explicitly warned
+that removing the default without adding the writer just moves the defect from "always
+green" to "always blank," so both were done together. Pinned by
+`TestAppHandler_ListApps_SyncStatus` / `_SyncStatusNeverSynced`.
+
+**F37 — finish is an absence.** `SyncStatusService.getActiveSyncJobs` (hardcoded
+`status: 'processing'`) is now `getRecentSyncJobs` (no status filter); the one call that
+mattered was server-side, not the provider's classification, which was already correct
+once it could see a finished job. `SyncStatusProvider._poll` now sets
+`AppSyncState.outcome` to the latest job's terminal status (`completed`/`failed`/
+`cancelled`/`partial_failure`) when nothing is active, and `apps_screen.dart` renders a
+distinct badge for the unsuccessful ones instead of falling through to the static
+"Synced"/"Pending" pair. Pinned by `test/providers/sync_status_provider_test.dart`.
+
+**F48 — the auto-reload that cannot fire.** `DataLoadingMixin._onSyncStatusChanged`
+(`frontend-flutter/lib/core/mixins/data_loading_mixin.dart`) forced a reload by setting
+`_lastLoadedAt = null`, but `_evaluateAndLoad`'s `isStale` requires that field
+**non**-null — nulling it made the guard false, not true, so the sync-finish path could
+never fire (pull-to-refresh and retryLoad masked this; they null `_lastLoadedAppId`
+too, which takes the `isFirstLoad` branch instead). Fixed with a dedicated
+`_forceReload` flag. Pinned by
+`test/widgets/data_loading_mixin_sync_finish_test.dart`.
+
+**F36 — progress fields, decided "stop pretending."** `jobToJSON` never had a cheap path
+to the Redis overlay's wave data from the list endpoint, so `current_wave`/
+`progress_pct` were fields the client could parse but no endpoint ever sent — the
+`progress` getter's fallback to `progress_pct` could never fire and just made the 0/0
+case look like a checked computation instead of "no signal, report 0." Removed both
+fields from `SyncJob`; `progress` now derives solely from `completed_items`/
+`total_items`.
+
+**F50 — the silent revert, an ownership decision.** `DashboardProvider` keeps ownership
+of "selected app" for the Dashboard screen (it offers an "All Apps" view `AppsProvider`
+has no concept of). `DataLoadingMixin` gained `lastLoadWasAppSwitch` — true only for the
+first load, a demo→live transition, or the globally selected app actually changing;
+false for a plain staleness tick or sync-finish reload. `DashboardScreen.loadData` only
+calls `DashboardProvider.setSelectedApp` on a real switch; otherwise it calls the new
+`DashboardProvider.refreshSelected()`, which re-fetches whatever is currently selected
+without resetting it. No sync was added between the two providers. Pinned by
+`test/widgets/dashboard_app_filter_survives_staleness_test.dart`.
+
+**Mutation testing (all three required by the plan, each reverted after confirming):**
+1. Reverted F38's response to the old `job_id`-only map → `TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads`
+   failed: `response has no "id" key (the key SyncJob.fromJson reads) — got keys [job_id job_type message status]`.
+2. Removed the `sync_status`/`last_sync_at` writer block from `ListApps` →
+   `TestAppHandler_ListApps_SyncStatus` failed naming `sync_status` on every assertion
+   (`sync_status = "", want "synced"` / `"failed"`), and `_SyncStatusNeverSynced` failed
+   the same way.
+3. Restored `_lastLoadedAt = null` in `_onSyncStatusChanged` →
+   `data_loading_mixin_sync_finish_test.dart` failed: `Expected: <2> Actual: <1>` (the
+   post-sync reload never ran).
+
+A fourth, unlisted-but-relevant mutation was also run for F50: reverted
+`DashboardScreen.loadData` to the old unconditional `setSelectedApp(appId)` →
+`dashboard_app_filter_survives_staleness_test.dart` failed with the exact revert
+symptom (`Expected: app2, Actual: app1`).
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green (all packages `ok`). `flutter analyze && flutter test` from
+`frontend-flutter/` — green (197 passed, 1 pre-existing skip, 0 failures).
+
+Files: `backend/internal/interfaces/http/handler/{queue_sync,app}.go` (+ their
+`_test.go`), `backend/cmd/server/main.go`,
+`frontend-flutter/lib/{services/sync_status_service,providers/sync_status_provider,
+providers/dashboard_provider,models/app_model,core/mixins/data_loading_mixin,
+screens/apps/apps_screen,screens/dashboard/dashboard_screen}.dart`,
+`frontend-flutter/test/services/sync_job_progress_test.dart`,
+`frontend-flutter/test/providers/sync_status_provider_test.dart` (new),
+`frontend-flutter/test/widgets/{data_loading_mixin_sync_finish_test,
+dashboard_app_filter_survives_staleness_test}.dart` (new).
+
+Full report: `.superpowers/sdd/2026-12-30-user-visible/task-1-report.md`.

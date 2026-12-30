@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
@@ -66,13 +67,25 @@ func (m *mockSyncJobRepoForHandler) FindActiveByAppIDAndType(_ context.Context, 
 func (m *mockSyncJobRepoForHandler) FindByParentJobID(_ context.Context, _ uuid.UUID) ([]*entity.SyncJob, error) {
 	return nil, nil
 }
-func (m *mockSyncJobRepoForHandler) ListByAppID(_ context.Context, appID uuid.UUID, _ string, _ string, limit, offset int) ([]*entity.SyncJob, int, error) {
+func (m *mockSyncJobRepoForHandler) ListByAppID(_ context.Context, appID uuid.UUID, status string, jobType string, limit, offset int) ([]*entity.SyncJob, int, error) {
 	var result []*entity.SyncJob
 	for _, j := range m.jobs {
-		if j.AppID == appID {
-			result = append(result, j)
+		if j.AppID != appID {
+			continue
 		}
+		if status != "" && string(j.Status) != status {
+			continue
+		}
+		if jobType != "" && j.JobType != jobType {
+			continue
+		}
+		result = append(result, j)
 	}
+	// Mirrors the real repository's ORDER BY created_at DESC — appSyncStatus
+	// (F49) relies on "most recent" meaning something.
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
 	total := len(result)
 	if offset >= len(result) {
 		return nil, total, nil
@@ -80,6 +93,9 @@ func (m *mockSyncJobRepoForHandler) ListByAppID(_ context.Context, appID uuid.UU
 	end := offset + limit
 	if end > len(result) {
 		end = len(result)
+	}
+	if end < offset {
+		end = offset
 	}
 	return result[offset:end], total, nil
 }
@@ -300,6 +316,58 @@ func TestQueueSync_EnqueueSync_Success(t *testing.T) {
 	if len(syncJobRepo.created) != 1 {
 		t.Fatalf("Expected 1 created job, got %d", len(syncJobRepo.created))
 	}
+}
+
+// F38: the client (SyncJob.fromJson, sync_status_service.dart) reads
+// json['id'] from every sync-job response. EnqueueSync used to hand-roll its
+// own map keyed "job_id" instead, so the one field the client actually
+// parses was never in the response; job.id became the string "null" and
+// Cancel posted to /sync/jobs/null/cancel, which 400s. This pins the "id"
+// key existing and matching the created job, and "job_id" staying present
+// for any pre-existing caller relying on it.
+func TestQueueSync_EnqueueSync_ResponseHasIDKeyClientReads(t *testing.T) {
+	h, syncJobRepo, _, _, user, _, app := setupHandlerTest(t)
+
+	rr := makeRequest(t, h.EnqueueSync, "POST",
+		"/api/v1/sync/enqueue/"+app.ID.String()+"?type=full",
+		user, map[string]string{"appID": app.ID.String()})
+
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("Expected 202, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	if len(syncJobRepo.created) != 1 {
+		t.Fatalf("Expected 1 created job, got %d", len(syncJobRepo.created))
+	}
+	wantID := syncJobRepo.created[0].ID.String()
+
+	id, ok := resp["id"].(string)
+	if !ok {
+		t.Fatalf(`response has no "id" key (the key SyncJob.fromJson reads) — got keys %v`, keysOf(resp))
+	}
+	if id != wantID {
+		t.Errorf(`"id" = %q, want %q`, id, wantID)
+	}
+	if id == "null" {
+		t.Fatalf(`"id" is the literal string "null" — this is exactly the F38 symptom`)
+	}
+
+	if jobID, ok := resp["job_id"].(string); !ok || jobID != wantID {
+		t.Errorf(`"job_id" should still be present for back-compat, got %v`, resp["job_id"])
+	}
+}
+
+func keysOf(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 func TestQueueSync_EnqueueSync_Duplicate(t *testing.T) {

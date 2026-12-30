@@ -23,9 +23,15 @@ void main() {
     expect(j.isFullSync, isTrue);
   });
 
-  test('falls back to progress_pct when no item counts', () {
-    final j = job({'progress_pct': 42});
-    expect(j.progress, closeTo(0.42, 1e-9));
+  // F36: no endpoint has ever emitted progress_pct (jobToJSON never wrote
+  // it), so the old "fall back to progress_pct" path could never fire in
+  // practice — it just made a 0/0 job's progress look like a real,
+  // checked computation instead of "no item-count signal, report 0". The
+  // field (and current_wave, equally unemitted) is removed client-side
+  // rather than inventing a backend writer for it.
+  test('no item counts (and an unknown field) yields 0, not a stale fallback', () {
+    final j = job({'progress_pct': 42, 'current_wave': 'subscription_sync'});
+    expect(j.progress, 0.0);
   });
 
   test('progress is clamped to [0,1]', () {

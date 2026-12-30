@@ -4,9 +4,7 @@ class SyncJob {
   final String id;
   final String appId;
   final String status;
-  final String? currentWave;
   final String? jobType;
-  final int progressPct;
   final int completedItems;
   final int totalItems;
   final String? message;
@@ -17,9 +15,7 @@ class SyncJob {
     required this.id,
     required this.appId,
     required this.status,
-    this.currentWave,
     this.jobType,
-    required this.progressPct,
     this.completedItems = 0,
     this.totalItems = 0,
     this.message,
@@ -32,9 +28,7 @@ class SyncJob {
       id: json['id'].toString(),
       appId: json['app_id'].toString(),
       status: json['status'] as String? ?? 'unknown',
-      currentWave: json['current_wave'] as String?,
       jobType: json['job_type'] as String?,
-      progressPct: (json['progress_pct'] as num?)?.toInt() ?? 0,
       completedItems: (json['completed_items'] as num?)?.toInt() ?? 0,
       totalItems: (json['total_items'] as num?)?.toInt() ?? 0,
       message: json['message'] as String?,
@@ -46,19 +40,32 @@ class SyncJob {
     );
   }
 
-  /// Fraction complete (0–1). The API sends completed_items/total_items per job
-  /// (not progress_pct), so derive from those; fall back to progress_pct.
+  /// Fraction complete (0–1), derived from completed_items/total_items — the
+  /// only progress signal the API actually sends per job. It used to fall
+  /// back to a `progress_pct` field that no endpoint has ever emitted
+  /// (`jobToJSON` never wrote it); that fallback could never fire and only
+  /// made the 0/0 case (a parent job with no item counts of its own) look
+  /// like a real, checked computation instead of what it is: no signal,
+  /// report 0 (F36 — decided to stop the client pretending to read a field
+  /// that never arrives, rather than inventing a backend writer for it).
   double get progress {
     if (totalItems > 0) {
       return (completedItems / totalItems).clamp(0.0, 1.0);
     }
-    return (progressPct / 100.0).clamp(0.0, 1.0);
+    return 0.0;
   }
 
   bool get isFullSync => jobType == 'full_sync';
 
   bool get isActive =>
       status == 'pending' || status == 'processing' || status == 'queued';
+
+  /// A finished-but-not-successful outcome worth surfacing distinctly from
+  /// "completed" (F37) — failed / cancelled / partial_failure.
+  bool get isUnsuccessfulOutcome =>
+      status == 'failed' || status == 'cancelled' || status == 'partial_failure';
+
+  bool get isTerminal => !isActive;
 }
 
 /// Which job drives the progress bar vs. which one Cancel targets.
@@ -91,13 +98,21 @@ class SyncStatusService {
 
   SyncStatusService(this._client);
 
-  /// Fetch active sync jobs for a specific app (appUuid = internal UUID).
-  Future<List<SyncJob>> getActiveSyncJobs(String appUuid) async {
+  /// Fetch the most recent sync jobs for a specific app (appUuid = internal
+  /// UUID), regardless of status.
+  ///
+  /// This used to filter `status: 'processing'` server-side, which is exactly
+  /// why a finished sync was invisible to the poller (F37): the instant a job
+  /// left "processing" it stopped matching the query, so completed / failed /
+  /// cancelled / partial_failure were all the same "nothing here" as far as
+  /// this call was concerned. Fetching recent jobs unfiltered and letting
+  /// [SyncJob.isActive] / [SyncJob.isTerminal] classify them client-side is
+  /// what lets the caller tell a successful finish from a failed one.
+  Future<List<SyncJob>> getRecentSyncJobs(String appUuid) async {
     final response = await _client.get(
       '/api/v1/sync/jobs',
       queryParameters: {
         'app_id': appUuid,
-        'status': 'processing',
         'limit': '5',
       },
     );

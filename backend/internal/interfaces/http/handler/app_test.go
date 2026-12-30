@@ -584,6 +584,125 @@ func TestAppHandler_ListApps_ExposesIsDemo(t *testing.T) {
 	}
 }
 
+// F49: the sync badge was always green because no endpoint emitted
+// sync_status/last_sync_at and the Flutter client defaulted them to
+// 'synced'/null. ListApps must now populate both from the latest full_sync
+// job for the app — this pins the server-side writer, not just the client
+// default (per the plan's required mutation #2: removing the writer must
+// make THIS test fail, naming sync_status).
+func TestAppHandler_ListApps_SyncStatus(t *testing.T) {
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{
+		ID: uuid.New(), PartnerAccountID: partnerAccount.ID,
+		PartnerAppID: "gid://partners/App/123", Name: "App One",
+		TrackingEnabled: true, CreatedAt: time.Now(),
+	}
+
+	syncJobRepo := newMockSyncJobRepoForHandler()
+	completedAt := time.Now().Add(-1 * time.Hour).UTC()
+	completedJob := entity.NewSyncJob(app.ID, partnerAccount.UserID, partnerAccount.ID, entity.SyncJobTypeFullSync, 0)
+	completedJob.Status = entity.SyncJobStatusCompleted
+	completedJob.CreatedAt = time.Now().Add(-2 * time.Hour).UTC()
+	completedJob.CompletedAt = &completedAt
+	syncJobRepo.jobs[completedJob.ID] = completedJob
+
+	handler := NewAppHandler(nil, &mockPartnerRepoForApp{account: partnerAccount}, &mockAppRepo{apps: []*entity.App{app}}, nil)
+	handler.SetSyncJobRepo(syncJobRepo)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps", nil)
+	user := &entity.User{ID: partnerAccount.UserID, Role: valueobject.RoleOwner}
+	req = req.WithContext(contextWithUser(req.Context(), user))
+
+	rec := httptest.NewRecorder()
+	handler.ListApps(rec, req)
+
+	var resp struct {
+		Apps []struct {
+			SyncStatus string `json:"sync_status"`
+			LastSyncAt string `json:"last_sync_at"`
+		} `json:"apps"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Apps) != 1 {
+		t.Fatalf("expected 1 app, got %d", len(resp.Apps))
+	}
+	if resp.Apps[0].SyncStatus != "synced" {
+		t.Errorf(`sync_status = %q, want "synced" (latest full_sync job completed)`, resp.Apps[0].SyncStatus)
+	}
+	if resp.Apps[0].LastSyncAt == "" {
+		t.Errorf("last_sync_at is empty; expected the completed job's completion time")
+	}
+
+	// Now a newer full_sync job fails. sync_status must reflect the failure,
+	// not stay "synced" from the older completed job — and last_sync_at must
+	// still report the LAST SUCCESSFUL sync (not go blank), since that is
+	// what "when did data here last actually update" means.
+	failedJob := entity.NewSyncJob(app.ID, partnerAccount.UserID, partnerAccount.ID, entity.SyncJobTypeFullSync, 0)
+	failedJob.Status = entity.SyncJobStatusFailed
+	failedJob.CreatedAt = time.Now().UTC()
+	syncJobRepo.jobs[failedJob.ID] = failedJob
+
+	rec2 := httptest.NewRecorder()
+	handler.ListApps(rec2, req)
+	var resp2 struct {
+		Apps []struct {
+			SyncStatus string `json:"sync_status"`
+			LastSyncAt string `json:"last_sync_at"`
+		} `json:"apps"`
+	}
+	if err := json.NewDecoder(rec2.Body).Decode(&resp2); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp2.Apps[0].SyncStatus != "failed" {
+		t.Errorf(`sync_status = %q, want "failed" after the latest full_sync job failed`, resp2.Apps[0].SyncStatus)
+	}
+	if resp2.Apps[0].LastSyncAt == "" {
+		t.Errorf("last_sync_at went blank after a later sync failed; it should still report the last successful sync")
+	}
+}
+
+// F49, never-synced case: an app with no full_sync job at all must report
+// sync_status "never" (and no last_sync_at) rather than the client's old
+// default of "synced" — which would have shown a green badge for an app that
+// has never completed a sync.
+func TestAppHandler_ListApps_SyncStatusNeverSynced(t *testing.T) {
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{
+		ID: uuid.New(), PartnerAccountID: partnerAccount.ID,
+		PartnerAppID: "gid://partners/App/999", Name: "Never Synced",
+		TrackingEnabled: true, CreatedAt: time.Now(),
+	}
+
+	handler := NewAppHandler(nil, &mockPartnerRepoForApp{account: partnerAccount}, &mockAppRepo{apps: []*entity.App{app}}, nil)
+	handler.SetSyncJobRepo(newMockSyncJobRepoForHandler())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/apps", nil)
+	user := &entity.User{ID: partnerAccount.UserID, Role: valueobject.RoleOwner}
+	req = req.WithContext(contextWithUser(req.Context(), user))
+
+	rec := httptest.NewRecorder()
+	handler.ListApps(rec, req)
+
+	var resp struct {
+		Apps []struct {
+			SyncStatus string          `json:"sync_status"`
+			LastSyncAt *string         `json:"last_sync_at"`
+			Raw        json.RawMessage `json:"-"`
+		} `json:"apps"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Apps[0].SyncStatus != "never" {
+		t.Errorf(`sync_status = %q, want "never" for an app with no full_sync job`, resp.Apps[0].SyncStatus)
+	}
+	if resp.Apps[0].LastSyncAt != nil {
+		t.Errorf("last_sync_at = %v, want absent for a never-synced app", *resp.Apps[0].LastSyncAt)
+	}
+}
+
 // Webhook identity (F74) is not exercised here: no token ever resolves and
 // nothing mints one, which is the production default.
 func (m *mockAppRepo) FindByWebhookTokenHash(context.Context, string) (*entity.App, error) {

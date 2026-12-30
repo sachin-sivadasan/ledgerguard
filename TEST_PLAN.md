@@ -2423,16 +2423,44 @@ LAST TASK):
 - `ledger_service_test.go` (F16/F30, new) —
   `TestRebuild_ModalRecurringPrice` (four charges at 2900, one prorated outlier at 1450
   as the LAST charge → `BasePriceCents` = 2900, not 1450),
-  `TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent` (a tied 2-and-2 split resolves
-  to the more recent amount, so a genuine upgrade still wins),
+  `TestRebuild_ModalRecurringPrice_TieBreaksToHigherAmount` (renamed from
+  `_TieBreaksToMoreRecent` 2026-12-30 — see correction below; a tied 2-and-2 split
+  resolves to the higher amount, so a genuine upgrade — which is also the higher price
+  here — still wins),
   `TestRebuild_ModalRecurringPrice_AllNegativeFallsBackToLast` (an all-refund history
   falls back to the last charge's own amount rather than inventing one).
+- **Corrected 2026-12-30, same day (Critical review of this task).** The first version
+  of the F16/F30 fix broke a frequency tie toward the MORE RECENT amount, which
+  reintroduces F16 for a 1-vs-1 tie (exactly two recurring charges) whenever the second,
+  more recent one is a mid-cycle proration — the single most common real shape, not an
+  edge case. Fixed by breaking ties toward the HIGHER amount instead (a prorated charge
+  is bounded below the full price it is a fraction of; the Partner API has no field that
+  distinguishes the two). New direct unit tests on `modalRecurringPriceCents` (no full
+  rebuild needed) in `ledger_service_test.go`:
+  `TestModalRecurringPriceCents_OneVsOne_Prorated` (the decisive case — older full
+  charge 2900, newer prorated charge 980, 1-vs-1 tie → must pick 2900; fails under the
+  reverted recency rule, picking 980),
+  `TestModalRecurringPriceCents_OneVsOne_GenuineUpgrade` (older 1900, newer+higher 2900
+  → 2900; both rules agree here, included for completeness),
+  `TestModalRecurringPriceCents_OneVsOne_Downgrade_StaleForOneCycle` (pins the CHOSEN
+  rule's own accepted failure mode: older-higher 2900, newer-lower 1900 genuine downgrade
+  → stays 2900 for one more cycle — documented, not a bug),
+  `TestModalRecurringPriceCents_SingleCharge`, `TestModalRecurringPriceCents_
+  ZeroPositiveRecurring` (no tie possible / no positive candidate at all). Mutation:
+  restore the recency tie-break → `TestModalRecurringPriceCents_OneVsOne_Prorated` fails
+  (`got 980, want 2900`).
 - `ledger_service_test.go` (F22, new) —
   `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk` — three stores (SAFE, ONE_CYCLE_
   MISSED, CHURNED-by-timing-with-`Status=ACTIVE`) assert `TotalMRRCents ==
   ActiveMRRCents + RevenueAtRiskCents` and that the churned store's MRR is excluded.
   Mutation: `!sub.RiskState.IsChurned()` → `sub.IsActive()` → fails (`TotalMRRCents =
-  7000, want 3000`).
+  7000, want 3000`). **Corrected 2026-12-30 (Critical review): this fix is real and kept,
+  but is NOT a user-visible defect** — `TotalMRRCents` is discarded by `SyncHandler.
+  SyncApp` before any HTTP response, reaches no migration column, and has zero
+  `frontend-flutter` references. See `docs/DERIVATION_FINDINGS.md`'s F22 row (moved to
+  S3) for the full trace. No new mutation needed for the "is it user-visible" claim since
+  none was ever made as a test — the original mutation above still demonstrates the
+  (internal) fix is real.
 - `metrics_aggregation_service_test.go` (F35, new) —
   `TestGetPeriodMetrics_AsOfIsLatestSnapshotDate` (a range whose END is five days past
   the latest snapshot → `AsOf` is the snapshot's date, not the range end),

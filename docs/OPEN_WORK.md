@@ -58,9 +58,18 @@ time-derived third earnings status, `paidOutDate = availableDate + PayoutDelayDa
 as needing owner confirmation before altering earnings/rebuild logic (CLAUDE.md §6),
 so it was not attempted this round — see the task report for detail.
 
-F16, F22 and F30 — Task 4 of the same plan ("numbers that are wrong, not missing") — were
+F16 and F30 — Task 4 of the same plan ("numbers that are wrong, not missing") — were
 fixed 2026-12-30 and moved out of this section; their Status cells and fix evidence are
-now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED** 2026-12-30, Task 4). F27 and F35 are
+now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED** 2026-12-30, Task 4). **F22 was never a
+user-visible defect** and was never in this section's table to begin with — a 2026-12-30
+re-review of the same task traced `TotalMRRCents`'s one caller (`SyncResult`, discarded
+by `SyncHandler.SyncApp`) and found zero migration columns and zero
+`frontend-flutter`/`total_mrr` references for it; `handler/metrics.go`'s
+`total_mrr_cents` field is a different value (summed from `ActiveMRRCents`, which already
+excluded CHURNED before this task) and never carried this bug. The fix is kept (internal
+consistency, harmless) but is now filed in `docs/DERIVATION_FINDINGS.md`'s S3 section
+(operability/dead-code), not as a user-visible fix — see that file's F22 row, which
+records that it was corrected twice before this and says why. F27 and F35 are
 only partially fixed by the same task: F27's refusal only covers the MRR and Earnings
 reports (the two endpoints `money-and-currency.md` had already diagnosed as the specific
 native/converted asymmetry), not the ~14 other report handlers that sum+mislabel a mixed

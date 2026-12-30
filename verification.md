@@ -2588,3 +2588,51 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this entry) all
       updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Fix two Critical findings on Task 4 (tie-break reversion, F22 re-scoped) — 2026-12-30
+
+- [x] Critical 1: worked out why "ties broken toward the more recent amount" reintroduces
+      F16 for a 1-vs-1 tie (exactly two recurring charges — a tie by construction — where
+      the more recent one is a mid-cycle proration, the most common real shape, not an
+      edge case). Confirmed the Partner API has no field distinguishing a partial-period
+      charge from a full one (`shopify_partner_client.go`'s `transactionNode`,
+      `docs/derivations/money-and-currency.md`). Chosen rule: break the tie toward the
+      HIGHER amount (a proration is bounded below the full price). Stated failure mode: a
+      genuine downgrade billed once at its new, lower price reads as the old higher price
+      for one more billing cycle — self-healing, accepted as less harmful.
+- [x] Required tests added directly on `modalRecurringPriceCents`: 1-vs-1 prorated
+      (decisive — fails under the reverted recency rule), 1-vs-1 genuine upgrade, a single
+      charge, zero positive recurring charges, and the chosen rule's own edge case
+      (1-vs-1 genuine downgrade, pinned as an accepted limitation, not a bug).
+- [x] Mutation 1 (decisive): restored the recency tie-break →
+      `TestModalRecurringPriceCents_OneVsOne_Prorated` failed: `modalRecurringPriceCents =
+      980, want 2900 (the full price) — the more recent prorated charge (980) won instead,
+      reintroducing F16 for the most common real shape: a new subscription's second
+      charge`. Reverted; `git status --porcelain` on `ledger_service.go` showed only the
+      intended (non-mutation) diff before committing.
+- [x] Critical 2: confirmed (not assumed) that `CalculateActiveMRR`/`CalculateRevenueAtRisk`
+      already excluded CHURNED before this task (`metrics_engine.go:20-40`, unchanged).
+      Traced `LedgerRebuildResult.TotalMRRCents`'s only path: `SyncResult.TotalMRRCents` is
+      discarded by `SyncHandler.SyncApp` (`sync.go:160-167`) before any HTTP response is
+      written; zero migration columns named `total_mrr`; zero `frontend-flutter`
+      references. `handler/metrics.go`'s `total_mrr_cents` is a different value (summed
+      from `ActiveMRRCents`) and never carried this bug. Conclusion: F22 was never
+      user-visible. Kept the fix (harmless, internally correct); moved
+      `docs/DERIVATION_FINDINGS.md`'s F22 row from S2 to S3 and marked it corrected twice,
+      with what each correction got wrong; updated `docs/OPEN_WORK.md`'s Task 4 summary.
+- [x] Mutation 2: skipped, as instructed — the honest outcome for Critical 2 is
+      documentation-only (no behavior changed), so there is no new assertion to mutate
+      against. `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk`'s pre-existing mutation
+      (gate reverted to `sub.IsActive()`) still demonstrates the internal fix is real — it
+      was never evidence of user-visibility and is not claimed as such here.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green,
+      every package `ok`, 1399 `--- PASS`, 0 `--- FAIL` (counted with `-v`).
+- [x] `flutter analyze && flutter test` from `frontend-flutter/` — "No issues found!";
+      209 passed, 0 failures (unaffected by this round — no Flutter files touched).
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`.
+- [x] No schema change. No SSH, no `docker`, no live database or Redis.
+- [x] `docs/OPEN_WORK.md`, `docs/DERIVATION_FINDINGS.md`, `docs/derivations/
+      plan-and-price.md`, `docs/derivations/ledger-rebuild.md`, `docs/derivations/
+      risk-and-cancel-trap.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`
+      (this entry) all updated.
+- [x] No attribution/session trailers added to any file or the commit message.

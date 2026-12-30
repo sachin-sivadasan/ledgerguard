@@ -124,6 +124,15 @@ wave order that makes reconciliation precede the snapshot
                     the third sum agree with the design this step already states: CHURNED
                     money is deliberately uncounted, full stop, not "uncounted in two of
                     three places."
+                  ⚠ **Not user-visible — corrected same day.** `TotalMRRCents`'s only
+                    reader, `SyncResult`, is discarded by `SyncHandler.SyncApp` before it
+                    reaches any HTTP response, appears in no migration column, and has zero
+                    `frontend-flutter` references; `handler/metrics.go`'s similarly-named
+                    `total_mrr_cents` is a different value (summed from `ActiveMRRCents`,
+                    which already excluded CHURNED before this fix) and was never affected.
+                    This third sum was internally inconsistent, not published anywhere — the
+                    fix is kept for consistency's sake but `docs/DERIVATION_FINDINGS.md`
+                    now files F22 under S3 (operability/dead-code), not S2.
 
 ③ WANT: a lapsed payer is lapsed without anyone pressing a button
         └─ need: a rule over data the rebuild already holds — charge dates — because at

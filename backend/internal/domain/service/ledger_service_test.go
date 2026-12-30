@@ -987,12 +987,13 @@ func TestRebuild_ModalRecurringPrice(t *testing.T) {
 	}
 }
 
-// TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent covers a genuine
-// mid-life plan change: two charges at the old price, two at the new price.
-// A tie in frequency must resolve toward the MORE RECENT amount, so an
-// actual upgrade (not a one-off proration) still wins once it has billed as
-// often as the old price.
-func TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent(t *testing.T) {
+// TestRebuild_ModalRecurringPrice_TieBreaksToHigherAmount covers a genuine
+// mid-life plan change: two charges at the old price, two at the new,
+// HIGHER price. A tie in frequency resolves toward the HIGHER amount
+// (corrected 2026-12-30 — see modalRecurringPriceCents' comment for why
+// recency was reverted), so an actual upgrade still wins once it has billed
+// as often as the old price.
+func TestRebuild_ModalRecurringPrice_TieBreaksToHigherAmount(t *testing.T) {
 	appID := uuid.New()
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	domain := "upgraded.myshopify.com"
@@ -1078,5 +1079,111 @@ func TestRebuild_ModalRecurringPrice_AllNegativeFallsBackToLast(t *testing.T) {
 	}
 	if got := subRepo.subscriptions[0].BasePriceCents; got != -900 {
 		t.Errorf("BasePriceCents = %d, want -900 (the last charge, the only fallback available for an all-negative history)", got)
+	}
+}
+
+// --- modalRecurringPriceCents: direct unit tests for the 1-vs-1 tie case ---
+//
+// The full-rebuild tests above (TestRebuild_ModalRecurringPrice and siblings)
+// exercise the 4-vs-1 majority and the 2-vs-2 genuine-upgrade tie. Neither
+// covers 1-vs-1 — exactly two recurring charges at two different amounts,
+// which ties on frequency by construction and is the single most common
+// real shape (a newly-synced store with its second charge landed). These
+// test the function directly rather than through the full rebuild pipeline.
+
+func mkRecurringTx(amount int64, daysAgo int, now time.Time) *entity.Transaction {
+	d := now.AddDate(0, 0, -daysAgo)
+	return &entity.Transaction{
+		ID:               uuid.New(),
+		ChargeType:       valueobject.ChargeTypeRecurring,
+		GrossAmountCents: amount,
+		NetAmountCents:   amount,
+		Currency:         "USD",
+		TransactionDate:  d,
+	}
+}
+
+// TestModalRecurringPriceCents_OneVsOne_Prorated is the decisive case this
+// Critical finding is about: a full-price charge billed first, followed by a
+// SMALLER, more recent mid-cycle proration. Both have count 1, so it is a
+// tie. The chosen rule (prefer the higher amount on a tie) must pick the
+// full price (2900), not the prorated amount (980) that happens to be more
+// recent. Under the reverted recency rule this fails and picks 980 — see the
+// decisive mutation in the task report.
+func TestModalRecurringPriceCents_OneVsOne_Prorated(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	txs := []*entity.Transaction{
+		mkRecurringTx(2900, 20, now), // full price, older
+		mkRecurringTx(980, 1, now),   // prorated partial, MORE RECENT
+	}
+	if got := modalRecurringPriceCents(txs); got != 2900 {
+		t.Errorf("modalRecurringPriceCents = %d, want 2900 (the full price) — the more "+
+			"recent prorated charge (980) won instead, reintroducing F16 for the most "+
+			"common real shape: a new subscription's second charge", got)
+	}
+}
+
+// TestModalRecurringPriceCents_OneVsOne_GenuineUpgrade: an upgrade where the
+// new, higher price is also the more recent one. Both the reverted recency
+// rule and the chosen higher-amount rule agree here — included for
+// completeness per the task's required test list, not because it
+// discriminates between the two rules.
+func TestModalRecurringPriceCents_OneVsOne_GenuineUpgrade(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	txs := []*entity.Transaction{
+		mkRecurringTx(1900, 20, now), // old plan, older
+		mkRecurringTx(2900, 1, now),  // new plan, more recent, HIGHER
+	}
+	if got := modalRecurringPriceCents(txs); got != 2900 {
+		t.Errorf("modalRecurringPriceCents = %d, want 2900 (the new, higher, more recent price)", got)
+	}
+}
+
+// TestModalRecurringPriceCents_OneVsOne_Downgrade_StaleForOneCycle pins the
+// chosen rule's own documented failure mode (see modalRecurringPriceCents'
+// comment): a genuine downgrade that has billed its new, lower price exactly
+// once ties 1-vs-1 against the single historical charge at the old, higher
+// price, and this rule reads the OLD higher price until the new price bills
+// a second time. This is not a bug to fix — it is the accepted, self-healing
+// (within one more billing cycle) cost of preferring the higher amount on a
+// tie, documented here so a future reader does not "fix" it back into F16.
+func TestModalRecurringPriceCents_OneVsOne_Downgrade_StaleForOneCycle(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	txs := []*entity.Transaction{
+		mkRecurringTx(2900, 20, now), // old plan, older, HIGHER
+		mkRecurringTx(1900, 1, now),  // new plan (genuine downgrade), more recent, lower
+	}
+	if got := modalRecurringPriceCents(txs); got != 2900 {
+		t.Errorf("modalRecurringPriceCents = %d, want 2900 (the stale old price — this is "+
+			"the documented, self-healing failure mode of the higher-amount tiebreak, not "+
+			"a regression)", got)
+	}
+}
+
+// TestModalRecurringPriceCents_SingleCharge: exactly one recurring charge —
+// no tie is possible, it is simply the price.
+func TestModalRecurringPriceCents_SingleCharge(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	txs := []*entity.Transaction{
+		mkRecurringTx(2900, 5, now),
+	}
+	if got := modalRecurringPriceCents(txs); got != 2900 {
+		t.Errorf("modalRecurringPriceCents = %d, want 2900", got)
+	}
+}
+
+// TestModalRecurringPriceCents_ZeroPositiveRecurring: every recurring charge
+// is non-positive (refunds/adjustments only) — there is no positive amount
+// anywhere to call a price, so this falls back to the LAST charge's own
+// (negative) amount rather than inventing one.
+func TestModalRecurringPriceCents_ZeroPositiveRecurring(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	txs := []*entity.Transaction{
+		mkRecurringTx(-500, 20, now),
+		mkRecurringTx(-900, 1, now), // last chronologically
+	}
+	if got := modalRecurringPriceCents(txs); got != -900 {
+		t.Errorf("modalRecurringPriceCents = %d, want -900 (the last charge, the only "+
+			"fallback available for an all-non-positive history)", got)
 	}
 }

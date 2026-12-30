@@ -32,6 +32,25 @@ half false, in the direction that makes the product better.**
 > F101–F110 that `free-to-paid.md` carries. **F16 is still open** — base price is the last
 > charge amount, so a prorated upgrade becomes the plan price MRR sums — and it is the one
 > that still makes "what MRR means" a live question.
+>
+> **F16/F30 fixed 2026-12-30, then corrected the same day.** `modalRecurringPriceCents`
+> (`ledger_service.go`) replaced "last charge wins" with "the most frequently charged
+> positive amount wins" — so a single prorated outlier against an established majority no
+> longer becomes the price. Its first version broke a frequency TIE toward the MORE RECENT
+> amount, which reintroduces exactly this finding for the single most common real shape: a
+> store with only TWO recurring charges (every count is 1, so it's a tie by construction),
+> where the second, more recent one is a mid-cycle proration. **Corrected same day:** the
+> tie now resolves toward the HIGHER amount instead, because a prorated charge is
+> mathematically bounded BELOW the full price it is a fraction of — the Partner API exposes
+> no field that distinguishes a partial-period charge from a full one (confirmed: neither
+> `AppSubscriptionSale`'s GraphQL selection nor `transactionNode
+> (shopify_partner_client.go)` carries anything but `billingInterval`/`chargeId`/amounts),
+> so this is a genuine "the data cannot tell them apart" case, not a missed field. The
+> chosen rule's own failure mode: a genuine downgrade that has billed its new, lower price
+> exactly once reads as the OLD higher price for one more billing cycle, until the new
+> price bills a second time — self-healing, and judged less harmful than briefly reporting
+> a one-off proration as the permanent price. See `modalRecurringPriceCents`'s doc comment
+> for the full argument.
 
 > **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
 > *"What MRR means — the system disagrees with itself"* — resolves across this chain and

@@ -222,8 +222,7 @@ double-run harmless is ⑪–⑬ below.
                     `modalRecurringPriceCents(recurringTxs)` — the MOST FREQUENT positive
                     recurring-charge amount (not "most-recent FULL" — frequency, not
                     recency, since a recency rule still picks the wrong amount for a store
-                    whose MOST RECENT full charge isn't its typical one), ties broken
-                    toward the more recent occurrence so a genuine plan change still wins.
+                    whose MOST RECENT full charge isn't its typical one).
                     future.md's second failure mode (a negative price from a refund/
                     adjustment sub) is handled: non-positive amounts are never candidates;
                     an all-non-positive history falls back to the last charge's own amount
@@ -233,6 +232,18 @@ double-run harmless is ⑪–⑬ below.
                     collapse (docs/REPORTS.md:223) stays as a safety net for the narrower
                     remaining cases (all-non-positive history, a brand-new single-charge
                     store with no "mode" yet).
+                  ⚠ **Corrected 2026-12-30, same day — the tie-break above was wrong.**
+                    "Ties broken toward the more recent occurrence" reintroduces this exact
+                    finding whenever a store has exactly TWO recurring charges (frequency
+                    ties 1-vs-1 by construction) and the second, more recent one is a
+                    mid-cycle proration — the single most common real shape, not an edge
+                    case. The Partner API has no field distinguishing a partial-period
+                    charge from a full one, so the tie is now broken toward the HIGHER
+                    amount instead (a proration is bounded below the full price it is a
+                    fraction of). Documented failure mode: a genuine downgrade billed once
+                    at its new, lower price reads as the old higher price for one more
+                    cycle — self-healing, and the accepted cost of this direction. See
+                    `modalRecurringPriceCents`'s doc comment in `ledger_service.go`.
 
 ⑤ WANT: an annual payer and a monthly payer are comparable in one MRR number
         └─ need: a billing period per subscription, and a normalisation to months

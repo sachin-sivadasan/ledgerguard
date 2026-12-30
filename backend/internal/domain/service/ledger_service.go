@@ -246,13 +246,56 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 //
 // The fix: the amount a store is charged MOST OFTEN across its recorded
 // history is its plan price; a single prorated or adjusted charge is an
-// outlier against that majority, not a replacement for it. Ties (equally
-// frequent amounts — most commonly a genuine plan change, half-and-half) are
-// broken toward the MORE RECENT amount, so an actual upgrade still wins once
-// it has billed as often as the old price. A non-positive resulting amount
-// (a recurring row that nets to zero or negative — i.e. an adjustment/credit)
-// is never a candidate: it is still a RECURRING transaction for billing
-// interval and date purposes, it just cannot be a "price."
+// outlier against that majority, not a replacement for it.
+//
+// Corrected 2026-12-30 (review of this same task): the first version of this
+// fix broke a frequency TIE toward the MORE RECENT amount. That reintroduces
+// the exact defect it fixed for the single most common real shape — a store
+// with exactly two recurring charges, one of them prorated. Every count is 1,
+// so it is a tie by construction, and if the prorated charge happens to be
+// the more recent of the two (a mid-cycle upgrade/downgrade bills the
+// proration immediately; the next FULL charge is up to a billing cycle away),
+// recency hands the prorated amount the win — F16 again, just moved from "the
+// last charge always wins" to "the last charge wins whenever nothing has
+// repeated yet," which is most new subscriptions.
+//
+// The Partner API gives no field to tell a partial-period charge from a
+// full one directly: `AppSubscriptionSale` carries `billingInterval`
+// (ANNUAL/EVERY_30_DAYS) and `chargeId`, but nothing about the fraction of
+// the period actually billed (see `shopify_partner_client.go`'s
+// transactionNode and `docs/derivations/money-and-currency.md`, which
+// documents every field Shopify exposes here and confirms proration is not
+// one of them). So this is a genuine "the data cannot distinguish them"
+// case, not a missed field.
+//
+// What the data DOES support: a prorated charge is mathematically bounded
+// BELOW the full price it is a fraction of (it bills for some of a period,
+// never more than all of it), so on a tie this now prefers the HIGHER
+// amount, not the more recent one. A real upgrade still wins immediately
+// whenever the new price is also the higher one (the common case — most
+// plan changes on a tie are upgrades, and an upgrade's immediate proration
+// is itself below the new full price, so the new full price's amount is both
+// higher and will keep recurring). Ties where the two amounts are equal
+// cannot occur: they are already merged into one candidate by `byAmount`.
+//
+// Stated failure mode: a genuine DOWNGRADE that has billed its new, LOWER
+// price exactly once (so it ties 1-vs-1 against the one historical charge at
+// the old, higher price) is read as the OLD higher price for one more
+// billing cycle, until the new price bills a second time and wins outright
+// on frequency. This is the same shape of temporary, self-healing error the
+// original recency rule had in the other direction — bounded to one cycle,
+// corrected by the very next sync that observes it — but it errs toward
+// OVERstating the price (a stale-high MRR) rather than UNDERstating it from
+// a one-off proration, which was judged the less harmful direction: a
+// developer briefly shown a too-high number for a store they just discounted
+// is a smaller, slower-moving surprise than a store's MRR silently dropping
+// to a partial-period fragment every time a mid-cycle adjustment lands,
+// which — per the F16 report — was the complaint that opened this fix.
+//
+// A non-positive resulting amount (a recurring row that nets to zero or
+// negative — i.e. an adjustment/credit) is never a candidate: it is still a
+// RECURRING transaction for billing interval and date purposes, it just
+// cannot be a "price."
 //
 // When every recurring charge is non-positive (this store's entire recurring
 // history is refunds/adjustments), there is no positive amount anywhere in
@@ -267,7 +310,6 @@ func modalRecurringPriceCents(recurringTxs []*entity.Transaction) int64 {
 	type candidate struct {
 		amount int64
 		count  int
-		lastAt time.Time
 	}
 
 	byAmount := make(map[int64]*candidate)
@@ -285,9 +327,6 @@ func modalRecurringPriceCents(recurringTxs []*entity.Transaction) int64 {
 			byAmount[amount] = c
 		}
 		c.count++
-		if tx.TransactionDate.After(c.lastAt) {
-			c.lastAt = tx.TransactionDate
-		}
 	}
 
 	var best *candidate
@@ -299,15 +338,12 @@ func modalRecurringPriceCents(recurringTxs []*entity.Transaction) int64 {
 			if c.count > best.count {
 				best = c
 			}
-		case !c.lastAt.Equal(best.lastAt):
-			if c.lastAt.After(best.lastAt) {
-				best = c
-			}
 		case c.amount > best.amount:
-			// Map iteration order is not deterministic (CLAUDE.md §8); this
-			// final tiebreak only fires when count AND lastAt are both
-			// exactly equal, which keeps the result the same regardless of
-			// iteration order.
+			// Map iteration order is not deterministic (CLAUDE.md §8); on a
+			// frequency tie this is the only tiebreak (see the func comment:
+			// prefer the higher amount, not the more recent one), and it
+			// fires identically regardless of iteration order since it
+			// compares every amount against the current best.
 			best = c
 		}
 	}

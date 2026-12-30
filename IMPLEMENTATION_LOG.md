@@ -7795,3 +7795,92 @@ earnings_report_handler.go` (+ `earnings_report_display_currency_test.go`),
 `frontend-flutter/lib/screens/dashboard/dashboard_screen.dart`.
 
 Full report: `.superpowers/sdd/2026-12-30-user-visible/task-4-report.md`.
+
+## 2026-12-30 — Fix two Critical findings on Task 4 (tie-break reversion, F22 re-scoped)
+
+A Critical-severity review of the Task 4 entry above found two problems in that same
+day's work, before anything shipped further.
+
+**Critical 1 — the tie-break reintroduced F16.** The fix above broke a frequency tie
+toward the MORE RECENT amount. That degenerates for a 1-vs-1 tie (exactly two recurring
+charges — every count is 1, so it's always a tie) whenever the second, more recent charge
+is a mid-cycle proration: a new subscription's second charge is exactly this shape, and
+it is the most common one, not an edge case. Confirmed with a new unit test
+(`TestModalRecurringPriceCents_OneVsOne_Prorated`) before fixing: under the old rule it
+picked 980 (the prorated amount) over 2900 (the established full price).
+
+Checked whether the data can distinguish a partial-period charge from a full one before
+picking a replacement rule: `AppSubscriptionSale`'s GraphQL selection
+(`shopify_partner_client.go`) and `transactionNode` carry `billingInterval`
+(ANNUAL/EVERY_30_DAYS) and `chargeId`, nothing about the fraction of a period billed; the
+Partner API exposes no proration flag or period-start field. `docs/derivations/
+money-and-currency.md` confirms no such field exists anywhere in this ingestion path.
+This is a genuine "the data cannot tell them apart" case.
+
+Decision: break the tie toward the HIGHER amount instead of the more recent one. A
+prorated charge is mathematically bounded BELOW the full price it is a fraction of, so on
+a tie the higher amount is more likely the real plan price. Stated failure mode: a genuine
+downgrade that has billed its new, lower price exactly once ties 1-vs-1 against the one
+historical charge at the old, higher price, and reads as the OLD higher price for one more
+billing cycle — self-healing once the new price bills a second time, and judged less
+harmful than reporting a one-off proration as a store's permanent price (the complaint
+F16 opened with). `TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent` (2-vs-2, a
+genuine upgrade) was renamed `_TieBreaksToHigherAmount`: its scenario happens to have the
+new price both more recent AND higher, so it still passes and does not discriminate
+between the two rules — it is the 1-vs-1 tests that do.
+
+New tests (`ledger_service_test.go`, calling `modalRecurringPriceCents` directly):
+`TestModalRecurringPriceCents_OneVsOne_Prorated` (decisive — must pick the older, higher,
+full-price charge, not the newer, lower, prorated one), `_OneVsOne_GenuineUpgrade`
+(both rules agree, included for completeness), `_OneVsOne_Downgrade_StaleForOneCycle`
+(pins the chosen rule's own accepted failure mode, so a future reader does not "fix" it
+back into F16), `_SingleCharge`, `_ZeroPositiveRecurring`.
+
+**Critical 2 — F22 was never user-visible; re-scoped, not re-fixed.** The review asked
+whether `CalculateActiveMRR`/`CalculateRevenueAtRisk` already excluded CHURNED before this
+task (they do — `metrics_engine.go:20-40`, unchanged by Task 4) and whether
+`LedgerRebuildResult.TotalMRRCents` reaches any user-visible surface. Traced every
+caller: `sync_service.go`'s `SyncResult.TotalMRRCents` is discarded by
+`SyncHandler.SyncApp` (`sync.go:160-167`) before the JSON response is written
+(`message`/`app_id`/`app_name`/`transaction_count`/`synced_at` only); it is in no
+migration (`daily_metrics_snapshot` has only `ActiveMRRCents`/`RevenueAtRiskCents`); and
+`frontend-flutter/lib` has zero references to `total_mrr`/`totalMrr`. The one HTTP field
+actually named `total_mrr_cents` (`handler/metrics.go`'s `AggregateMetricsResponse`) is a
+different value, summed from `ActiveMRRCents` across apps, and never carried this bug.
+
+Kept the fix (`!sub.RiskState.IsChurned()`) — it is a real internal inconsistency and is
+now correct and harmless — but stopped describing it as a user-visible defect. Moved
+`docs/DERIVATION_FINDINGS.md`'s F22 row from S2 ("the customer sees a wrong number") to
+S3 ("operability, observability, dead code") and rewrote it to name that this is the
+SECOND correction to that row: the original write-up pointed at the wrong file
+(`valueobject/risk_state.go`, which has nothing to do with the bug), and the first
+correction (earlier the same day) fixed the bug description but invented a "the
+dashboard's total ... could silently disagree" sentence with no caller traced to support
+it — a row that gets rewritten to match each successive fix stops being evidence. Updated
+`docs/OPEN_WORK.md`'s Task 4 summary line to drop F22 from the "user-visible, fixed" list.
+
+**Mutations (each reverted, `git status --porcelain` clean before committing):**
+1. Restored the recency tie-break in `modalRecurringPriceCents` →
+   `TestModalRecurringPriceCents_OneVsOne_Prorated` failed: `modalRecurringPriceCents =
+   980, want 2900 (the full price) — the more recent prorated charge (980) won instead,
+   reintroducing F16 for the most common real shape: a new subscription's second charge`.
+2. Critical 2's outcome is documentation-only (the fix itself was already correct and is
+   kept as-is) — no code mutation applies; re-running
+   `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk`'s own existing mutation (gate
+   reverted to `sub.IsActive()`) still fails the same way it did in the original task, which
+   only re-confirms the internal fix is real, not that it is user-visible. Skipped
+   inventing a second mutation for a claim ("not user-visible") that is a documentation
+   correction, not a code path.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green. `flutter analyze && flutter test` from `frontend-flutter/` —
+unaffected by this round (no Flutter files touched); re-run for completeness.
+
+Files: `backend/internal/domain/service/ledger_service.go` (+ its `_test.go`),
+`docs/DERIVATION_FINDINGS.md`, `docs/OPEN_WORK.md`,
+`docs/derivations/plan-and-price.md`, `docs/derivations/ledger-rebuild.md`,
+`docs/derivations/risk-and-cancel-trap.md`, `TEST_PLAN.md`, `verification.md`,
+`IMPLEMENTATION_LOG.md` (this entry).
+
+Full report:
+`.superpowers/sdd/2026-12-30-user-visible/task-4-fix1-report.md`.

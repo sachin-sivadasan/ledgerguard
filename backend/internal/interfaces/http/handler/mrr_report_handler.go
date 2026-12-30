@@ -33,6 +33,9 @@ type MRRReportHandler struct {
 	// converter, a ?display_currency= request answers 503, never native
 	// figures mislabelled with the requested currency (Task 4e brief).
 	converter CurrencyConverter
+
+	// planLabelRepo is optional — see SetPlanLabelRepo.
+	planLabelRepo repository.PlanLabelRepository
 }
 
 // NewMRRReportHandler constructs an MRRReportHandler.
@@ -54,6 +57,15 @@ func NewMRRReportHandler(
 // ?display_currency= on GetMRRReport.
 func (h *MRRReportHandler) SetCurrencyConverter(c CurrencyConverter) {
 	h.converter = c
+}
+
+// SetPlanLabelRepo wires the plan-label system (plan_label.go) into the MRR
+// report's per-plan breakdown (F28). Optional and nil-checked, same pattern
+// as every other setter here: an unwired handler keeps compiling and grouping
+// by the raw (usually empty, for live data) Subscription.PlanName exactly as
+// before.
+func (h *MRRReportHandler) SetPlanLabelRepo(repo repository.PlanLabelRepository) {
+	h.planLabelRepo = repo
 }
 
 // mrrPlan is a single per-plan MRR row in the report.
@@ -121,7 +133,8 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 	}
 
 	interval := resolveTrendInterval(from, to)
-	plans := buildMRRPlans(subs)
+	labeler := newPlanLabeler(planLabelMapFor(r.Context(), h.planLabelRepo, app.ID))
+	plans := buildMRRPlans(subs, labeler)
 	report := buildMRRReport(subs, plans, snapshots, from, to)
 	report.Interval = string(interval)
 	report.Trend = buildMRRTrend(downsampleSnapshots(snapshots, interval))
@@ -310,11 +323,18 @@ func buildMRRReport(subs []*entity.Subscription, plans []mrrPlan, snapshots []*e
 	}
 }
 
-// buildMRRPlans groups ALL subscriptions by plan name and computes, per plan, the
-// SAFE (active) count, MRR (Σ MRR of SAFE subs) and its share of total plan MRR.
-// Result is sorted by MRR descending. An empty plan name is kept as its own bucket
-// (not special-cased), mirroring retention.
-func buildMRRPlans(subs []*entity.Subscription) []mrrPlan {
+// buildMRRPlans groups ALL subscriptions by plan (via labeler — see
+// plan_label.go: real PlanName when the sync captured one, else a developer
+// label or price-tier pseudo-label, e.g. "$29.00/mo") and computes, per plan,
+// the SAFE (active) count, MRR (Σ MRR of SAFE subs) and its share of total
+// plan MRR. Result is sorted by MRR descending.
+//
+// F28: this used to group by the raw Subscription.PlanName, which the ledger
+// rebuild leaves empty for every subscription derived from live Partner-API
+// transactions (they carry no plan-name field) — so every live app rendered
+// one unnamed bucket here. Grouping by the labeler instead matches what
+// active_customers/customer_insights/subscriptions report already do.
+func buildMRRPlans(subs []*entity.Subscription, labeler planLabeler) []mrrPlan {
 	type agg struct {
 		safeCount int
 		mrr       int64
@@ -323,11 +343,12 @@ func buildMRRPlans(subs []*entity.Subscription) []mrrPlan {
 	order := make([]string, 0)
 	var totalMrr int64
 	for _, s := range subs {
-		a, ok := byPlan[s.PlanName]
+		plan := labeler.label(s)
+		a, ok := byPlan[plan]
 		if !ok {
 			a = &agg{}
-			byPlan[s.PlanName] = a
-			order = append(order, s.PlanName)
+			byPlan[plan] = a
+			order = append(order, plan)
 		}
 		if s.RiskState == valueobject.RiskStateSafe {
 			a.safeCount++

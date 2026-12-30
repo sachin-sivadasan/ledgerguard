@@ -10,7 +10,7 @@ entity "users" as users {
   *firebase_uid : VARCHAR(128) <<UNIQUE>>
   *email : VARCHAR(255)
   *role : VARCHAR(20) <<CHECK: OWNER, ADMIN>>
-  plan_tier : VARCHAR(20) <<DEFAULT: FREE>>
+  plan_tier : VARCHAR(20) <<DEFAULT: FREE, CHECK: FREE/STARTER/PRO (000063, F47)>>
   onboarding_completed_at : TIMESTAMPTZ
   created_at : TIMESTAMPTZ
 }

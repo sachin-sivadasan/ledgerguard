@@ -313,8 +313,9 @@ func TestRetention_CurrencyNonUSD(t *testing.T) {
 	}
 }
 
-// TestRetention_EmptyPlanNameBucket verifies subs with an empty plan name form their
-// own bucket rather than being dropped.
+// TestRetention_EmptyPlanNameBucket verifies subs with an empty plan name group under
+// the price-tier pseudo-label rather than a bucket literally named "" (F28 — see the
+// matching comment on TestMRR_EmptyPlanNameBucket).
 func TestRetention_EmptyPlanNameBucket(t *testing.T) {
 	appID := uuid.New()
 	pa := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
@@ -334,8 +335,8 @@ func TestRetention_EmptyPlanNameBucket(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(resp.Plans) != 1 || resp.Plans[0].PlanName != "" || resp.Plans[0].RetainedMrrCents != 4000 {
-		t.Errorf("expected one empty-name plan bucket with 4000 retained, got %+v", resp.Plans)
+	if len(resp.Plans) != 1 || resp.Plans[0].PlanName == "" || resp.Plans[0].RetainedMrrCents != 4000 {
+		t.Errorf("expected one priced-pseudo-label plan bucket (not empty-named) with 4000 retained, got %+v", resp.Plans)
 	}
 }
 

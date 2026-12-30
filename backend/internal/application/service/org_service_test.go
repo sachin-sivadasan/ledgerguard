@@ -105,6 +105,16 @@ func (r *mockOrgRepo) Update(_ context.Context, org *entity.Organization) error 
 	return nil
 }
 
+func (r *mockOrgRepo) UpdatePlanTier(_ context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	org, ok := r.orgs[id]
+	if !ok {
+		return "", errors.New("organization not found")
+	}
+	old := org.PlanTier
+	org.PlanTier = tier
+	return old, nil
+}
+
 func (r *mockOrgRepo) Delete(_ context.Context, id uuid.UUID) error {
 	if _, ok := r.orgs[id]; !ok {
 		return errors.New("organization not found")

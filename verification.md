@@ -2465,3 +2465,60 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this entry) all
       updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Fix: plans, tiers and what a customer was charged (F29, F47, F66, F28-partial — user-visible-defects Task 3, 2026-12-30)
+
+- [x] F29 — established `organization.PlanTier` as authoritative from the code (ADR-034,
+      every org-scoped gate, the single remaining `users.PlanTier` reader) before
+      changing anything, per the task's explicit requirement. Fixed by syncing
+      `organization.PlanTier` to every org the paying user OWNS, never one they merely
+      belong to.
+- [x] F47 — repo-owner-approved schema change (migration `000063`), `ExpectedSchemaVersion`
+      bumped 62→63 in the same commit, forward-only, no existing rows altered.
+      `organizations.plan_tier`'s own CHECK was checked first and already allowed
+      STARTER (migration `000036`) — the two tables did not actually disagree, as the
+      task asked to verify.
+- [x] F66 — verified the field-name mismatch against the live backend response shape
+      (`fee_handler.go`'s `ListAvailableTiers`) before fixing the client, rather than
+      guessing which side should change; fixed the client (lower blast radius, response
+      shape used by three other endpoints with the same convention).
+- [x] F21 — re-verified rather than re-fixed: the one live consumer of the static
+      fallback was checked and found to already be safe (F143), per the task's explicit
+      note that a previous fix may have already closed the dangerous half. No code
+      change made; recorded as re-verified in `docs/DERIVATION_FINDINGS.md`.
+- [x] F28 — verified the claim's accuracy before acting: read the actual Partner API
+      GraphQL queries and confirmed no plan-name field exists anywhere in them, so
+      `PlanName` staying empty is permanent, not a bug to fix. Fixed the fixable half
+      (MRR-by-Plan/Retention-by-Plan grouping) by reusing the existing `planLabeler`
+      already used by three sibling reports. Left the `?plan=` filter and the Flutter
+      dropdown open rather than guessing at a larger repository/serialization change —
+      recorded in `docs/OPEN_WORK.md` and `docs/DERIVATION_FINDINGS.md`.
+- [x] F31 — re-verified the claim (confirmed no PAID_OUT writer exists anywhere) and
+      stopped rather than implementing `future.md`'s documented fix, since that fix
+      alters earnings/rebuild logic (CLAUDE.md §6) and no owner confirmation for it was
+      given in this task's brief. Left open, recorded in both tracking docs.
+- [x] Required mutations run, each confirmed failing with the right symptom, then
+      reverted and confirmed `git status --porcelain` clean before moving on:
+      1. F29's fix (`syncOwnedOrgsPlanTier` call replaced with `return nil`) →
+         `TestPaidUpgradeGrantsOrgEntitlement` failed: `org ... PlanTier = FREE, want
+         PRO — a paid upgrade granted no org-level entitlement`.
+      2. F47's migration (STARTER removed from the CHECK, back to `('FREE', 'PRO')`) →
+         `TestUsersPlanTierCheckAllowsStarter` failed.
+      3. F66's field-name fix (factory reverted to `name`/`rate_pct` only) →
+         `RevenueShareTier.fromJson parses the live /api/v1/tiers response shape`
+         failed: `Expected: 'Small Developer', Actual: ''`.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green (every package `ok`).
+- [x] `flutter analyze && flutter test` from `frontend-flutter/` — `flutter analyze`:
+      "No issues found!"; `flutter test`: 206 passed, 1 pre-existing skip, 0 failures.
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`/`t.Fatalf`.
+- [x] No HTTP status code or `error.message` changed anywhere in this diff.
+- [x] No SSH, no `docker`, no live database or Redis — local source and `go`/
+      `flutter` test runs only. The migration is a file, never applied.
+- [x] `DATABASE_SCHEMA.md`, `docs/ER_current.puml`, `docs/OPEN_WORK.md` (§1a: three rows
+      moved out as FIXED, F28's row updated to PARTIAL with the narrower remaining
+      scope, counts updated 35→32 / 23→20 OPEN), `docs/DERIVATION_FINDINGS.md` (six
+      Status cells updated — three FIXED, F28 OPEN to PARTIAL, F21/F31 re-verified
+      PARTIAL unchanged), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`
+      (this entry) all updated.
+- [x] No attribution/session trailers added to any file or the commit message.

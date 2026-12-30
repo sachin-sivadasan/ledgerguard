@@ -88,6 +88,7 @@ const (
 	AuditResourceAPIKey       AuditResourceType = "API_KEY"
 	AuditResourceSettings     AuditResourceType = "SETTINGS"
 	AuditResourceWebhook      AuditResourceType = "WEBHOOK"
+	AuditResourceOrganization AuditResourceType = "ORGANIZATION"
 
 	// AuditResourcePlatform is the resource for actions that are not scoped to
 	// one tenant's row — admin list reads and platform-wide triggers.

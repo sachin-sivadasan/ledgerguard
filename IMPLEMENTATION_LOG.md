@@ -7593,3 +7593,84 @@ fee_audit_screen,ledger_recon_screen}.dart`,
 `frontend-flutter/test/services/{fee_audit_parse_test,ledger_recon_parse_test}.dart`.
 
 Full report: `.superpowers/sdd/2026-12-30-user-visible/task-2-report.md`.
+
+## [2026-12-30] Fix: plans, tiers and what a customer was charged (F29, F47, F66, F28-partial — Task 3 of the user-visible-defects plan)
+
+**F29 — a paid upgrade grants almost nothing.** Established from the code which column
+is authoritative before changing anything: ADR-034 says outright "Plan tier moves from
+`users` to `organizations` table (after backfill)"; every org-scoped gate
+(`handler/app.go`'s app-limit check, `handler/metrics.go`'s PRO portfolio-view gate)
+already reads `organization.PlanTier` exclusively, and `users.PlanTier` has exactly one
+remaining reader (`ai_insight_service.go`'s single-user AI-insights gate). The
+checkout/webhook path carries only a userID, never an org, but `auth.go` auto-provisions
+exactly one org per new user with them as OWNER at signup, so "the org(s) this user
+owns" is a real, bounded set, not a guess. `BillingService.updateUserPlanTier` now also
+calls `syncOwnedOrgsPlanTier`, wired via an optional `SetOrgEntitlementSync(memberRepo,
+orgRepo)` setter: it updates `organization.PlanTier` (new
+`OrganizationRepository.UpdatePlanTier`, a single targeted `UPDATE`, mirroring
+`UserRepository.UpdatePlanTier`) for every org where this user's `OrgMember.Role ==
+OrgRoleOwner` — never for an org they merely belong to, which would have granted
+entitlement nobody paid for. A failure now propagates (delivery claim released, retried),
+not swallowed.
+
+**F47 — STARTER purchase could never be recorded.** Repo-owner-approved schema change:
+migration `000063_allow_starter_user_plan_tier` widens `users.plan_tier`'s CHECK from
+`('FREE','PRO')` to `('FREE','STARTER','PRO')`. `organizations.plan_tier` (migration
+`000036`) already allowed STARTER — the two tables did not actually disagree on legal
+values, only `users` was behind. `ExpectedSchemaVersion` bumped 62→63 in the same commit.
+
+**F66 — tiers render as 0%.** `RevenueShareTier.fromJson` (Flutter) read `name`/`rate_pct`;
+`GET /api/v1/tiers` sends `display_name`/`revenue_share_pct`. Fixed the client to read
+the keys the backend actually sends, with the old keys kept as a fallback so the static
+published schedule (built directly in Dart) and anything else still parses.
+
+**F28 — partial.** Confirmed from the actual Partner API GraphQL queries
+(`shopify_partner_client.go`) that no plan-name field exists anywhere the sync reads —
+`ledger_service.go`'s hardcoded `""` is permanent, not a bug. What was fixable: MRR-by-Plan
+(`mrr_report_handler.go`) and Retention-by-Plan (`retention_handler.go`) grouped by the
+raw, always-empty field while three sibling reports already grouped via the existing
+price-tier `planLabeler` (`plan_label.go`). Both now take a `planLabeler` the same way,
+closing the "renders one unnamed bucket" half. Still open (not attempted): the `?plan=`
+query filter (SQL-level `WHERE plan_name = $x`) and the Flutter plan-filter dropdown,
+both of which would need the labeler applied inside the repository query and the list
+JSON serialization — a larger change.
+
+**F21 — re-verified, no change.** The one live consumer of the static tier fallback
+(`EarningsProvider.tiers`, read by the Earnings screen's generic "Revenue Share Tiers"
+schedule card) never labels the fallback as the reader's own tier; the F143 fix already
+made that safe before this task started.
+
+**F31 — re-verified, unchanged.** Confirmed `EarningsCalculator.DetermineEarningsStatus`
+still returns only PENDING/AVAILABLE and nothing writes PAID_OUT. The documented fix (a
+third time-derived status) touches earnings/rebuild logic; left for a future task per
+`future.md`'s own note on this item.
+
+**Mutation testing (each reverted after confirming, `git status --porcelain` clean
+before the real commit):**
+1. Reverted F29's fix (`syncOwnedOrgsPlanTier` call replaced with a bare `return nil`) →
+   `TestPaidUpgradeGrantsOrgEntitlement` failed: `org ... PlanTier = FREE, want PRO — a
+   paid upgrade granted no org-level entitlement`.
+2. Reverted F47's migration (STARTER removed from the CHECK) →
+   `TestUsersPlanTierCheckAllowsStarter` failed.
+3. Reverted F66's field-name fix (back to `name`/`rate_pct` only) →
+   `RevenueShareTier.fromJson parses the live /api/v1/tiers response shape` failed:
+   `Expected: 'Small Developer', Actual: ''`.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green (all packages `ok`). `flutter analyze && flutter test` from
+`frontend-flutter/` — green (0 issues; 206 passed, 1 pre-existing skip, 0 failures).
+
+Files: `backend/migrations/000063_allow_starter_user_plan_tier.{up,down}.sql` (new),
+`backend/internal/infrastructure/persistence/schema_version.go`,
+`backend/internal/domain/repository/organization_repository.go`,
+`backend/internal/infrastructure/persistence/org_repository.go`,
+`backend/internal/domain/entity/audit_log.go`,
+`backend/internal/application/service/billing_service.go` (+ new
+`billing_org_entitlement_test.go`), `backend/cmd/server/main.go`,
+`backend/internal/interfaces/http/handler/{mrr_report_handler,retention_handler}.go`
+(+ their `_test.go`), `backend/internal/infrastructure/persistence/
+users_plan_tier_check_test.go` (new),
+`frontend-flutter/lib/models/earning_model.dart`,
+`frontend-flutter/test/models/earning_model_mapping_test.dart`.
+
+Full report: `.superpowers/sdd/2026-12-30-user-visible/task-3-report.md`.

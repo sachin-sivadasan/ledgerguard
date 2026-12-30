@@ -31,7 +31,10 @@ func (s *stubOrgRepo) FindBySlug(context.Context, string) (*entity.Organization,
 	return s.org, nil
 }
 func (s *stubOrgRepo) Update(context.Context, *entity.Organization) error { return nil }
-func (s *stubOrgRepo) Delete(context.Context, uuid.UUID) error            { return nil }
+func (s *stubOrgRepo) UpdatePlanTier(context.Context, uuid.UUID, valueobject.PlanTier) (valueobject.PlanTier, error) {
+	return "", nil
+}
+func (s *stubOrgRepo) Delete(context.Context, uuid.UUID) error { return nil }
 
 type stubMemberRepo struct{ member *entity.OrgMember }
 

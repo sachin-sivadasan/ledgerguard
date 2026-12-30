@@ -2388,3 +2388,31 @@ F36, F50 — user-visible-defects Task 1, 2026-12-30)".
 
 Full verification run: `verification.md` → "Fix: figures that are not measurements
 (F67, F68, F64, F58, F62, F63 — user-visible-defects Task 2, 2026-12-30)".
+
+**Backend** (`backend/internal/...`), `go test ./... -count=1` — plans, tiers and what a
+customer was charged (F29, F47, F66, F28-partial — Task 3, 2026-12-30):
+- `billing_org_entitlement_test.go` (F29, new) — `TestPaidUpgradeGrantsOrgEntitlement`
+  (a webhook-driven upgrade also flips `organization.PlanTier` for the org the user
+  owns), `TestPaidUpgradeDoesNotTouchOrgsUserDoesNotOwn` (an org the user is merely
+  ADMIN on stays untouched — the "grants entitlement nobody paid for" negative control),
+  `TestOrgEntitlementSyncUnwiredIsNoOp` (an unwired `BillingService` still completes the
+  webhook), `TestOrgEntitlementSyncFailurePropagates` (a failed org-tier write surfaces
+  as an error so the delivery retries). Mutation: replace `syncOwnedOrgsPlanTier`'s call
+  with `return nil` → `TestPaidUpgradeGrantsOrgEntitlement` fails.
+- `users_plan_tier_check_test.go` (F47, new) — `TestUsersPlanTierCheckAllowsStarter`
+  discovers migration `000063` on disk and asserts its CHECK adds `'STARTER'` without
+  dropping `'FREE'`/`'PRO'`. Mutation: drop `'STARTER'` from the migration file → fails.
+- `frontend-flutter/test/models/earning_model_mapping_test.dart` (F66) — new
+  `RevenueShareTier.fromJson` group: parses the exact live `/api/v1/tiers` response
+  shape (`code`/`display_name`/`revenue_share_pct`/…) to a non-empty name and the real
+  rate; still accepts the older `name`/`rate_pct` keys. Mutation: revert the factory to
+  read only `name`/`rate_pct` → the live-shape test fails (`Expected: 'Small
+  Developer', Actual: ''`).
+- `mrr_report_handler_test.go` / `retention_handler_test.go` (F28, updated) —
+  `TestMRR_EmptyPlanNameBucket`/`TestRetention_EmptyPlanNameBucket` now assert a
+  price-tier pseudo-label bucket (e.g. `$40.00/mo`), not a bucket literally named `""`,
+  proving both reports group via the shared `planLabeler` rather than the raw,
+  live-data-empty `Subscription.PlanName`.
+
+Full verification run: `verification.md` → "Fix: plans, tiers and what a customer was
+charged (F29, F47, F66, F28-partial — user-visible-defects Task 3, 2026-12-30)".

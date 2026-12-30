@@ -26,6 +26,10 @@ type BillingService struct {
 	proPlanID      string
 	tracker        domainservice.EventTracker
 	auditSvc       *AuditService
+
+	// memberRepo/orgRepo: see SetOrgEntitlementSync.
+	memberRepo repository.MemberRepository
+	orgRepo    repository.OrganizationRepository
 }
 
 // SetTracker sets the event tracker for billing lifecycle events.
@@ -38,6 +42,42 @@ func (s *BillingService) SetTracker(t domainservice.EventTracker) {
 // every existing construction site keeps compiling without wiring this up.
 func (s *BillingService) SetAuditService(a *AuditService) {
 	s.auditSvc = a
+}
+
+// SetOrgEntitlementSync wires the org repositories so a plan-tier write also
+// updates the organization(s) this user OWNS (F29).
+//
+// ADR-034 is explicit: "Plan tier moves from `users` to `organizations` table
+// (after backfill)". Every org-scoped gate already reads organization.PlanTier
+// (handler/app.go's app-limit check, handler/metrics.go's portfolio-view
+// gate) — organizations is the authoritative column for entitlements that are
+// shared across an org's members (apps, webhooks, SSO). users.PlanTier is the
+// leftover write from before that migration: updateUserPlanTier kept writing
+// it, nothing was ever added to also write organizations, and the one
+// remaining reader of users.PlanTier is the single-user AI-insights gate
+// (ai_insight_service.go). A paid upgrade therefore flipped the AI-insights
+// gate and nothing else — every org-scoped entitlement stayed on whatever
+// tier the org was created with.
+//
+// The checkout/webhook path carries only a userID, never an org — CreateCheckout
+// has no org parameter and RequireOrg is not applied to /billing/* routes — so
+// there is no single "the org this payment is for" to read off the request.
+// What IS unambiguous: auth.go auto-provisions exactly one organization per
+// new user, with that user as OWNER, at signup (CreateOrganization in the
+// new-user branch) — so "the org(s) this user owns" is a real, bounded set
+// derived from org membership, not a guess. Updating ONLY orgs where this
+// user holds OrgRoleOwner is the safe direction: it can only grant
+// entitlement to organizations this paying user controls, never to an org
+// they merely belong to (ADMIN/VIEWER) that someone else owns — which is the
+// "could grant entitlements nobody paid for" failure mode this fix must not
+// reintroduce from the other side.
+//
+// Optional and nil-checked, same pattern as SetTracker/SetAuditService above:
+// every existing construction site keeps compiling without wiring this up,
+// and in that unwired state the defect is merely unchanged, not worsened.
+func (s *BillingService) SetOrgEntitlementSync(memberRepo repository.MemberRepository, orgRepo repository.OrganizationRepository) {
+	s.memberRepo = memberRepo
+	s.orgRepo = orgRepo
 }
 
 // NewBillingService creates a new BillingService.
@@ -477,6 +517,48 @@ func (s *BillingService) updateUserPlanTier(ctx context.Context, userID uuid.UUI
 			"old_tier":    oldTier.String(),
 			"new_tier":    tier.String(),
 		}, "", "")
+	}
+
+	return s.syncOwnedOrgsPlanTier(ctx, userID, tier, deliveryID)
+}
+
+// syncOwnedOrgsPlanTier is the F29 fix: a billing event must also flip the
+// entitlement every org-scoped gate actually reads (organization.PlanTier),
+// not just users.PlanTier. See SetOrgEntitlementSync for why "orgs this user
+// OWNS" is the correct, non-guessing target.
+//
+// A no-op (nil, nil) when the sync is not wired — see SetOrgEntitlementSync.
+// Returns an error so the webhook handler releases the delivery claim and lets
+// Razorpay's retry pick it back up (same as a failed users.PlanTier write);
+// UpdatePlanTier is idempotent, so a retry after a partial failure here is safe.
+func (s *BillingService) syncOwnedOrgsPlanTier(ctx context.Context, userID uuid.UUID, tier valueobject.PlanTier, deliveryID string) error {
+	if s.memberRepo == nil || s.orgRepo == nil {
+		return nil
+	}
+
+	memberships, err := s.memberRepo.FindByUserID(ctx, userID)
+	if err != nil {
+		logging.FromContext(ctx).Error("failed to look up org memberships for plan-tier sync", zap.String("user_id", userID.String()), zap.Error(err))
+		return fmt.Errorf("find org memberships for user %s: %w", userID, err)
+	}
+
+	for _, m := range memberships {
+		if m.Role != valueobject.OrgRoleOwner {
+			continue
+		}
+		oldOrgTier, err := s.orgRepo.UpdatePlanTier(ctx, m.OrgID, tier)
+		if err != nil {
+			logging.FromContext(ctx).Error("failed to update org plan tier", zap.String("user_id", userID.String()), zap.String("org_id", m.OrgID.String()), zap.String("tier", tier.String()), zap.Error(err))
+			return fmt.Errorf("update plan tier for org %s: %w", m.OrgID, err)
+		}
+		if s.auditSvc != nil && oldOrgTier != tier {
+			orgID := m.OrgID
+			s.auditSvc.Log(ctx, nil, entity.AuditActionBillingPlanChanged, entity.AuditResourceOrganization, &orgID, map[string]any{
+				"delivery_id": deliveryID,
+				"old_tier":    oldOrgTier.String(),
+				"new_tier":    tier.String(),
+			}, "", "")
+		}
 	}
 	return nil
 }

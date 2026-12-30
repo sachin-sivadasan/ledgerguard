@@ -409,7 +409,11 @@ func TestMRR_CurrencyNonUSD(t *testing.T) {
 	}
 }
 
-// TestMRR_EmptyPlanNameBucket verifies a sub with an empty plan name forms its own bucket.
+// TestMRR_EmptyPlanNameBucket verifies a sub with an empty plan name groups under the
+// price-tier pseudo-label, not a bucket literally named "" (F28: on live data every
+// subscription's PlanName is empty — the Partner API's transactions carry no plan-name
+// field — so grouping by the raw field rendered one unnamed bucket for the whole app;
+// buildMRRPlans now groups via planLabeler, same as the other per-plan reports).
 func TestMRR_EmptyPlanNameBucket(t *testing.T) {
 	appID := uuid.New()
 	pa := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
@@ -422,8 +426,8 @@ func TestMRR_EmptyPlanNameBucket(t *testing.T) {
 		&mockPartnerRepoForSub{account: pa},
 	)
 	resp := decodeMRR(t, doMRR(t, h, appID, pa, ""))
-	if len(resp.Plans) != 1 || resp.Plans[0].PlanName != "" || resp.Plans[0].MrrCents != 4000 {
-		t.Errorf("expected one empty-name plan bucket with 4000, got %+v", resp.Plans)
+	if len(resp.Plans) != 1 || resp.Plans[0].PlanName == "" || resp.Plans[0].MrrCents != 4000 {
+		t.Errorf("expected one priced-pseudo-label plan bucket (not empty-named) with 4000, got %+v", resp.Plans)
 	}
 }
 

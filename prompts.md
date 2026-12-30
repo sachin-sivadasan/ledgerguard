@@ -3223,3 +3223,58 @@ selection isn't just the safer choice but the only one that works here.)
   `docs/DERIVATION_FINDINGS.md` (six rows flipped to ✅ FIXED with evidence),
   `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` updated.
 - Commit: see `git log` (prefixed `fix:`, no attribution trailers).
+
+## [2026-12-30] Fix: plans, tiers and what a customer was charged (Task 3 of the user-visible-defects plan)
+
+**Original:**
+> Implement Task 3 of `docs/superpowers/plans/2026-12-30-user-visible-defects.md` —
+> F29, F47, F66, F21, F28, F31. Confirm the payment path end-to-end before touching
+> F29 and say which column is authoritative. Confirm the STARTER schema change.
+> Verify F21's fallback against what consumes an empty tier set. Verify F28/F31
+> against current code and stop rather than guess if a fix is bigger than this task.
+> Required mutations: revert F29's fix, revert the STARTER CHECK value, revert F66's
+> field-name fix — each confirmed failing, then reverted. `go build/vet/test` green
+> from `backend/`, `flutter analyze && flutter test` green from `frontend-flutter/`.
+> stdlib assertions only in Go. No attribution/session trailers. Update
+> `DATABASE_SCHEMA.md`, `docs/ER_current.puml`, `docs/OPEN_WORK.md`,
+> `docs/DERIVATION_FINDINGS.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`,
+> `verification.md`.
+
+**Improved:**
+> (as given — already specified the payment-path investigation requirement for F29,
+> the schema-agreement check for F47, the "check the consumer before trusting the
+> PARTIAL status" instruction for F21, the stop-rather-than-guess escape hatch for
+> F28/F31, the exact three required mutations, and the full doc-update list.)
+
+**Result:**
+- **F29** — established `organization.PlanTier` as authoritative (ADR-034's own
+  words, every org-scoped gate, the single remaining `users.PlanTier` reader) before
+  writing any code. Fixed by syncing `organization.PlanTier` to every org the paying
+  user OWNS (new `SetOrgEntitlementSync`/`syncOwnedOrgsPlanTier`), never one they
+  merely belong to.
+- **F47** — repo-owner-approved migration `000063` widens `users.plan_tier`'s CHECK
+  to include STARTER; `organizations.plan_tier` already allowed it, so the two tables
+  did not actually disagree once checked. `ExpectedSchemaVersion` 62→63 same commit.
+- **F66** — backend sends `display_name`/`revenue_share_pct`; client read
+  `name`/`rate_pct`. Fixed the client to read the real keys, with the old ones kept
+  as a fallback.
+- **F21** — re-verified, not re-fixed: the fallback's one live consumer was already
+  made safe by an earlier fix (F143); no code change.
+- **F28** — re-verified the Partner API genuinely has no plan-name field (read the
+  actual GraphQL queries); fixed the fixable half (MRR-by-Plan/Retention-by-Plan now
+  group via the existing price-tier `planLabeler`, matching three sibling reports);
+  left the `?plan=` filter and Flutter dropdown open — a larger, unconfirmed change.
+- **F31** — re-verified no PAID_OUT writer exists; stopped rather than implementing
+  `future.md`'s documented fix, since it alters earnings/rebuild logic and no owner
+  sign-off for that was given here.
+- Mutations run and reverted per the plan — all three failed with the expected,
+  specific symptom; `git status --porcelain` confirmed clean after each revert.
+  Detail in `verification.md`.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+  green. `flutter analyze && flutter test` from `frontend-flutter/` — green (206
+  passed, 1 pre-existing skip).
+- `DATABASE_SCHEMA.md`, `docs/ER_current.puml`, `docs/OPEN_WORK.md` (§1a: three rows
+  moved out, F28's row narrowed to PARTIAL, counts updated), `docs/DERIVATION_FINDINGS.md`
+  (six Status cells updated), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`,
+  `verification.md` updated.
+- Commit: see `git log` (prefixed `fix:`, no attribution trailers).

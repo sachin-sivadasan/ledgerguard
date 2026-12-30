@@ -159,6 +159,31 @@ func (r *PostgresOrganizationRepository) Update(ctx context.Context, org *entity
 	return nil
 }
 
+// UpdatePlanTier writes plan_tier with a single targeted UPDATE (not a
+// FindByID-then-Update), mirroring PostgresUserRepository.UpdatePlanTier —
+// see that method's comment for why a read-mutate-write-whole-row shape would
+// race a concurrent Update() of the org's other columns.
+func (r *PostgresOrganizationRepository) UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error) {
+	query := `
+		UPDATE organizations AS o
+		SET plan_tier = $2, updated_at = NOW()
+		FROM (SELECT plan_tier FROM organizations WHERE id = $1) AS prev
+		WHERE o.id = $1
+		RETURNING prev.plan_tier
+	`
+
+	var previous string
+	err := r.pool.QueryRow(ctx, query, id, string(tier)).Scan(&previous)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrOrgNotFound
+		}
+		return "", err
+	}
+
+	return valueobject.PlanTier(previous), nil
+}
+
 func (r *PostgresOrganizationRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	result, err := r.pool.Exec(ctx, `DELETE FROM organizations WHERE id = $1`, id)
 	if err != nil {

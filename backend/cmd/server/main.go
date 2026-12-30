@@ -625,6 +625,10 @@ func run() error {
 	var retentionHandler *handler.RetentionHandler
 	if subscriptionRepo != nil && snapshotRepo != nil && appEventRepo != nil && appRepo != nil && partnerRepo != nil {
 		retentionHandler = handler.NewRetentionHandler(subscriptionRepo, snapshotRepo, appEventRepo, appRepo, partnerRepo)
+		// F28: Retention-by-Plan groups by the raw (live-data-empty)
+		// Subscription.PlanName without this — same plan-label system as
+		// Active Customers/Customer Insights/Subscriptions below.
+		retentionHandler.SetPlanLabelRepo(planLabelRepo)
 		zap.L().Info("Retention handler initialized")
 	}
 
@@ -632,6 +636,9 @@ func run() error {
 	var mrrReportHandler *handler.MRRReportHandler
 	if subscriptionRepo != nil && snapshotRepo != nil && appRepo != nil && partnerRepo != nil {
 		mrrReportHandler = handler.NewMRRReportHandler(subscriptionRepo, snapshotRepo, appRepo, partnerRepo)
+		// F28: MRR-by-Plan groups by the raw (live-data-empty)
+		// Subscription.PlanName without this.
+		mrrReportHandler.SetPlanLabelRepo(planLabelRepo)
 		zap.L().Info("MRR report handler initialized")
 	}
 
@@ -1005,9 +1012,16 @@ func run() error {
 	// Hoisted out of the org block so the chat GraphQL resolver can resolve the
 	// caller's org memberships (authorizeApp).
 	var chatMemberRepo repository.MemberRepository
+	// Hoisted out of the org block so billingService (constructed earlier in
+	// this function) can be wired to sync plan tier onto the orgs the paying
+	// user owns (F29) — see SetOrgEntitlementSync.
+	var orgRepoForBilling repository.OrganizationRepository
+	var memberRepoForBilling repository.MemberRepository
 	if db != nil && userRepo != nil {
 		orgRepo := persistence.NewPostgresOrganizationRepository(db.Pool)
 		memberRepo := persistence.NewPostgresMemberRepository(db.Pool)
+		orgRepoForBilling = orgRepo
+		memberRepoForBilling = memberRepo
 		invitationRepo := persistence.NewPostgresInvitationRepository(db.Pool)
 		orgAuditRepo := persistence.NewPostgresOrgAuditRepository(db.Pool)
 		auditPruners = append(auditPruners, appservice.NamedAuditPruner{Name: "org_audit_log", Prune: orgAuditRepo.DeleteOlderThan})
@@ -1026,6 +1040,12 @@ func run() error {
 		orgContextMW = orgContextMiddleware.RequireOrg
 
 		zap.L().Info("Organization handler initialized")
+	}
+
+	// F29: a billing event must also flip organization.PlanTier for every org
+	// this user owns, not just users.PlanTier — see SetOrgEntitlementSync.
+	if billingService != nil && orgRepoForBilling != nil && memberRepoForBilling != nil {
+		billingService.SetOrgEntitlementSync(memberRepoForBilling, orgRepoForBilling)
 	}
 
 	// Initialize review handler with Shopify App Store scraper

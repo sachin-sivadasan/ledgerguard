@@ -19,7 +19,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (35: 23 OPEN, 12 PARTIAL)
+## 1. Findings still open or partially fixed (32: 20 OPEN, 12 PARTIAL)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -42,7 +42,23 @@ half of its claim was already false (every CSV-export screen already shows a nam
 defect, confirmed and fixed, was that no provider passed a cancel token to
 `fetchCsvBytes`.
 
-### 1a. User-visible — a developer using the product sees this (12)
+F29, F47 and F66 — Task 3 of the same plan ("plans, tiers and what a customer was
+charged") — were fixed 2026-12-30 and moved out of this section; their Status cells
+and fix evidence are now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED** 2026-12-30,
+Task 3). F28 is only partially fixed by the same task (MRR-by-Plan and
+Retention-by-Plan no longer render one unnamed bucket; `?plan=` filtering and the
+Flutter plan-filter dropdown are still broken — see its row below). F21 was
+re-verified and found already safe (no code change): the one remaining consumer of
+the static-tier fallback (`EarningsProvider.tiers`, read only by the Earnings
+screen's generic "Revenue Share Tiers" schedule card) never labels the fallback as
+the reader's own tier — that half of F21 was already closed by an earlier fix
+(F143) before this task started. F31 is unchanged: `future.md`'s own "Reports —
+Payout History PAID_OUT not populated" entry explicitly flags its fix (a
+time-derived third earnings status, `paidOutDate = availableDate + PayoutDelayDays`)
+as needing owner confirmation before altering earnings/rebuild logic (CLAUDE.md §6),
+so it was not attempted this round — see the task report for detail.
+
+### 1a. User-visible — a developer using the product sees this (9)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -50,12 +66,9 @@ defect, confirmed and fixed, was that no provider passed a cancel token to
 | F21 | 🟡 PARTIAL | Earnings/fee calculator still falls back to static mock revenue-share tiers when live tiers are empty (the "shown as *your* tier" half is fixed; the raw fallback display isn't). |
 | F22 | 🔴 OPEN | A subscription 90+ days past due (CHURNED by timing, still `Status=ACTIVE`) is counted in the dashboard's `TotalMRRCents` but in neither published snapshot column — dashboard and snapshot can silently disagree by exactly that MRR. |
 | F27 | 🔴 OPEN | Mixed-currency subscriptions are summed and labelled with one arbitrary currency on every native (non-`display_currency`) report. |
-| F28 | 🔴 OPEN | `PlanName` is never populated from live Partner-API data — MRR-by-Plan and Retention-by-Plan always render one unnamed bucket; `?plan=` filters can never match. |
-| F29 | 🔴 OPEN | A paid upgrade writes `user.PlanTier` only; every org-scoped gate (app limits, webhooks-in-plan) still reads `organization.PlanTier`, which no runtime path raises. |
+| F28 | 🟡 PARTIAL | `PlanName` is never populated from live Partner-API data (the API exposes no plan-name field at all, confirmed). MRR-by-Plan and Retention-by-Plan were fixed 2026-12-30 (Task 3) by grouping via the existing price-tier pseudo-label system instead of the raw field — same as Active Customers/Customer Insights/Subscriptions already did. Still open: `?plan=`/`segment=plan:<name>` filtering (SQL-level, compares the raw empty field) and the Flutter subscriptions-screen plan-filter dropdown (reads raw `planName` off the list JSON, so it's always empty on live data) — both need the labeler applied at the repository/serialization layer, not attempted this round. |
 | F30 | 🔴 OPEN | A developer-named plan label silently reverts to an auto-generated price label the moment a subscription takes a prorated/refund charge. |
-| F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) |
-| F47 | 🟡 PARTIAL | A STARTER purchase still can never be recorded (the `users.plan_tier` CHECK only allows FREE/PRO) — it now fails loudly and retries forever instead of silently no-op succeeding, but it still never resolves. |
-| F66 | 🔴 OPEN | `GET /api/v1/tiers` and the Flutter client disagree on field names — every live revenue-share tier renders as 0%. |
+| F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) Fix requires altering earnings/rebuild logic (a time-derived PAID_OUT state) — `future.md` flags this as needing owner confirmation per CLAUDE.md §6; not attempted 2026-12-30 (Task 3). |
 | F35 | 🔴 OPEN | No "as of" / freshness date on any KPI or report — a 3-day-old snapshot looks identical to a fresh one. |
 | F57 | 🟡 PARTIAL | A backend 503 on 24 of 25 report screens still shows a false "Retrying automatically…" message with no real timer (only the dashboard screen has one and renders the real-outage widget). |
 

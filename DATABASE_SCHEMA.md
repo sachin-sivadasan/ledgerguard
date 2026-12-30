@@ -57,7 +57,7 @@ Primary user account (linked to Firebase).
 | firebase_uid | VARCHAR(128) | UNIQUE, NOT NULL | Firebase Auth UID |
 | email | VARCHAR(255) | NOT NULL | User email |
 | role | VARCHAR(20) | NOT NULL, CHECK (OWNER, ADMIN) | User role |
-| plan_tier | VARCHAR(20) | DEFAULT 'FREE' | FREE / PRO |
+| plan_tier | VARCHAR(20) | DEFAULT 'FREE' | FREE / STARTER / PRO (migration 000063, F47) |
 | created_at | TIMESTAMPTZ | DEFAULT NOW() | Account creation |
 
 ### partner_accounts
@@ -329,7 +329,7 @@ CREATE TABLE users (
     firebase_uid VARCHAR(128) UNIQUE NOT NULL,
     email VARCHAR(255) NOT NULL,
     role VARCHAR(20) NOT NULL CHECK (role IN ('OWNER', 'ADMIN')),
-    plan_tier VARCHAR(20) DEFAULT 'FREE' CHECK (plan_tier IN ('FREE', 'PRO')),
+    plan_tier VARCHAR(20) DEFAULT 'FREE' CHECK (plan_tier IN ('FREE', 'STARTER', 'PRO')), -- widened by 000063 (F47); was ('FREE', 'PRO')
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -565,6 +565,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000060_create_scheduler_runs | Create `scheduler_runs` — one row per named scheduler, holding the last date it completed. Gives `DailyCatchupScheduler` a durable watermark (`ClaimRun`) instead of an in-memory `lastRunDate`: a process down across the whole of the target hour used to skip the night with no catch-up at all, and a restart lost the field entirely (multi-instance phase 1, Task 7) | ✓ Implemented |
 | 000061_create_processed_webhooks | Create `processed_webhooks` — one row per `(provider, delivery_id)`, via `ClaimDelivery`'s `INSERT ... ON CONFLICT (provider, delivery_id) DO NOTHING`. A duplicate Razorpay delivery (at-least-once) could otherwise run `updateUserPlanTier` twice; wired into `BillingHandler.HandleWebhook` ahead of `HandleWebhookEvent`, and a missing `X-Razorpay-Event-Id` fails closed (not processed, still HTTP 200). `UpdatePlanTier` on `users` also changed from `FindByID`-then-`Update` (which rewrites email/role/plan_tier/onboarding_completed_at together) to a single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1`. Has a retention pruner (`NamedAuditPruner{Name: "processed_webhooks"}`) despite having no "audit" in its name (multi-instance phase 1, Task 9) | ✓ Implemented |
 | 000062_create_sent_notifications | Create `sent_notifications` — one row per `(user_id, app_id, sent_date, hour, kind)`, via `ClaimSend`'s `INSERT ... ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING`. `NotificationScheduler` used to track "already sent this hour" in an in-memory `lastCheckedHour`, true only for the process that set it — a redeploy mid-hour started a new process with `lastCheckedHour == -1`, resending every daily summary the dead process had already sent (multi-instance phase 2, Task 5). Hour-grained, not day-grained, because `RunForHour(hour)` is the scheduler's own unit of work. Has a retention pruner (`NamedAuditPruner{Name: "sent_notifications"}`) | ✓ Implemented |
+| 000063_allow_starter_user_plan_tier | Widen `users.plan_tier`'s CHECK from `('FREE', 'PRO')` to `('FREE', 'STARTER', 'PRO')` (F47, user-visible-defects Task 3). `organizations.plan_tier` (migration 000036) already allowed STARTER; `users.plan_tier` never did, so every STARTER Razorpay delivery hit the constraint and retried forever (loudly, since the F102/F47-partial fix, but never successfully). Forward-only; existing rows unaffected | ✓ Implemented |
 
 ---
 

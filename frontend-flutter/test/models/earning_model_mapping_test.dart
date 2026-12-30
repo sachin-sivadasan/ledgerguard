@@ -67,4 +67,36 @@ void main() {
       expect(p.status, EarningStatus.available);
     });
   });
+
+  group('RevenueShareTier.fromJson', () {
+    // Pins the exact shape GET /api/v1/tiers sends (ListAvailableTiers,
+    // backend/internal/interfaces/http/handler/fee_handler.go): code,
+    // display_name, description, revenue_share_pct, processing_fee_pct,
+    // is_reduced_plan. F66: the client used to read name/rate_pct — keys the
+    // backend never sends — so every live tier parsed to an empty name and
+    // 0%. Reverting the fix (reading `name`/`rate_pct` only) makes this fail
+    // by reproducing exactly that: ratePct == 0 and name == ''.
+    test('parses the live /api/v1/tiers response shape', () {
+      final tier = RevenueShareTier.fromJson({
+        'code': 'SMALL_DEV_0',
+        'display_name': 'Small Developer',
+        'description': 'First \$1M lifetime revenue — Shopify takes 0%',
+        'revenue_share_pct': 15.0,
+        'processing_fee_pct': 2.9,
+        'is_reduced_plan': true,
+      });
+      expect(tier.name, 'Small Developer');
+      expect(tier.ratePct, 15.0);
+    });
+
+    test('still accepts the shorter name/rate_pct keys (static schedule / other producers)',
+        () {
+      final tier = RevenueShareTier.fromJson({
+        'name': 'Reduced',
+        'rate_pct': 15.0,
+      });
+      expect(tier.name, 'Reduced');
+      expect(tier.ratePct, 15.0);
+    });
+  });
 }

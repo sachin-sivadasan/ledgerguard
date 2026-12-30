@@ -28,6 +28,17 @@ type RetentionHandler struct {
 	eventRepo    repository.AppEventRepository
 	appRepo      repository.AppRepository
 	partnerRepo  repository.PartnerAccountRepository
+
+	// planLabelRepo is optional — see SetPlanLabelRepo.
+	planLabelRepo repository.PlanLabelRepository
+}
+
+// SetPlanLabelRepo wires the plan-label system (plan_label.go) into the
+// Retention report's per-plan breakdown (F28). Optional and nil-checked: an
+// unwired handler keeps compiling and grouping by the raw (usually empty, for
+// live data) Subscription.PlanName exactly as before.
+func (h *RetentionHandler) SetPlanLabelRepo(repo repository.PlanLabelRepository) {
+	h.planLabelRepo = repo
 }
 
 // NewRetentionHandler constructs a RetentionHandler.
@@ -110,7 +121,8 @@ func (h *RetentionHandler) GetRetention(w http.ResponseWriter, r *http.Request) 
 	}
 
 	interval := resolveTrendInterval(from, to)
-	plans := buildRetentionPlans(subs)
+	labeler := newPlanLabeler(planLabelMapFor(r.Context(), h.planLabelRepo, app.ID))
+	plans := buildRetentionPlans(subs, labeler)
 	report := buildRetentionReport(r.Context(), subs, plans, latestSnapshot(snapshots))
 	report.Reactivations = countReactivations(events, from, to)
 	report.Interval = string(interval)
@@ -188,11 +200,17 @@ func buildRetentionReport(ctx context.Context, subs []*entity.Subscription, plan
 	}
 }
 
-// buildRetentionPlans groups ALL subscriptions by plan name and computes, per plan,
-// the SAFE (active) count, renewal rate (safe ÷ total in plan) and retained MRR
-// (Σ MRR of SAFE subs). Result is sorted by retained MRR descending. An empty plan
-// name is kept as its own bucket (not special-cased), mirroring churn.
-func buildRetentionPlans(subs []*entity.Subscription) []retentionPlan {
+// buildRetentionPlans groups ALL subscriptions by plan (via labeler — see
+// plan_label.go: real PlanName when the sync captured one, else a developer
+// label or price-tier pseudo-label) and computes, per plan, the SAFE (active)
+// count, renewal rate (safe ÷ total in plan) and retained MRR (Σ MRR of SAFE
+// subs). Result is sorted by retained MRR descending.
+//
+// F28: this used to group by the raw Subscription.PlanName, empty for every
+// live-data subscription (the Partner API's transactions carry no plan-name
+// field) — one unnamed bucket. Grouping by the labeler matches
+// active_customers/customer_insights/subscriptions report.
+func buildRetentionPlans(subs []*entity.Subscription, labeler planLabeler) []retentionPlan {
 	type agg struct {
 		total       int
 		safeCount   int
@@ -201,11 +219,12 @@ func buildRetentionPlans(subs []*entity.Subscription) []retentionPlan {
 	byPlan := map[string]*agg{}
 	order := make([]string, 0)
 	for _, s := range subs {
-		a, ok := byPlan[s.PlanName]
+		plan := labeler.label(s)
+		a, ok := byPlan[plan]
 		if !ok {
 			a = &agg{}
-			byPlan[s.PlanName] = a
-			order = append(order, s.PlanName)
+			byPlan[plan] = a
+			order = append(order, plan)
 		}
 		a.total++
 		if s.RiskState == valueobject.RiskStateSafe {

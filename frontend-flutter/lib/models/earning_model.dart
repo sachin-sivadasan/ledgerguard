@@ -275,12 +275,23 @@ class RevenueShareTier {
 
   factory RevenueShareTier.fromJson(Map<String, dynamic> json,
       {String? currentTierName}) {
-    final name = json['name'] as String? ?? '';
+    // GET /api/v1/tiers (ListAvailableTiers, fee_handler.go) emits
+    // `display_name`/`revenue_share_pct`; this used to read `name`/`rate_pct`,
+    // which the backend never sends, so every live tier parsed to an empty
+    // name and 0% (F66). `name`/`rate_pct` are kept as a fallback so the
+    // static published schedule (core/revenue_share_tiers.dart), which is
+    // constructed directly in Dart rather than through this factory, and any
+    // other JSON shape that happens to use the shorter keys still parse.
+    final name = json['display_name'] as String? ??
+        json['name'] as String? ??
+        '';
     return RevenueShareTier(
       name: name,
       description: json['description'] as String? ?? '',
       thresholdCents: json['threshold_cents'] as int?,
-      ratePct: (json['rate_pct'] as num?)?.toDouble() ?? 0,
+      ratePct: (json['revenue_share_pct'] as num?)?.toDouble() ??
+          (json['rate_pct'] as num?)?.toDouble() ??
+          0,
       isCurrentTier: currentTierName != null
           ? name == currentTierName
           : json['is_current_tier'] as bool? ?? false,

@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 )
 
 // OrganizationRepository defines the interface for organization persistence.
@@ -36,6 +37,13 @@ type OrganizationRepository interface {
 
 	// Update updates an existing organization. Returns error if not found.
 	Update(ctx context.Context, org *entity.Organization) error
+
+	// UpdatePlanTier writes plan_tier with a single targeted UPDATE and returns
+	// the PREVIOUS tier — the same shape as UserRepository.UpdatePlanTier, and
+	// for the same reason: a billing event must change only the one column it
+	// is entitled to change, not race a concurrent Update() of the whole row
+	// (name/slug/webhook/SSO settings). Returns ErrOrgNotFound if id is absent.
+	UpdatePlanTier(ctx context.Context, id uuid.UUID, tier valueobject.PlanTier) (valueobject.PlanTier, error)
 
 	// Delete removes an organization by ID. Returns error if not found.
 	Delete(ctx context.Context, id uuid.UUID) error

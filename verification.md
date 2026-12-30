@@ -2522,3 +2522,69 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       PARTIAL unchanged), `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`
       (this entry) all updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Fix: numbers that are wrong, not missing (F16, F22, F27-partial, F30, F35-partial, F57-partial — user-visible-defects Task 4, 2026-12-30, LAST TASK)
+
+- [x] F16/F30 — verified the claim is current (both rows still OPEN against
+      `ledger_service.go:264-267,322` / `plan_label.go:24-33` before changing anything),
+      confirmed they are one defect by reading both files' dependency on
+      `basePriceCents`. Fixed at the source (`modalRecurringPriceCents`) rather than in
+      `plan_label.go`, per the task's instruction that a new price source — not a new
+      label rule — was needed.
+- [x] F22 — re-derived the finding from `metrics_engine.go`/`ledger_service.go` rather
+      than trusting the row's framing; found the real defect narrower than described
+      (the `TotalMRRCents` gate alone, not CHURNED "leaving the numbers entirely" — it
+      was never supposed to be in the other two). Fixed by gating on `RiskState`, not
+      `Status`, per `risk-and-cancel-trap.md`'s own position that CHURNED money is
+      deliberately uncounted everywhere.
+- [x] F27 — decision recorded (refuse, not convert or split) and applied to the two
+      report handlers `money-and-currency.md` had already diagnosed (MRR, Earnings).
+      Verified this is narrower than the original finding's claim ("Revenue at Risk,
+      Churn, Retention and Earnings") and said so rather than silently matching scope to
+      the fix — ~14 other handlers remain unfixed, recorded in both tracking docs.
+- [x] F35 — wired `AsOf` through the two backend KPI endpoints per the task's explicit
+      priority ("ship F35 first" if only part of Task 4 lands). Did not attempt the
+      Flutter rendering half or the other ~20 report endpoints — recorded as open rather
+      than claimed.
+- [x] F57 — made the widget's claim match reality (`autoRetrying` flag) instead of
+      building 24 real timers to match the old claim; the latter is a materially larger
+      change this task did not attempt, recorded as open.
+- [x] No schema change needed for any of the six findings — nothing escalated for
+      CLAUDE.md §6 confirmation this round.
+- [x] For every changed figure, stated what a user sees before and after the next sync
+      (F16/F30/F22: one-time correction on the next sync; F27: not sync-dependent,
+      re-evaluated per request; F35/F57: not a derived figure, no sync interaction) —
+      see `IMPLEMENTATION_LOG.md` and the full task report.
+- [x] Required mutations run, each confirmed failing with the right symptom, then
+      reverted and confirmed `git status --porcelain` clean before moving on:
+      1. F22's fix reverted (`!sub.RiskState.IsChurned()` → `sub.IsActive()`) →
+         `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk` failed: `TotalMRRCents =
+         7000, want 3000 (ActiveMRRCents + RevenueAtRiskCents) — got a figure that
+         disagrees with its own published parts by 4000, the churned store's MRR`.
+      2. F35's fix reverted (`AsOf: latestDate` removed from `aggregateSnapshots`) →
+         `TestGetPeriodMetrics_AsOfIsLatestSnapshotDate` failed: `AsOf = 0001-01-01
+         00:00:00 +0000 UTC, want the latest snapshot's date 2024-02-15, not PeriodEnd
+         (2024-02-20)`.
+      3. F27's fix reverted (native mixed-currency guard removed from
+         `mrr_report_handler.go`'s `GetMRRReport`) →
+         `TestMRR_MixedCurrencySubscriptionsNativeIs503` failed: `expected 503 ..., got
+         200: {"currency":"USD","mrrCents":1000000,...}`.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+      green (every package `ok`).
+- [x] `flutter analyze && flutter test` from `frontend-flutter/` — `flutter analyze`:
+      "No issues found!"; `flutter test`: 209 passed, 0 failures.
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`/`t.Fatalf`.
+- [x] No HTTP status code or `error.message` changed anywhere in this diff. New 503s
+      (F27's native refusal) reuse the existing `SERVICE_UNAVAILABLE` code via
+      `apierror.WriteStatus`/`WriteStatus`, a new message string for a new occurrence,
+      not a changed one for an existing caller.
+- [x] No SSH, no `docker`, no live database or Redis — local source and `go`/`flutter`
+      test runs only. No migration written.
+- [x] `docs/OPEN_WORK.md` (§1a: three rows — F16, F22, F30 — moved out as FIXED; F27 and
+      F35 updated from OPEN to PARTIAL with the narrower remaining scope stated; F57's
+      PARTIAL row updated; counts updated 32→29 total / 20→15 OPEN / 12→14 PARTIAL;
+      section header 9→6), `docs/DERIVATION_FINDINGS.md` (six Status cells updated —
+      three ✅ FIXED, three 🟡 PARTIAL, each with the before/after-sync statement),
+      `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md` (this entry) all
+      updated.
+- [x] No attribution/session trailers added to any file or the commit message.

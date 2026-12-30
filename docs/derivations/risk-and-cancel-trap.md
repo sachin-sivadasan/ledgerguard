@@ -111,6 +111,19 @@ wave order that makes reconciliation precede the snapshot
                   ⚠ CHURNED money is in neither the at-risk sum nor the active-MRR sum;
                     nothing sums it. Derived in ledger-rebuild.md ("MRR is two different
                     sums"), not repeated here.
+                  ⚠ **Fixed 2026-12-30 (F22, user-visible-defects Task 4).** "Nothing
+                    sums it" above was the intended design and was ALMOST true — a THIRD
+                    sum, `LedgerRebuildResult.TotalMRRCents` (`ledger_service.go`), summed
+                    it anyway, because it gated on `sub.IsActive()` (`Status == "ACTIVE"`)
+                    rather than `RiskState`, and `Status` is one of ledger-rebuild.md's
+                    dead carrier fields — always `"ACTIVE"` on a rebuild-built
+                    subscription, so the gate never excluded anything. A CHURNED-by-timing
+                    store's MRR stayed in that third total while correctly absent from the
+                    other two, so `TotalMRRCents != ActiveMRRCents + RevenueAtRiskCents`.
+                    Fixed by gating on `!sub.RiskState.IsChurned()` instead, which makes
+                    the third sum agree with the design this step already states: CHURNED
+                    money is deliberately uncounted, full stop, not "uncounted in two of
+                    three places."
 
 ③ WANT: a lapsed payer is lapsed without anyone pressing a button
         └─ need: a rule over data the rebuild already holds — charge dates — because at

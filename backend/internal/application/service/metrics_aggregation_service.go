@@ -119,6 +119,11 @@ func (s *MetricsAggregationService) aggregateSnapshots(
 		// unit and every handler re-inferred one from the subscriptions, so the
 		// number and its label came from different places.
 		Currency: latestSnapshot.Currency,
+		// The snapshot's own date, not dateRange.End — F35. dateRange.End is
+		// what the caller ASKED for; AsOf is what the figures below were
+		// actually DERIVED from, which can be days earlier if a sync has
+		// stalled. latestDate is already computed above to pick this row.
+		AsOf: latestDate,
 		// Point-in-time metrics from end-of-period snapshot
 		ActiveMRRCents:       latestSnapshot.ActiveMRRCents,
 		RevenueAtRiskCents:   latestSnapshot.RevenueAtRiskCents,

@@ -199,7 +199,11 @@ func (h *MetricsHandler) GetLatestMetrics(w http.ResponseWriter, r *http.Request
 	}
 
 	resp := map[string]interface{}{
-		"app_id":                  app.ID.String(),
+		"app_id": app.ID.String(),
+		// as_of is the snapshot's own date, not "now" — the dashboard's only
+		// signal that a sync has stalled (F35). "" (shown as absent on the
+		// wire via asOfString) means no snapshot exists yet.
+		"as_of":                   asOfString(current.AsOf),
 		"currency":                currency,
 		"active_mrr_cents":        current.ActiveMRRCents,
 		"revenue_at_risk_cents":   current.RevenueAtRiskCents,
@@ -406,6 +410,11 @@ type periodResponse struct {
 }
 
 type metricsSummaryResponse struct {
+	// AsOf is the date the snapshot behind this summary was computed for —
+	// NOT periodResponse.End, which is the requested range, not evidence of a
+	// recent sync (F35). "" when no snapshot was found for the period: the
+	// honest absence, not a guess.
+	AsOf                 string  `json:"as_of,omitempty"`
 	ActiveMRRCents       int64   `json:"active_mrr_cents"`
 	RevenueAtRiskCents   int64   `json:"revenue_at_risk_cents"`
 	UsageRevenueCents    int64   `json:"usage_revenue_cents"`
@@ -415,6 +424,16 @@ type metricsSummaryResponse struct {
 	OneCycleMissedCount  int     `json:"one_cycle_missed_count"`
 	TwoCyclesMissedCount int     `json:"two_cycles_missed_count"`
 	ChurnedCount         int     `json:"churned_count"`
+}
+
+// asOfString formats a MetricsSummary.AsOf for the wire, or "" when no
+// snapshot was found (zero time) — never "now" and never the requested
+// period end, both of which would hide a stalled sync (F35).
+func asOfString(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format("2006-01-02")
 }
 
 type metricsDeltaResponse struct {
@@ -625,6 +644,7 @@ func (h *MetricsHandler) toMetricsResponse(pm *entity.PeriodMetrics) metricsResp
 
 	if pm.Current != nil {
 		resp.Current = &metricsSummaryResponse{
+			AsOf:                 asOfString(pm.Current.AsOf),
 			ActiveMRRCents:       pm.Current.ActiveMRRCents,
 			RevenueAtRiskCents:   pm.Current.RevenueAtRiskCents,
 			UsageRevenueCents:    pm.Current.UsageRevenueCents,
@@ -639,6 +659,7 @@ func (h *MetricsHandler) toMetricsResponse(pm *entity.PeriodMetrics) metricsResp
 
 	if pm.Previous != nil {
 		resp.Previous = &metricsSummaryResponse{
+			AsOf:                 asOfString(pm.Previous.AsOf),
 			ActiveMRRCents:       pm.Previous.ActiveMRRCents,
 			RevenueAtRiskCents:   pm.Previous.RevenueAtRiskCents,
 			UsageRevenueCents:    pm.Previous.UsageRevenueCents,

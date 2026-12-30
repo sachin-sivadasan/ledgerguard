@@ -5,11 +5,32 @@ import 'lg_card.dart';
 /// Shown when the backend returns 503 (e.g. database down).
 class LgServiceUnavailable extends StatelessWidget {
   final VoidCallback? onRetry;
-  const LgServiceUnavailable({super.key, this.onRetry});
+
+  /// True only when a REAL timer behind this screen is already retrying on
+  /// its own (e.g. DashboardProvider's `_retryTimer`). Default false.
+  ///
+  /// F57: this widget used to claim "Retrying automatically..." unconditionally
+  /// on all 25 call sites, but only DashboardProvider ever wired an actual
+  /// `Timer` — the other 24 screens' providers call `retryLoad` only from the
+  /// manual "Retry Now" button, with nothing auto-firing it. A developer on
+  /// any report screen was told a retry was already in flight when none was.
+  /// Rather than build 24 real timers to match the claim, the claim is now
+  /// honest about which screens actually have one: false is the default, and
+  /// only the one caller with a real timer sets it true.
+  final bool autoRetrying;
+
+  const LgServiceUnavailable({
+    super.key,
+    this.onRetry,
+    this.autoRetrying = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final message = autoRetrying
+        ? 'The backend service is unreachable. Retrying automatically...'
+        : 'The backend service is unreachable. Tap Retry to try again.';
     return Center(
       child: LgCard(
         child: Padding(
@@ -23,7 +44,7 @@ class LgServiceUnavailable extends StatelessWidget {
                   style: theme.textTheme.titleMedium),
               const SizedBox(height: LgSpacing.s200),
               Text(
-                'The backend service is unreachable. Retrying automatically...',
+                message,
                 style: theme.textTheme.bodySmall,
                 textAlign: TextAlign.center,
               ),

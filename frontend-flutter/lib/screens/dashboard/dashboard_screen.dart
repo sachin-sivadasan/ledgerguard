@@ -109,7 +109,10 @@ class _DashboardScreenState extends State<DashboardScreen>
       return LgPage(
         title: 'Dashboard',
         subtitle: 'Revenue intelligence overview',
-        child: LgServiceUnavailable(onRetry: retryLoad),
+        // DashboardProvider is the one provider with a real auto-retry
+        // Timer (_retryTimer) behind this state — see dashboard_provider.dart
+        // — so this is the one call site allowed to claim it (F57).
+        child: LgServiceUnavailable(onRetry: retryLoad, autoRetrying: true),
       );
     }
 

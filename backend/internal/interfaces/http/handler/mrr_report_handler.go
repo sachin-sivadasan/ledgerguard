@@ -132,6 +132,17 @@ func (h *MRRReportHandler) GetMRRReport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// A genuinely mixed subscription currency set must 503 on the NATIVE
+	// path too (F27), not only when a conversion is requested below. Without
+	// this, buildMRRReport sums MRR across currencies and labels the total
+	// with whichever one reportCurrencyFromSubs saw first — a confidently
+	// wrong number. An all-unknown set ("" currency, no known ones at all)
+	// is NOT refused: that already renders honestly with no symbol.
+	if known, _ := service.SubscriptionCurrencyBreakdown(subs); len(known) > 1 {
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, msgMixedCurrencyNative)
+		return
+	}
+
 	interval := resolveTrendInterval(from, to)
 	labeler := newPlanLabeler(planLabelMapFor(r.Context(), h.planLabelRepo, app.ID))
 	plans := buildMRRPlans(subs, labeler)

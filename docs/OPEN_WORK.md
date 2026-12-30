@@ -19,7 +19,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (32: 20 OPEN, 12 PARTIAL)
+## 1. Findings still open or partially fixed (29: 15 OPEN, 14 PARTIAL)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -58,19 +58,29 @@ time-derived third earnings status, `paidOutDate = availableDate + PayoutDelayDa
 as needing owner confirmation before altering earnings/rebuild logic (CLAUDE.md §6),
 so it was not attempted this round — see the task report for detail.
 
-### 1a. User-visible — a developer using the product sees this (9)
+F16, F22 and F30 — Task 4 of the same plan ("numbers that are wrong, not missing") — were
+fixed 2026-12-30 and moved out of this section; their Status cells and fix evidence are
+now in `docs/DERIVATION_FINDINGS.md` (✅ **FIXED** 2026-12-30, Task 4). F27 and F35 are
+only partially fixed by the same task: F27's refusal only covers the MRR and Earnings
+reports (the two endpoints `money-and-currency.md` had already diagnosed as the specific
+native/converted asymmetry), not the ~14 other report handlers that sum+mislabel a mixed
+set with no check at all; F35's `as_of` field reaches the MRR/Earnings/Metrics endpoints
+but nothing in `frontend-flutter` renders it yet, and the other ~20 report endpoints carry
+no freshness field. F57 is unchanged by this task's scope decision: the message is now
+honest (only the Dashboard's real timer gets to claim automatic retry), but building real
+timers for the other 24 screens, and the separate "`!hasApps` checked before
+`isServiceUnavailable`" masking defect, were both out of scope — see the task report.
+
+### 1a. User-visible — a developer using the product sees this (6)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
-| F16 | 🔴 OPEN | MRR is seeded from the last charge amount, so a prorated/refund-adjusted charge silently becomes the subscription's permanent "plan price." |
 | F21 | 🟡 PARTIAL | Earnings/fee calculator still falls back to static mock revenue-share tiers when live tiers are empty (the "shown as *your* tier" half is fixed; the raw fallback display isn't). |
-| F22 | 🔴 OPEN | A subscription 90+ days past due (CHURNED by timing, still `Status=ACTIVE`) is counted in the dashboard's `TotalMRRCents` but in neither published snapshot column — dashboard and snapshot can silently disagree by exactly that MRR. |
-| F27 | 🔴 OPEN | Mixed-currency subscriptions are summed and labelled with one arbitrary currency on every native (non-`display_currency`) report. |
+| F27 | 🟡 PARTIAL | MRR and Earnings reports now 503 on a genuinely mixed-currency native set (fixed 2026-12-30, Task 4); ~14 other report handlers still sum mixed currencies and label the total arbitrarily — no check exists on those paths at all. |
 | F28 | 🟡 PARTIAL | `PlanName` is never populated from live Partner-API data (the API exposes no plan-name field at all, confirmed). MRR-by-Plan and Retention-by-Plan were fixed 2026-12-30 (Task 3) by grouping via the existing price-tier pseudo-label system instead of the raw field — same as Active Customers/Customer Insights/Subscriptions already did. Still open: `?plan=`/`segment=plan:<name>` filtering (SQL-level, compares the raw empty field) and the Flutter subscriptions-screen plan-filter dropdown (reads raw `planName` off the list JSON, so it's always empty on live data) — both need the labeler applied at the repository/serialization layer, not attempted this round. |
-| F30 | 🔴 OPEN | A developer-named plan label silently reverts to an auto-generated price label the moment a subscription takes a prorated/refund charge. |
 | F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) Fix requires altering earnings/rebuild logic (a time-derived PAID_OUT state) — `future.md` flags this as needing owner confirmation per CLAUDE.md §6; not attempted 2026-12-30 (Task 3). |
-| F35 | 🔴 OPEN | No "as of" / freshness date on any KPI or report — a 3-day-old snapshot looks identical to a fresh one. |
-| F57 | 🟡 PARTIAL | A backend 503 on 24 of 25 report screens still shows a false "Retrying automatically…" message with no real timer (only the dashboard screen has one and renders the real-outage widget). |
+| F35 | 🟡 PARTIAL | Backend KPI endpoints (`/metrics`, `/metrics/latest`) now carry an `as_of` freshness date (fixed 2026-12-30, Task 4), sourced from the snapshot's own date, not "now". Not yet rendered anywhere in `frontend-flutter`, and the ~20 other report endpoints still carry no freshness field. |
+| F57 | 🟡 PARTIAL | `LgServiceUnavailable`'s message is now honest (fixed 2026-12-30, Task 4): only the Dashboard — the one screen with a real retry `Timer` — claims "Retrying automatically…"; the other 24 report screens say "Tap Retry to try again." Still open: those 24 screens have no real auto-retry timer (a 503 just sits until the user taps), and all 25 screens still check "no apps" before the 503 state, so an outage can render as an empty state instead of this widget. |
 
 ### 1b. Operator-visible — operability, observability, silent outages (16)
 

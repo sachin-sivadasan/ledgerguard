@@ -291,6 +291,17 @@ not. That asymmetry is new on this branch and is recorded in `future.md` rather 
 per-currency buckets need a child table whose parent carries no totals, because re-keying the
 snapshot would silently change what three repository methods mean across 26 call sites.
 
+> **Partly closed 2026-12-30 (F27, user-visible-defects Task 4).** The asymmetry this
+> section names is now closed for exactly the two endpoints it names: `mrr_report_handler.go`
+> and `earnings_report_handler.go` both run the SAME `SubscriptionCurrencyBreakdown`/
+> `CurrencyBreakdown` check on the native path now, 503ing on `len(known) > 1` (an all-unknown
+> set is deliberately NOT refused — that is the pre-existing honest `""` case, not this
+> defect). Decision: **refuse**, not convert (would invent a rate nobody asked for) or split
+> (the per-currency-bucket redesign this section already says is a sprint). The other ~14
+> report handlers that read `reportCurrency`/`reportCurrencyFromSubs` have no breakdown check
+> at all and still sum+mislabel a mixed set — this fix is scoped to the two handlers this
+> section had already diagnosed, not a general-purpose guard.
+
 </details>
 
 <details><summary>⑥ — the detector that was built with a broken instrument</summary>

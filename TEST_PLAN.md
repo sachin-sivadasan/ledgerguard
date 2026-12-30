@@ -2416,3 +2416,54 @@ customer was charged (F29, F47, F66, F28-partial — Task 3, 2026-12-30):
 
 Full verification run: `verification.md` → "Fix: plans, tiers and what a customer was
 charged (F29, F47, F66, F28-partial — user-visible-defects Task 3, 2026-12-30)".
+
+**Backend** (`backend/internal/...`), `go test ./... -count=1` — numbers that are wrong,
+not missing (F16, F22, F27-partial, F30, F35-partial, F57-partial — Task 4, 2026-12-30,
+LAST TASK):
+- `ledger_service_test.go` (F16/F30, new) —
+  `TestRebuild_ModalRecurringPrice` (four charges at 2900, one prorated outlier at 1450
+  as the LAST charge → `BasePriceCents` = 2900, not 1450),
+  `TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent` (a tied 2-and-2 split resolves
+  to the more recent amount, so a genuine upgrade still wins),
+  `TestRebuild_ModalRecurringPrice_AllNegativeFallsBackToLast` (an all-refund history
+  falls back to the last charge's own amount rather than inventing one).
+- `ledger_service_test.go` (F22, new) —
+  `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk` — three stores (SAFE, ONE_CYCLE_
+  MISSED, CHURNED-by-timing-with-`Status=ACTIVE`) assert `TotalMRRCents ==
+  ActiveMRRCents + RevenueAtRiskCents` and that the churned store's MRR is excluded.
+  Mutation: `!sub.RiskState.IsChurned()` → `sub.IsActive()` → fails (`TotalMRRCents =
+  7000, want 3000`).
+- `metrics_aggregation_service_test.go` (F35, new) —
+  `TestGetPeriodMetrics_AsOfIsLatestSnapshotDate` (a range whose END is five days past
+  the latest snapshot → `AsOf` is the snapshot's date, not the range end),
+  `TestGetPeriodMetrics_EmptySnapshotsHaveNoAsOf` (negative control: no snapshots →
+  no `Current` to have an `AsOf` on). Mutation: remove `AsOf: latestDate` → fails.
+- `metrics_test.go` (F35, new) — `TestGetLatestMetrics_AsOfIsSnapshotDate`,
+  `TestGetLatestMetrics_NoSnapshotHasEmptyAsOf`, `TestGetMetricsByPeriod_AsOfIsSnapshotDate`
+  — pin `as_of`/`current.as_of` on the two metrics endpoints' wire format.
+- `metrics_display_currency_test.go` (F35, updated) —
+  `TestGetLatestMetrics_NoDisplayCurrencyIsUnchanged`'s exact-key-set guard now includes
+  `as_of`, with a comment explaining the deliberate addition (distinguishing it from the
+  conversion-basis keys the guard originally existed to catch).
+- `mrr_report_display_currency_test.go` (F27, updated) —
+  `TestMRR_MixedCurrencySubscriptionsNativeStill200` renamed/rewritten to
+  `TestMRR_MixedCurrencySubscriptionsNativeIs503` (the decision this task made: refuse,
+  not silently sum), plus new `TestMRR_UnknownOnlyCurrencyNativeStill200` (one known
+  currency plus unknowns must still render 200 — proving the guard is keyed on
+  `len(known) > 1`, not `unknown > 0`). Mutation: remove the native guard from
+  `GetMRRReport` → `TestMRR_MixedCurrencySubscriptionsNativeIs503` fails (200 instead
+  of 503).
+- `earnings_report_display_currency_test.go` (F27, new) —
+  `TestEarnings_MixedCurrencyNativeIs503`, `TestEarnings_UnknownOnlyCurrencyNativeStill200`
+  — same pair, mirrored for the Earnings report's native path.
+
+**Frontend** (`frontend-flutter/`), `flutter test` — F57, Task 4:
+- `test/widgets/lg_service_unavailable_test.dart` (new) — the default (no `autoRetrying`
+  passed) renders "Tap Retry to try again.", never "Retrying automatically…";
+  `autoRetrying: true` renders the automatic-retry text; `autoRetrying: false` is
+  explicitly the same as the default. No mutation test needed beyond these three: the
+  widget has no branch left unexercised by them.
+
+Full verification run: `verification.md` → "Fix: numbers that are wrong, not missing
+(F16, F22, F27-partial, F30, F35-partial, F57-partial — user-visible-defects Task 4,
+2026-12-30, LAST TASK)".

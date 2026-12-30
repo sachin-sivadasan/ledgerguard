@@ -51,8 +51,14 @@ func TestGetLatestMetrics_NoDisplayCurrencyIsUnchanged(t *testing.T) {
 	// adding an unconditional, unrelated new key to the response would pass
 	// a presence-only check (fix round 1, I3). This is the only check in
 	// this test that would catch it.
+	//
+	// "as_of" was added deliberately 2026-12-30 (F35, Task 4 step 4): it is
+	// not a conversion-basis key (those still only appear when converting,
+	// checked below) and it is not conditional on display_currency — it is
+	// the snapshot's own date, the dashboard's only signal that a sync has
+	// stalled, and must be present on every response, native or converted.
 	assertExactKeySet(t, rec.Body.String(), []string{
-		"app_id", "currency",
+		"app_id", "currency", "as_of",
 		"active_mrr_cents", "revenue_at_risk_cents", "usage_revenue_cents", "total_revenue_cents",
 		"renewal_success_rate",
 		"safe_count", "one_cycle_missed_count", "two_cycles_missed_count", "churned_count",

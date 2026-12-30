@@ -849,3 +849,234 @@ func TestRebuild_Every30DaysMapsToMonthly(t *testing.T) {
 		t.Errorf("billing interval = %s, want MONTHLY — EVERY_30_DAYS is the Partner API's own spelling", got)
 	}
 }
+
+// TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk is F22: TotalMRRCents used
+// to be summed from sub.IsActive() (Status == "ACTIVE"), and Status is one of
+// the rebuild's dead carrier fields — nothing in this path ever sets it to
+// anything else — so every subscription passed that gate, CHURNED-by-timing
+// ones included. metrics_engine.go's CalculateActiveMRR (SAFE only) and
+// CalculateRevenueAtRisk (ONE/TWO_CYCLES_MISSED only) both correctly exclude
+// a churned store, so the dashboard's TotalMRRCents and the published
+// Active-MRR/At-Risk-MRR snapshot columns disagreed by exactly that store's
+// MRR, with nothing in any report explaining the gap.
+//
+// Three stores: one charged yesterday (SAFE), one charged 45 days ago
+// (ONE_CYCLE_MISSED, "at risk"), one charged 120 days ago (CHURNED by
+// timing — 90+ days past due — while Status defaults to "ACTIVE" because
+// nothing in a Partner-API-derived transaction ever sets it). The fix makes
+// TotalMRRCents == ActiveMRRCents + RevenueAtRiskCents, i.e. it excludes the
+// CHURNED store's MRR exactly like the other two published figures do.
+func TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk(t *testing.T) {
+	appID := uuid.New()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	mk := func(domain string, amount int64, daysAgo int) *entity.Transaction {
+		d := now.AddDate(0, 0, -daysAgo)
+		return &entity.Transaction{
+			ID:               uuid.New(),
+			AppID:            appID,
+			ShopifyGID:       "gid://partners/AppCharge/" + domain,
+			MyshopifyDomain:  domain,
+			ChargeType:       valueobject.ChargeTypeRecurring,
+			GrossAmountCents: amount,
+			NetAmountCents:   amount,
+			Currency:         "USD",
+			TransactionDate:  d,
+			CreatedDate:      d,
+		}
+	}
+
+	// Risk is daysPastDue against ExpectedNextChargeDate (= last charge +
+	// one MONTHLY interval, the default for a single-charge store), not raw
+	// days since the last charge: SAFE <=30, ONE_CYCLE_MISSED <=60,
+	// TWO_CYCLES_MISSED <=90, CHURNED >90 days past due.
+	transactions := []*entity.Transaction{
+		mk("safe.myshopify.com", 1000, 1),      // daysPastDue < 0 -> SAFE
+		mk("atrisk.myshopify.com", 2000, 75),   // daysPastDue 45 -> ONE_CYCLE_MISSED
+		mk("churned.myshopify.com", 4000, 150), // daysPastDue 120 -> CHURNED by timing, Status left "ACTIVE"
+	}
+
+	txRepo := &mockTxRepoForLedger{transactions: transactions}
+	subRepo := &mockSubRepoForLedger{}
+	snapshotRepo := &mockSnapshotRepoForLedger{}
+	svc := NewLedgerService(txRepo, subRepo).WithSnapshotRepository(snapshotRepo)
+
+	result, err := svc.RebuildFromTransactions(context.Background(), appID, now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if result.RiskSummary.SafeCount != 1 || result.RiskSummary.OneCycleMissedCount != 1 || result.RiskSummary.ChurnedCount != 1 {
+		t.Fatalf("expected 1 safe, 1 at-risk, 1 churned, got %+v", result.RiskSummary)
+	}
+
+	if result.Snapshot == nil {
+		t.Fatal("expected a snapshot to be computed")
+	}
+	activeMRR := result.Snapshot.ActiveMRRCents
+	atRiskMRR := result.Snapshot.RevenueAtRiskCents
+
+	if activeMRR != 1000 {
+		t.Errorf("ActiveMRRCents = %d, want 1000 (SAFE store only)", activeMRR)
+	}
+	if atRiskMRR != 2000 {
+		t.Errorf("RevenueAtRiskCents = %d, want 2000 (ONE_CYCLE_MISSED store only)", atRiskMRR)
+	}
+
+	// The reconciliation: TotalMRRCents must equal the sum of the two
+	// published figures, which means the CHURNED store's 4000 must NOT be
+	// in it.
+	want := activeMRR + atRiskMRR
+	if result.TotalMRRCents != want {
+		t.Errorf("TotalMRRCents = %d, want %d (ActiveMRRCents + RevenueAtRiskCents) — got a figure that disagrees with its own published parts by %d, the churned store's MRR",
+			result.TotalMRRCents, want, result.TotalMRRCents-want)
+	}
+	if result.TotalMRRCents == want+4000 {
+		t.Error("TotalMRRCents includes the churned store's 4000 — F22 regressed")
+	}
+}
+
+// TestRebuild_ModalRecurringPrice is F16/F30: BasePriceCents used to be the
+// LAST recurring charge's amount unconditionally, so a single prorated
+// mid-cycle charge became the subscription's permanent "price" (and, via
+// plan_label.go's planKey, silently reverted a developer-named plan to an
+// unnamed pseudo-label). The fix takes the MODAL (most frequent) recurring
+// amount instead: four charges at 2900, one prorated outlier at 1450 (the
+// LAST one chronologically) must still produce BasePriceCents == 2900, not
+// 1450.
+func TestRebuild_ModalRecurringPrice(t *testing.T) {
+	appID := uuid.New()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	domain := "prorated.myshopify.com"
+
+	mk := func(amount int64, monthsAgo int) *entity.Transaction {
+		d := now.AddDate(0, -monthsAgo, 0)
+		return &entity.Transaction{
+			ID:               uuid.New(),
+			AppID:            appID,
+			ShopifyGID:       uuid.New().String(),
+			MyshopifyDomain:  domain,
+			ChargeType:       valueobject.ChargeTypeRecurring,
+			GrossAmountCents: amount,
+			NetAmountCents:   amount,
+			Currency:         "USD",
+			TransactionDate:  d,
+			CreatedDate:      d,
+		}
+	}
+
+	transactions := []*entity.Transaction{
+		mk(2900, 4),
+		mk(2900, 3),
+		mk(2900, 2),
+		mk(1450, 0), // most recent charge: a prorated partial, NOT the plan price
+	}
+
+	txRepo := &mockTxRepoForLedger{transactions: transactions}
+	subRepo := &mockSubRepoForLedger{}
+	svc := NewLedgerService(txRepo, subRepo)
+
+	if _, err := svc.RebuildFromTransactions(context.Background(), appID, now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(subRepo.subscriptions) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subRepo.subscriptions))
+	}
+	if got := subRepo.subscriptions[0].BasePriceCents; got != 2900 {
+		t.Errorf("BasePriceCents = %d, want 2900 (the modal/plan price) — the last charge (1450, a prorated partial) won instead (F16/F30 regressed)", got)
+	}
+}
+
+// TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent covers a genuine
+// mid-life plan change: two charges at the old price, two at the new price.
+// A tie in frequency must resolve toward the MORE RECENT amount, so an
+// actual upgrade (not a one-off proration) still wins once it has billed as
+// often as the old price.
+func TestRebuild_ModalRecurringPrice_TieBreaksToMoreRecent(t *testing.T) {
+	appID := uuid.New()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	domain := "upgraded.myshopify.com"
+
+	mk := func(amount int64, monthsAgo int) *entity.Transaction {
+		d := now.AddDate(0, -monthsAgo, 0)
+		return &entity.Transaction{
+			ID:               uuid.New(),
+			AppID:            appID,
+			ShopifyGID:       uuid.New().String(),
+			MyshopifyDomain:  domain,
+			ChargeType:       valueobject.ChargeTypeRecurring,
+			GrossAmountCents: amount,
+			NetAmountCents:   amount,
+			Currency:         "USD",
+			TransactionDate:  d,
+			CreatedDate:      d,
+		}
+	}
+
+	transactions := []*entity.Transaction{
+		mk(1900, 3), // old plan
+		mk(1900, 2), // old plan
+		mk(2900, 1), // new plan (upgrade)
+		mk(2900, 0), // new plan (upgrade)
+	}
+
+	txRepo := &mockTxRepoForLedger{transactions: transactions}
+	subRepo := &mockSubRepoForLedger{}
+	svc := NewLedgerService(txRepo, subRepo)
+
+	if _, err := svc.RebuildFromTransactions(context.Background(), appID, now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(subRepo.subscriptions) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subRepo.subscriptions))
+	}
+	if got := subRepo.subscriptions[0].BasePriceCents; got != 2900 {
+		t.Errorf("BasePriceCents = %d, want 2900 (tied frequency resolves to the more recent price)", got)
+	}
+}
+
+// TestRebuild_ModalRecurringPrice_AllNegativeFallsBackToLast covers the one
+// unresolvable case: every recurring charge for this store is a
+// refund/adjustment (non-positive). There is no positive amount anywhere to
+// call a "price" — the fix falls back to the last charge's own amount
+// (the pre-fix behaviour), honestly wrong rather than a fabricated guess.
+func TestRebuild_ModalRecurringPrice_AllNegativeFallsBackToLast(t *testing.T) {
+	appID := uuid.New()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	domain := "allrefunds.myshopify.com"
+
+	mk := func(amount int64, monthsAgo int) *entity.Transaction {
+		d := now.AddDate(0, -monthsAgo, 0)
+		return &entity.Transaction{
+			ID:               uuid.New(),
+			AppID:            appID,
+			ShopifyGID:       uuid.New().String(),
+			MyshopifyDomain:  domain,
+			ChargeType:       valueobject.ChargeTypeRecurring,
+			GrossAmountCents: amount,
+			NetAmountCents:   amount,
+			Currency:         "USD",
+			TransactionDate:  d,
+			CreatedDate:      d,
+		}
+	}
+
+	transactions := []*entity.Transaction{
+		mk(-500, 2),
+		mk(-900, 0), // last recurring charge
+	}
+
+	txRepo := &mockTxRepoForLedger{transactions: transactions}
+	subRepo := &mockSubRepoForLedger{}
+	svc := NewLedgerService(txRepo, subRepo)
+
+	if _, err := svc.RebuildFromTransactions(context.Background(), appID, now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(subRepo.subscriptions) != 1 {
+		t.Fatalf("expected 1 subscription, got %d", len(subRepo.subscriptions))
+	}
+	if got := subRepo.subscriptions[0].BasePriceCents; got != -900 {
+		t.Errorf("BasePriceCents = %d, want -900 (the last charge, the only fallback available for an all-negative history)", got)
+	}
+}

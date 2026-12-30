@@ -49,6 +49,23 @@ const (
 	// or partially-unknown set refuses the whole report rather than convert
 	// it partially or incorrectly.
 	msgMixedSourceCurrency = "cannot convert: this report mixes more than one source currency"
+
+	// msgMixedCurrencyNative is 503'd on the NATIVE (no ?display_currency=)
+	// path when the underlying rows genuinely contain more than one known
+	// currency (F27). Without this guard, buildMRRReport/buildEarningsReport
+	// sum cents across all of them and label the total with whichever
+	// currency the first row happened to carry — a confidently wrong number,
+	// not an honestly unlabelled one. This mirrors the ?display_currency=
+	// guard above (msgMixedSourceCurrency) rather than converting (which
+	// would invent a rate for currencies no one asked to convert) or
+	// splitting into per-currency buckets (a child-table redesign, logged in
+	// future.md, out of scope here — see docs/derivations/money-and-currency.md
+	// ⑤ Detail). Deliberately narrower than the conversion guard: a set that
+	// is ENTIRELY unknown (no known currencies at all) is not refused here —
+	// reportCurrency already renders that honestly as "" (no symbol), which
+	// is correct for a single real-but-unlabelled currency and does not sum
+	// two different currencies into one total.
+	msgMixedCurrencyNative = "this report mixes more than one currency and cannot be summed into one native total"
 )
 
 // isValidDisplayCurrency accepts native ("") plus every currency in

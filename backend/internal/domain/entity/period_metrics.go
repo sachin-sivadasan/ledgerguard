@@ -21,6 +21,17 @@ type MetricsSummary struct {
 	// currencies. Detecting that remains CurrencyBreakdown's job (F27).
 	Currency string `json:"currency"`
 
+	// AsOf is the date of the SNAPSHOT these point-in-time figures (MRR,
+	// revenue-at-risk, the risk counts) were computed from — not "now" and
+	// not PeriodEnd, which is the requested range, not evidence anything was
+	// recomputed inside it. A sync that stalled three days ago still answers
+	// every request with PeriodEnd = today; AsOf is the only field in this
+	// struct that can tell a caller the number is stale (F35). Zero means no
+	// snapshot was found for the period — the aggregator never fabricates
+	// one, so an honest "" survives to the HTTP layer rather than a made-up
+	// date.
+	AsOf time.Time `json:"-"`
+
 	PeriodStart          time.Time `json:"period_start"`
 	PeriodEnd            time.Time `json:"period_end"`
 	ActiveMRRCents       int64     `json:"active_mrr_cents"`

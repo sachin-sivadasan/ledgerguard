@@ -317,3 +317,49 @@ func serveEarnings2(t *testing.T, handler *EarningsReportHandler, req *http.Requ
 	}
 	return rec, report
 }
+
+// mixedCurrencyEarningsTxs builds two charges that disagree on currency (USD,
+// EUR) -- a partner billing stores in more than one currency, same shape as
+// the MRR report's mixedCurrencySubsFixture.
+func mixedCurrencyEarningsTxs() []*entity.Transaction {
+	return []*entity.Transaction{
+		earningsTx("usd.myshopify.com", "Acme", "USD", 10000, 8000, entity.EarningsStatusAvailable, dayC1, dayA),
+		earningsTx("eur.myshopify.com", "Beta", "EUR", 5000, 4000, entity.EarningsStatusAvailable, dayC1, dayA),
+	}
+}
+
+// TestEarnings_MixedCurrencyNativeIs503 is F27 applied to the Earnings
+// report's native path (Task 4 step 3, 2026-12-30). Before this fix, the
+// same mixed-currency data requested without ?display_currency= rendered 200
+// with netEarningsCents summing USD and EUR cents together and `currency`
+// set to whichever row earningsCurrency saw first -- a confidently wrong
+// total. Decision recorded in docs/derivations/money-and-currency.md ⑤
+// Detail: refuse rather than convert (would invent a rate) or split into
+// per-currency buckets (schema change, logged in future.md).
+func TestEarnings_MixedCurrencyNativeIs503(t *testing.T) {
+	handler, req := earningsTestFixture(t, mixedCurrencyEarningsTxs(), nil, "")
+	handler.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0})
+
+	rec := httptest.NewRecorder()
+	handler.GetEarningsReport(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for the native path on genuinely mixed currencies, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestEarnings_UnknownOnlyCurrencyNativeStill200 proves the native guard is
+// keyed on len(known) > 1, not unknown > 0: one known currency plus
+// unknown-currency rows must still render natively (the honest "" case),
+// distinguishing it from the mixed-currency refusal above.
+func TestEarnings_UnknownOnlyCurrencyNativeStill200(t *testing.T) {
+	txs := []*entity.Transaction{
+		earningsTx("known.myshopify.com", "Acme", "USD", 10000, 8000, entity.EarningsStatusAvailable, dayC1, dayA),
+		earningsTx("unknown.myshopify.com", "Beta", "", 5000, 4000, entity.EarningsStatusAvailable, dayC1, dayA),
+	}
+	handler, req := earningsTestFixture(t, txs, nil, "")
+
+	rec, _ := serveEarnings2(t, handler, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for one known currency plus unknowns, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

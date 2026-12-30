@@ -216,6 +216,23 @@ double-run harmless is ⑪–⑬ below.
                     ("Subscription price (what customer pays)" vs "Net revenue (after
                     Shopify's cut)") and docs/developer/06-ledger-rebuild-engine.md:121 —
                     but as a definition, never as a choice between two candidate MRRs.
+                  ⚠ **Fixed 2026-12-30 (F16/F30, user-visible-defects Task 4).** The
+                    "known-wrong and scheduled" rule above is now built, close to as
+                    future.md:147 specified it: basePriceCents is
+                    `modalRecurringPriceCents(recurringTxs)` — the MOST FREQUENT positive
+                    recurring-charge amount (not "most-recent FULL" — frequency, not
+                    recency, since a recency rule still picks the wrong amount for a store
+                    whose MOST RECENT full charge isn't its typical one), ties broken
+                    toward the more recent occurrence so a genuine plan change still wins.
+                    future.md's second failure mode (a negative price from a refund/
+                    adjustment sub) is handled: non-positive amounts are never candidates;
+                    an all-non-positive history falls back to the last charge's own amount
+                    rather than inventing a positive one. `plan_label.go`'s `planKey`
+                    (F30, which keys on this same value) needed no change — fixing the
+                    source fixed the label for free. The display-side "Other (N tiers)"
+                    collapse (docs/REPORTS.md:223) stays as a safety net for the narrower
+                    remaining cases (all-non-positive history, a brand-new single-charge
+                    store with no "mode" yet).
 
 ⑤ WANT: an annual payer and a monthly payer are comparable in one MRR number
         └─ need: a billing period per subscription, and a normalisation to months

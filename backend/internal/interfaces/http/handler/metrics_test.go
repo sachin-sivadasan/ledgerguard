@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -282,5 +283,78 @@ func TestGetAggregateMetrics_NoAggregatorIsAnError(t *testing.T) {
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("expected 503 with no aggregator configured, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetLatestMetrics_AsOfIsSnapshotDate is F35's dashboard-facing half: the
+// dashboard's own endpoint must carry the snapshot's date, not "now", so a
+// stalled sync is visible instead of indistinguishable from a fresh one.
+func TestGetLatestMetrics_AsOfIsSnapshotDate(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	asOf := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC) // three days before "now"
+	summary := &entity.MetricsSummary{ActiveMRRCents: 5000, AsOf: asOf}
+	h := NewMetricsHandler(&mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: summary}}, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["as_of"] != "2026-12-27" {
+		t.Errorf("as_of = %v, want 2026-12-27 (the snapshot's date, not today)", resp["as_of"])
+	}
+}
+
+// TestGetLatestMetrics_NoSnapshotHasEmptyAsOf is the mutation's negative
+// control for the zero case: no snapshot means no AsOf, and the honest
+// answer is "" (absence), never today's date fabricated as freshness.
+func TestGetLatestMetrics_NoSnapshotHasEmptyAsOf(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	h := NewMetricsHandler(&mockMetricsAggregator{}, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+
+	rec := httptest.NewRecorder()
+	h.GetLatestMetrics(rec, metricsRequest(t, "/api/v1/apps/x/metrics/latest", app, account))
+	var resp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["as_of"] != "" {
+		t.Errorf("as_of = %v, want \"\" with no snapshot data", resp["as_of"])
+	}
+}
+
+// TestGetMetricsByPeriod_AsOfIsSnapshotDate is the /metrics (date-range)
+// endpoint's half of F35: current.as_of must be the snapshot's own date, not
+// the requested period's end.
+func TestGetMetricsByPeriod_AsOfIsSnapshotDate(t *testing.T) {
+	account := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: uuid.New(), PartnerAccountID: account.ID, PartnerAppID: "gid://partners/App/1", Name: "Real App"}
+
+	asOf := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	summary := &entity.MetricsSummary{ActiveMRRCents: 5000, AsOf: asOf}
+	h := NewMetricsHandler(&mockMetricsAggregator{metrics: &entity.PeriodMetrics{Current: summary}}, &mockAppRepo{app: app}, &mockPartnerRepoForApp{account: account})
+
+	rec := httptest.NewRecorder()
+	h.GetMetricsByPeriod(rec, metricsRequest(t, "/api/v1/apps/x/metrics?start=2026-11-01&end=2026-11-30", app, account))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp metricsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Current == nil {
+		t.Fatal("expected Current")
+	}
+	if resp.Current.AsOf != "2026-11-01" {
+		t.Errorf("current.as_of = %q, want 2026-11-01 (the snapshot's date, not period end 2026-11-30)", resp.Current.AsOf)
 	}
 }

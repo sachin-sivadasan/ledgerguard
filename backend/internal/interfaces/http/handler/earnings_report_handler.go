@@ -125,6 +125,16 @@ func (h *EarningsReportHandler) GetEarningsReport(w http.ResponseWriter, r *http
 
 	reportCurrencyValue := earningsCurrency(txs)
 
+	// A genuinely mixed transaction currency set must 503 on the NATIVE path
+	// too (F27), mirroring the ?display_currency= guard below rather than
+	// summing gross/net across currencies and labelling the total with
+	// whichever one earningsCurrency saw first. An all-unknown set is NOT
+	// refused here — that already renders honestly with no currency symbol.
+	if known, _ := service.CurrencyBreakdown(txs); len(known) > 1 {
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, msgMixedCurrencyNative)
+		return
+	}
+
 	// ?display_currency= converts every charge's gross/net cents at ITS OWN
 	// transaction date (ConvertFlow, never ConvertAtPeriodEnd) -- these are
 	// realised earnings, not a point-in-time balance. The summary totals are

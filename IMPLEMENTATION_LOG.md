@@ -7674,3 +7674,124 @@ users_plan_tier_check_test.go` (new),
 `frontend-flutter/test/models/earning_model_mapping_test.dart`.
 
 Full report: `.superpowers/sdd/2026-12-30-user-visible/task-3-report.md`.
+
+## 2026-12-30 — Numbers that are wrong, not missing (F16, F22, F27-partial, F30, F35-partial, F57-partial — user-visible-defects Task 4, LAST TASK)
+
+**F16 and F30 — one defect, fixed once.** `ledger_service.go`'s `basePriceCents` was the
+LAST recurring charge's amount unconditionally, so a single prorated mid-cycle charge or
+refund-adjustment became the subscription's permanent "plan price" (F16), and because
+`plan_label.go`'s `planKey` is keyed on that same price, a developer-named plan silently
+reverted to an auto-generated pseudo-label the moment that happened (F30). Fixed at the
+one source: `modalRecurringPriceCents(recurringTxs)` takes the MOST FREQUENT positive
+recurring-charge amount, ties broken toward the more recent occurrence (so a genuine plan
+change still wins once it has billed as often as the old price), never a non-positive
+amount. A store whose entire recurring history is non-positive falls back to the last
+charge's own amount — no schema exists for "price unknown" on this NOT NULL column, and
+adding one needs CLAUDE.md §6 confirmation, out of scope here. `plan_label.go` itself is
+untouched; fixing the price source fixes the label for free.
+
+**F22 — the reconciliation fix.** `TotalMRRCents` gated on `sub.IsActive()`
+(`Status == "ACTIVE"`), and `Status` is a dead carrier field always `"ACTIVE"` on a
+rebuild-built subscription (nothing in this path ever sets it otherwise) — so the gate
+was a no-op, and a CHURNED-by-timing store's MRR stayed in the total while correctly
+excluded from both `ActiveMRRCents` (SAFE only) and `RevenueAtRiskCents` (AtRisk only).
+Decision: gate on `!sub.RiskState.IsChurned()` instead — CHURNED money is deliberately
+uncounted everywhere else in this system (risk-and-cancel-trap.md ②), so excluding it
+here too is what makes `TotalMRRCents == ActiveMRRCents + RevenueAtRiskCents`, rather than
+inventing a fourth bucket for it.
+
+**F27 — refuse, not convert or split.** Decision recorded in
+`docs/derivations/money-and-currency.md` ⑤ Detail. The MRR and Earnings reports already
+503 a genuinely mixed (`len(known) > 1`) currency set on the `?display_currency=` path but
+silently summed+mislabelled it natively — the exact asymmetry that derivation names.
+Added the same `SubscriptionCurrencyBreakdown`/`CurrencyBreakdown` check to the native
+path of both handlers. An all-unknown set is deliberately NOT refused (the pre-existing
+honest `""` case). Scoped to these two handlers — the ones already diagnosed as the
+documented asymmetry — not the ~14 other report handlers that have no currency-breakdown
+check at all; those are recorded as still open.
+
+**F35 — the freshness field, backend half.** `entity.MetricsSummary.AsOf` is now set to
+the snapshot's own `Date` in `metrics_aggregation_service.go`'s `aggregateSnapshots`
+(which already computed `latestDate` to pick the row, and previously discarded it), never
+"now" and never the requested period end. Wired to `GET /metrics/latest` (`as_of`) and
+`GET /metrics` (`current.as_of`/`previous.as_of`), `""` when no snapshot exists. Not yet
+rendered in `frontend-flutter`, and the ~20 other report endpoints still carry no
+freshness field — both deferred, scoped to the backend KPI endpoints that the task's
+"ship F35 first" priority covers.
+
+**F57 — made the claim honest, didn't build 24 timers.** `LgServiceUnavailable` now takes
+`autoRetrying` (default `false`); the "Retrying automatically…" text only renders when
+`true`. `dashboard_screen.dart` — the one screen whose provider
+(`DashboardProvider._retryTimer`) has a real auto-retry `Timer` — is the only caller that
+passes it. The other 24 report screens now say "Tap Retry to try again." instead of
+claiming a retry that was never running. Building real timers for those 24 screens (each
+needing its own `_retryTimer`/`_scheduleRetry`/`_resetRetry`) was out of scope; the
+separate "`!hasApps` checked before `isServiceUnavailable`" masking defect is also
+unchanged.
+
+**What a user sees, before/after the next sync — per changed figure:**
+- **F16/F30 (price/label):** before, a store's displayed price (and plan label) could
+  flip on a prorated charge and flip back later; after the next full rebuild replays that
+  store's entire charge history under the new rule, its price settles on the modal amount
+  — a one-time visible correction for any store currently mid-flicker, then stable.
+- **F22 (TotalMRRCents):** before, the dashboard total could silently exceed the sum of
+  its own "Active" + "At Risk" cards by exactly one churned store's MRR; after the next
+  sync, the total drops by that amount and reconciles — a one-time downward correction,
+  not a recurring discrepancy.
+- **F27 (mixed-currency native reports):** NOT sync-dependent — mixedness is evaluated
+  fresh from the live subscription/transaction set on every request. Before, a genuinely
+  mixed-currency app's MRR/Earnings report returned 200 with a wrong summed total; after,
+  it returns 503 until the mix resolves, with no sync required either way.
+- **F35 (`as_of`):** no figure's VALUE changes — purely additive. Nothing to reconcile.
+- **F57 (retry message):** not a derived figure at all; static UI text keyed on which
+  screen renders it.
+
+**Verified-before-change, not guessed:** re-ran each finding's own evidence rather than
+trusting the audit rows. F22's row originally framed the defect as CHURNED MRR "leaving
+the published numbers entirely" — re-reading `metrics_engine.go` showed CHURNED was never
+supposed to be in `ActiveMRRCents`/`RevenueAtRiskCents` in the first place; the real bug
+was narrower (the `TotalMRRCents` gate alone). F27's claim ("across Revenue at Risk,
+Churn, Retention and Earnings") was broader than what `money-and-currency.md` itself had
+already diagnosed and partially fixed (only MRR/Earnings have the asymmetry structure);
+fixed the diagnosed two, recorded the other ~14 as a distinct, larger, unfixed gap rather
+than silently narrowing the finding's scope without saying so.
+
+**Stopped rather than guessed:** F35's full scope (freshness on all ~20 report screens,
+rendered in Flutter) and F27's full scope (per-currency buckets or a native refusal on
+every report handler) both need more than this task's budget; both are recorded as
+explicitly partial in `docs/OPEN_WORK.md`/`docs/DERIVATION_FINDINGS.md` rather than
+reported as done. No schema change was needed for any of the six findings, so nothing was
+escalated for CLAUDE.md §6 confirmation this round.
+
+**Mutation testing (each reverted after confirming, `git status --porcelain` clean before
+the real commit):**
+1. Reverted F22's fix (`!sub.RiskState.IsChurned()` → `sub.IsActive()`) →
+   `TestRebuild_TotalMRRReconcilesWithActiveAndAtRisk` failed: `TotalMRRCents = 7000, want
+   3000 ... got a figure that disagrees with its own published parts by 4000, the churned
+   store's MRR`.
+2. Reverted F35's fix (removed `AsOf: latestDate` from `aggregateSnapshots`) →
+   `TestGetPeriodMetrics_AsOfIsLatestSnapshotDate` failed: `AsOf = 0001-01-01
+   00:00:00 +0000 UTC, want the latest snapshot's date 2024-02-15...`.
+3. Reverted F27's fix (removed the native mixed-currency guard from
+   `mrr_report_handler.go`) → `TestMRR_MixedCurrencySubscriptionsNativeIs503` failed:
+   `expected 503 ..., got 200: {"currency":"USD","mrrCents":1000000,...}`.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green (all packages `ok`). `flutter analyze && flutter test` from
+`frontend-flutter/` — `flutter analyze`: "No issues found!"; `flutter test`: 209 passed,
+0 failures.
+
+Files: `backend/internal/domain/service/ledger_service.go` (+ its `_test.go`),
+`backend/internal/interfaces/http/handler/plan_label.go` (comment only),
+`backend/internal/application/service/metrics_aggregation_service.go` (+ its `_test.go`),
+`backend/internal/domain/entity/period_metrics.go`,
+`backend/internal/interfaces/http/handler/metrics.go` (+ its `_test.go`,
+`metrics_display_currency_test.go`), `backend/internal/interfaces/http/handler/
+currency_display.go`, `backend/internal/interfaces/http/handler/mrr_report_handler.go`
+(+ `mrr_report_display_currency_test.go`), `backend/internal/interfaces/http/handler/
+earnings_report_handler.go` (+ `earnings_report_display_currency_test.go`),
+`frontend-flutter/lib/widgets/lg_service_unavailable.dart` (+ new
+`test/widgets/lg_service_unavailable_test.dart`),
+`frontend-flutter/lib/screens/dashboard/dashboard_screen.dart`.
+
+Full report: `.superpowers/sdd/2026-12-30-user-visible/task-4-report.md`.

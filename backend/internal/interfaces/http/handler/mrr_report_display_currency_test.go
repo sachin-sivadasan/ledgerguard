@@ -255,17 +255,62 @@ func TestMRR_MixedCurrencySubscriptionsIs503WhenConverting(t *testing.T) {
 	}
 }
 
-// The refusal applies ONLY to the converted path: the same mixed-currency
-// data, requested natively, still renders 200. This is the pre-existing F27
-// behaviour (reportCurrencyFromSubs picks the first non-empty currency) and
-// is deliberately unchanged here -- this fix is scoped to conversion, not to
-// making native rendering currency-aware.
-func TestMRR_MixedCurrencySubscriptionsNativeStill200(t *testing.T) {
+// The refusal now applies to the NATIVE path too (F27, Task 4 step 3,
+// 2026-12-30). Until this fix, the same mixed-currency data requested
+// natively rendered 200 — buildMRRReport summed MRR across USD and EUR and
+// labelled the total with whichever currency reportCurrencyFromSubs saw
+// first, a confidently wrong number dressed as a real one. Refusing (503) is
+// the decision recorded in docs/derivations/money-and-currency.md ⑤ Detail:
+// converting would invent a rate nobody asked for, and splitting into
+// per-currency buckets needs a schema change (future.md) out of scope here.
+//
+// Before this fix: GET /mrr natively for an app whose subscriptions are
+// (USD, EUR) returned 200 with `"currency":"USD"` (or "EUR", by map/slice
+// order) and an `mrrCents` that silently added dollars and euros together.
+// After: the same request returns 503
+// ("this report mixes more than one currency and cannot be summed into one
+// native total") rather than a number with no real unit. A developer who
+// was reading that wrong total before this fix now sees an outage-shaped
+// error instead — a worse immediate experience for a real, if rare, case,
+// traded for never showing a confidently wrong figure. This is unaffected by
+// the next sync: the mixed-currency condition is read fresh from the
+// subscriptions on every request, so it clears itself the moment the data
+// stops being mixed (e.g. all stores converge on one currency) with no
+// manual intervention.
+func TestMRR_MixedCurrencySubscriptionsNativeIs503(t *testing.T) {
 	appID, pa, h := mrrMixedCurrencySubsFixture(t)
 	h.SetCurrencyConverter(&fakeCurrencyConverter{rate: 83.0})
 
 	rec := doMRR(t, h, appID, pa, "from=2026-07-01&to=2026-07-01")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for the native path on genuinely mixed currencies, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A single-currency set with some UNKNOWN-currency rows mixed in must still
+// render 200 natively: that is the honest "" case (reportCurrency), not the
+// mixed-currency refusal above. Only len(known) > 1 refuses; unknown alone
+// does not, so this stays distinct from the mixed-currency guard and proves
+// the guard isn't accidentally keyed on `unknown > 0` instead.
+func TestMRR_UnknownOnlyCurrencyNativeStill200(t *testing.T) {
+	appID := uuid.New()
+	pa := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: pa.ID, Name: "Test App"}
+
+	known := safeSub(appID, "known.myshopify.com", "Pro", 120000)
+	known.Currency = "USD"
+	unknown := safeSub(appID, "unknown.myshopify.com", "Pro", 90000)
+	unknown.Currency = ""
+
+	h := NewMRRReportHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{known, unknown}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: pa},
+	)
+
+	rec := doMRR(t, h, appID, pa, "")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for the native (unconverted) path, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for one known currency plus unknowns, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

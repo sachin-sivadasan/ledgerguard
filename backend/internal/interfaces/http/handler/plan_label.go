@@ -81,9 +81,12 @@ func isPseudoPlanLabel(label string) bool {
 const minTiersToCollapse = 12
 
 // tierSignificanceThreshold is the minimum customer count for a price tier to count as a
-// real plan rather than proration/refund noise. BasePriceCents is the last CHARGED amount,
-// so mid-cycle upgrades (prorated partials) and refund/adjustment subs spawn many 1–2
-// customer phantom tiers; the genuine plans carry far more. Floor of 3, scaled to 0.5% of
+// real plan rather than proration/refund noise. BasePriceCents is now the MODAL recurring
+// charge amount, not the last one (F16/F30 fix, ledger_service.go:modalRecurringPriceCents)
+// — which removes most phantom tiers at the source — but a store whose ENTIRE recurring
+// history is non-positive (refund/adjustment-only) still falls back to its last charge, and
+// a brand-new store with exactly one charge so far has no "mode" to speak of either. This
+// collapse stays as a safety net for those remaining cases. Floor of 3, scaled to 0.5% of
 // the active base so it stays meaningful as an app grows.
 func tierSignificanceThreshold(totalActive int) int {
 	t := int(math.Ceil(float64(totalActive) * 0.005))

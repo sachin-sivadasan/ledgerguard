@@ -555,3 +555,67 @@ func TestGetPeriodMetrics_PreMigrationSnapshotReportsNoCurrency(t *testing.T) {
 		t.Errorf("Currency = %q, want \"\" for a pre-000057 snapshot", result.Current.Currency)
 	}
 }
+
+// TestGetPeriodMetrics_AsOfIsLatestSnapshotDate is F35: a caller asking for
+// metrics over [from, to] gets dateRange.End as the period, but that is the
+// RANGE REQUESTED, not evidence anything was recomputed inside it. AsOf must
+// be the actual snapshot's own date — the only field that can tell a reader
+// a sync has stalled three days before "today."
+func TestGetPeriodMetrics_AsOfIsLatestSnapshotDate(t *testing.T) {
+	appID := uuid.New()
+
+	early := createSnapshot(appID, time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), 100000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+	late := createSnapshot(appID, time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC), 125000, 0, 0, 0, 0.9, 10, 0, 0, 0)
+
+	svc := NewMetricsAggregationService(
+		&mockSnapshotRepo{snapshots: []*entity.DailyMetricsSnapshot{early, late}},
+		&mockTxRepo{},
+		service.NewMetricsEngine(),
+	)
+
+	// Request a range whose END (the 20th) is five days AFTER the latest
+	// snapshot (the 15th) — the sync has stalled, and PeriodEnd alone would
+	// hide that.
+	dateRange := valueobject.NewDateRange(
+		time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 2, 20, 0, 0, 0, 0, time.UTC),
+	)
+
+	result, err := svc.GetPeriodMetrics(context.Background(), appID, dateRange)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Current == nil {
+		t.Fatal("expected current metrics, got nil")
+	}
+	if !result.Current.AsOf.Equal(time.Date(2024, 2, 15, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("AsOf = %v, want the latest snapshot's date 2024-02-15, not PeriodEnd (2024-02-20)", result.Current.AsOf)
+	}
+	if result.Current.PeriodEnd.Equal(result.Current.AsOf) {
+		t.Fatal("test fixture broken: PeriodEnd and AsOf must differ for this test to mean anything")
+	}
+}
+
+// TestGetPeriodMetrics_EmptySnapshotsHaveNoAsOf is the mutation's negative
+// control: no snapshots means no current summary at all, so there is no AsOf
+// to assert on a nil Current — proving the zero-value guard doesn't mask a
+// real bug by never running.
+func TestGetPeriodMetrics_EmptySnapshotsHaveNoAsOf(t *testing.T) {
+	appID := uuid.New()
+	svc := NewMetricsAggregationService(
+		&mockSnapshotRepo{snapshots: nil},
+		&mockTxRepo{},
+		service.NewMetricsEngine(),
+	)
+	dateRange := valueobject.NewDateRange(
+		time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 2, 20, 0, 0, 0, 0, time.UTC),
+	)
+	result, err := svc.GetPeriodMetrics(context.Background(), appID, dateRange)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Current != nil {
+		t.Fatalf("expected nil Current with no snapshots, got %+v", result.Current)
+	}
+}

@@ -139,8 +139,29 @@ func (s *LedgerService) RebuildFromTransactions(ctx context.Context, appID uuid.
 	riskSummary := RiskSummary{}
 
 	for _, sub := range subscriptions {
-		// Accumulate MRR (only from ACTIVE subscriptions)
-		if sub.IsActive() {
+		// Accumulate MRR from every NON-CHURNED subscription (F22).
+		//
+		// This used to gate on sub.IsActive() (Status == "ACTIVE"), which
+		// sounds like it excludes a churned store but doesn't: Status is one
+		// of the four dead carrier fields (ledger-rebuild.md ⑦) — nothing in
+		// this rebuild path ever sets it to anything else — so IsActive() is
+		// true for every subscription built here, CHURNED-by-timing ones
+		// included. That let a store 90+ days past due keep its MRR in this
+		// total while metrics_engine.go's CalculateActiveMRR (SAFE only) and
+		// CalculateRevenueAtRisk (ONE/TWO_CYCLES_MISSED only) both excluded
+		// it, so the dashboard's total disagreed with the sum of its own
+		// published parts by exactly that store's MRR, with nothing to
+		// explain the gap.
+		//
+		// RiskState is what actually reflects timing-derived churn at
+		// rebuild time (sub.RiskState, via ClassifyRiskFromTiming), so
+		// excluding CHURNED by RiskState — not Status — is what makes
+		// TotalMRRCents == ActiveMRRCents + RevenueAtRiskCents again. A
+		// churned subscription is deliberately not "at risk" money (it is
+		// gone, not endangered) and is deliberately not counted as revenue
+		// anywhere else either (risk-and-cancel-trap.md ②); this total now
+		// agrees with that rather than silently disagreeing with it.
+		if !sub.RiskState.IsChurned() {
 			totalMRR += sub.MRRCents()
 		}
 
@@ -210,6 +231,101 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 	return subscriptions
 }
 
+// modalRecurringPriceCents picks the subscription's PLAN price out of a
+// store's recurring-charge history (F16/F30 — one defect seen twice).
+//
+// The rebuild used to take the LAST recurring charge's amount unconditionally
+// (GrossAmountCents, falling back to NetAmountCents). That makes a one-off
+// anomaly — a prorated mid-cycle upgrade, a partial first period, a
+// refund/adjustment that lands as the "last" recurring row — the
+// subscription's permanent price until the NEXT full charge lands. Two
+// consequences of the SAME root cause: MRR is computed from that price
+// (F16), and plan_label.go's planKey is keyed on that same price (F30), so a
+// developer-named plan silently reverts to an unnamed pseudo-label
+// ("$29.13/mo") the moment its charge is prorated.
+//
+// The fix: the amount a store is charged MOST OFTEN across its recorded
+// history is its plan price; a single prorated or adjusted charge is an
+// outlier against that majority, not a replacement for it. Ties (equally
+// frequent amounts — most commonly a genuine plan change, half-and-half) are
+// broken toward the MORE RECENT amount, so an actual upgrade still wins once
+// it has billed as often as the old price. A non-positive resulting amount
+// (a recurring row that nets to zero or negative — i.e. an adjustment/credit)
+// is never a candidate: it is still a RECURRING transaction for billing
+// interval and date purposes, it just cannot be a "price."
+//
+// When every recurring charge is non-positive (this store's entire recurring
+// history is refunds/adjustments), there is no positive amount anywhere in
+// the data to call a price. Rather than invent one, this falls back to the
+// LAST recurring charge's own amount — traceable to a real transaction,
+// consistent with the pre-fix behaviour for this one unresolvable case, and
+// honestly still wrong (it may be negative) rather than silently "fixed" with
+// a guess. No schema exists for "price unknown" on this NOT NULL int64
+// column; recording that case properly needs a nullable column, which is a
+// schema change (CLAUDE.md §6) outside this fix's scope.
+func modalRecurringPriceCents(recurringTxs []*entity.Transaction) int64 {
+	type candidate struct {
+		amount int64
+		count  int
+		lastAt time.Time
+	}
+
+	byAmount := make(map[int64]*candidate)
+	for _, tx := range recurringTxs {
+		amount := tx.GrossAmountCents
+		if amount == 0 {
+			amount = tx.NetAmountCents
+		}
+		if amount <= 0 {
+			continue
+		}
+		c, ok := byAmount[amount]
+		if !ok {
+			c = &candidate{amount: amount}
+			byAmount[amount] = c
+		}
+		c.count++
+		if tx.TransactionDate.After(c.lastAt) {
+			c.lastAt = tx.TransactionDate
+		}
+	}
+
+	var best *candidate
+	for _, c := range byAmount {
+		switch {
+		case best == nil:
+			best = c
+		case c.count != best.count:
+			if c.count > best.count {
+				best = c
+			}
+		case !c.lastAt.Equal(best.lastAt):
+			if c.lastAt.After(best.lastAt) {
+				best = c
+			}
+		case c.amount > best.amount:
+			// Map iteration order is not deterministic (CLAUDE.md §8); this
+			// final tiebreak only fires when count AND lastAt are both
+			// exactly equal, which keeps the result the same regardless of
+			// iteration order.
+			best = c
+		}
+	}
+
+	if best != nil {
+		return best.amount
+	}
+
+	// No positive recurring amount anywhere — see the func comment's last
+	// paragraph.
+	last := recurringTxs[len(recurringTxs)-1]
+	amount := last.GrossAmountCents
+	if amount == 0 {
+		amount = last.NetAmountCents
+	}
+	return amount
+}
+
 // buildSubscriptionFromTransactions builds a subscription from a store's transactions
 func (s *LedgerService) buildSubscriptionFromTransactions(appID uuid.UUID, domain string, txs []*entity.Transaction, now time.Time) *entity.Subscription {
 	// Sort transactions by date (oldest first for processing order).
@@ -259,12 +375,11 @@ func (s *LedgerService) buildSubscriptionFromTransactions(appID uuid.UUID, domai
 	}
 
 	// Create subscription
-	// Use GrossAmountCents for subscription price (what customer pays)
-	// If GrossAmountCents is not set, fall back to NetAmountCents
-	basePriceCents := lastRecurring.GrossAmountCents
-	if basePriceCents == 0 {
-		basePriceCents = lastRecurring.NetAmountCents
-	}
+	// basePriceCents is the subscription's PLAN price (what a plan-change
+	// should change and a one-off charge should not), derived as the MODAL
+	// recurring-charge amount, not the LAST one (F16/F30 — one defect seen
+	// twice; see modalRecurringPriceCents for why).
+	basePriceCents := modalRecurringPriceCents(recurringTxs)
 
 	// Generate stable domain key (deterministic, survives reinstalls)
 	stableDomainKey := "lg_sub_" + uuid.NewSHA1(uuid.NameSpaceDNS, []byte(domain)).String()

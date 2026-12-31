@@ -19,7 +19,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (29: 15 OPEN, 14 PARTIAL)
+## 1. Findings still open or partially fixed (30: 16 OPEN, 14 PARTIAL)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -80,7 +80,7 @@ honest (only the Dashboard's real timer gets to claim automatic retry), but buil
 timers for the other 24 screens, and the separate "`!hasApps` checked before
 `isServiceUnavailable`" masking defect, were both out of scope — see the task report.
 
-### 1a. User-visible — a developer using the product sees this (6)
+### 1a. User-visible — a developer using the product sees this (7)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -89,6 +89,7 @@ timers for the other 24 screens, and the separate "`!hasApps` checked before
 | F28 | 🟡 PARTIAL | `PlanName` is never populated from live Partner-API data (the API exposes no plan-name field at all, confirmed). MRR-by-Plan and Retention-by-Plan were fixed 2026-12-30 (Task 3) by grouping via the existing price-tier pseudo-label system instead of the raw field — same as Active Customers/Customer Insights/Subscriptions already did. Still open: `?plan=`/`segment=plan:<name>` filtering (SQL-level, compares the raw empty field) and the Flutter subscriptions-screen plan-filter dropdown (reads raw `planName` off the list JSON, so it's always empty on live data) — both need the labeler applied at the repository/serialization layer, not attempted this round. |
 | F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) Fix requires altering earnings/rebuild logic (a time-derived PAID_OUT state) — `future.md` flags this as needing owner confirmation per CLAUDE.md §6; not attempted 2026-12-30 (Task 3). |
 | F35 | 🟡 PARTIAL | Backend KPI endpoints (`/metrics`, `/metrics/latest`) now carry an `as_of` freshness date (fixed 2026-12-30, Task 4), sourced from the snapshot's own date, not "now". Not yet rendered anywhere in `frontend-flutter`, and the ~20 other report endpoints still carry no freshness field. |
+| F16b | 🔴 OPEN | **Churn report overstates "MRR Lost" permanently for a downgrade-then-cancel store.** F16's fix makes `BasePriceCents` the modal positive recurring amount, breaking a frequency tie toward the HIGHER amount. A store that billed its new lower price exactly once after a downgrade and then cancelled ties 1-vs-1 forever (the rebuild replays its full history every sync, and no third charge is coming), so the stale pre-downgrade price is frozen. `MRRCents()` returns it (`entity/subscription.go:281`) and the Churn report publishes it as MRR Lost per store, sorted by it (`handler/churn_handler.go:181`, `:214`). Not fixable by a better tiebreak — the Partner API exposes no proration field, so the downgrade and the prorated-charge cases are indistinguishable by amount. Fix = decide whether a CHURNED store's price should be the last one in force rather than the modal one (a reporting-semantics change). Found by re-review of `6e0ee61`, 2026-12-31. |
 | F57 | 🟡 PARTIAL | `LgServiceUnavailable`'s message is now honest (fixed 2026-12-30, Task 4): only the Dashboard — the one screen with a real retry `Timer` — claims "Retrying automatically…"; the other 24 report screens say "Tap Retry to try again." Still open: those 24 screens have no real auto-retry timer (a 503 just sits until the user taps), and all 25 screens still check "no apps" before the 503 state, so an outage can render as an empty state instead of this widget. |
 
 ### 1b. Operator-visible — operability, observability, silent outages (16)

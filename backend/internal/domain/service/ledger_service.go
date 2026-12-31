@@ -279,18 +279,28 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 // cannot occur: they are already merged into one candidate by `byAmount`.
 //
 // Stated failure mode: a genuine DOWNGRADE that has billed its new, LOWER
-// price exactly once (so it ties 1-vs-1 against the one historical charge at
-// the old, higher price) is read as the OLD higher price for one more
-// billing cycle, until the new price bills a second time and wins outright
-// on frequency. This is the same shape of temporary, self-healing error the
-// original recency rule had in the other direction — bounded to one cycle,
-// corrected by the very next sync that observes it — but it errs toward
-// OVERstating the price (a stale-high MRR) rather than UNDERstating it from
-// a one-off proration, which was judged the less harmful direction: a
-// developer briefly shown a too-high number for a store they just discounted
-// is a smaller, slower-moving surprise than a store's MRR silently dropping
-// to a partial-period fragment every time a mid-cycle adjustment lands,
-// which — per the F16 report — was the complaint that opened this fix.
+// price exactly once ties 1-vs-1 against the one historical charge at the
+// old, higher price, and is read as the OLD higher price. It errs toward
+// OVERstating the price rather than UNDERstating it from a one-off
+// proration, which was judged the less harmful direction: a developer
+// briefly shown a too-high number for a store they just discounted is a
+// smaller surprise than a store's MRR dropping to a partial-period fragment
+// every time a mid-cycle adjustment lands, which — per the F16 report — was
+// the complaint that opened this fix.
+//
+// That error is NOT always self-healing, and an earlier version of this
+// comment wrongly said it was ("bounded to one cycle"). It heals only if the
+// new price bills a SECOND time and wins outright on frequency. A store that
+// downgraded, billed once, and then CANCELLED never gets that third charge:
+// the rebuild replays its entire history on every sync (deterministically),
+// the tie never resolves, and the stale higher price is permanent. That
+// matters because BasePriceCents is what MRRCents() returns
+// (entity/subscription.go:281) and the Churn report publishes MRRCents() as
+// "MRR Lost" per churned store (handler/churn_handler.go:181 and :214, sorted
+// by it) — so those stores' MRR-lost figure is overstated for good, not for
+// a cycle. Tracked in docs/OPEN_WORK.md; fixing it properly means deciding
+// whether a churned store's "price" should be the last one in force rather
+// than the modal one, which is a reporting-semantics change, not a tiebreak.
 //
 // A non-positive resulting amount (a recurring row that nets to zero or
 // negative — i.e. an adjustment/credit) is never a candidate: it is still a

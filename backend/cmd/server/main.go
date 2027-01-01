@@ -990,6 +990,17 @@ func run() error {
 		}
 		webhookHandler = handler.NewWebhookHandler(webhookSvc)
 		zap.L().Info("Webhook handler initialized")
+
+		// Webhooks page storage (webhook-deliveries part 1): record every
+		// delivery, success and failure, so "0 delivered, 0 failed, 0%
+		// success rate" stops being a hardcoded empty list. Recording must
+		// never fail the webhook response — see WebhookHandler.recordDelivery.
+		if db != nil {
+			webhookDeliveryRepo := persistence.NewPostgresWebhookDeliveryRepository(db.Pool)
+			webhookHandler.SetDeliveryRecorder(webhookDeliveryRepo)
+			auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+				Name: "webhook_deliveries", Prune: webhookDeliveryRepo.DeleteOlderThan})
+		}
 	}
 
 	// Initialize insight handler

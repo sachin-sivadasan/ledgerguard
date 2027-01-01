@@ -74,16 +74,25 @@ func (h *HealthHandler) WithDatabaseConfigured(ok bool) *HealthHandler {
 	return h
 }
 
-// isNilChecker reports whether db is unusable as a DBChecker: either a
-// plain nil interface (nobody supplied one), or a non-nil interface wrapping
-// a nil pointer — the F52 trap. A typed nil such as a
-// `(*persistence.PostgresDB)(nil)` stored in a DBChecker makes the interface
-// itself non-nil, so a plain `db == nil` comparison misses it and a plain
-// `db != nil` comparison wrongly treats it as usable, letting Ping run on a
-// nil receiver. This is the ONE place in this file that decides what "no
-// usable checker" means; every nil-ness check on h.db below goes through it
-// rather than re-deriving its own comparison, which is exactly how round 2's
-// `h.db == nil` case failed to catch a typed nil.
+// isNilChecker reports whether db is unusable as a DBChecker in either of the
+// two forms this binary can actually produce: a plain nil interface (nobody
+// supplied one), or a non-nil interface wrapping a nil POINTER — the F52 trap.
+// A typed nil such as a `(*persistence.PostgresDB)(nil)` stored in a DBChecker
+// makes the interface itself non-nil, so a plain `db == nil` comparison misses
+// it and a plain `db != nil` comparison wrongly treats it as usable, letting
+// Ping run on a nil receiver.
+//
+// Scope, stated so nobody reads more into it: this covers nil interfaces and
+// nil pointers and NOTHING else. A DBChecker backed by a nil map, slice, func
+// or chan is also unusable and would NOT be detected here — those kinds are
+// deliberately out of scope, because the only implementation in this tree is
+// *persistence.PostgresDB and generalising for implementations that do not
+// exist is speculation, not safety. If a second implementation ever arrives
+// on a non-pointer nilable kind, this is the function to widen.
+//
+// Within that scope it is the single decision point: every nil-ness check on
+// h.db below goes through it rather than re-deriving its own comparison, which
+// is exactly how round 2's `h.db == nil` case failed to catch a typed nil.
 func isNilChecker(db DBChecker) bool {
 	if db == nil {
 		return true

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -300,5 +301,85 @@ func TestBillingHandler_HandleWebhook_ValidSignatureIsProcessed(t *testing.T) {
 
 	if !repo.updated {
 		t.Fatal("a correctly signed event was NOT processed — the rejection test above would pass for the wrong reason")
+	}
+}
+
+// TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery proves the
+// Webhooks page gap part 1 left open (BillingHandler not instrumented at
+// all) is closed, AND that the provider comes from this handler rather than
+// a hardcoded "shopify" (the literal part 1 put directly in the recording
+// path this now shares with webhook.go via recordWebhookDelivery).
+//
+// Mutation check: re-hardcoding that shared helper's provider parameter to
+// the literal "shopify" makes this test fail on the Provider assertion
+// below, and no other test in this file depends on it passing.
+func TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery(t *testing.T) {
+	const secret = "whsec_real"
+	repo := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 uuid.New(),
+		RazorpaySubscriptionID: "sub_abandoned",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: uuid.New()}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	rec := &fakeDeliveryRecorder{}
+	h.SetDeliveryRecorder(rec)
+
+	body := []byte(`{"event":"subscription.activated","payload":{"subscription":{"entity":{"id":"sub_abandoned"}}}}`)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	sig := hex.EncodeToString(mac.Sum(nil))
+
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", sig)
+	req.Header.Set("X-Razorpay-Event-Id", "evt_valid_2")
+	h.HandleWebhook(httptest.NewRecorder(), req)
+
+	if len(rec.recorded) != 1 {
+		t.Fatalf("recorded %d deliveries, want 1", len(rec.recorded))
+	}
+	d := rec.recorded[0]
+	if d.Provider != "razorpay" {
+		t.Errorf("Provider = %q, want %q — the provider must come from the caller, not a hardcoded constant", d.Provider, "razorpay")
+	}
+	if d.Topic != "subscription.activated" {
+		t.Errorf("Topic = %q, want %q (parsed from the event body)", d.Topic, "subscription.activated")
+	}
+	if d.Status != entity.WebhookDeliveryStatusSuccess {
+		t.Errorf("Status = %q, want success", d.Status)
+	}
+	if d.AppID != nil {
+		t.Errorf("AppID = %v, want nil — a Razorpay billing event is not scoped to any Shopify app", *d.AppID)
+	}
+}
+
+// TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic closes
+// the second gap part 1 reported, for the Razorpay path: a body that cannot
+// even be read must still produce a row, with the explicit unknown-topic
+// marker rather than an invented event name.
+func TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic(t *testing.T) {
+	svc := appservice.NewBillingService(nil, nil, nil, "secret", "", "")
+	h := NewBillingHandler(svc)
+	rec := &fakeDeliveryRecorder{}
+	h.SetDeliveryRecorder(rec)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", io.NopCloser(errReader{}))
+	req.ContentLength = -1
+	h.HandleWebhook(httptest.NewRecorder(), req)
+
+	if len(rec.recorded) != 1 {
+		t.Fatalf("recorded %d deliveries, want 1", len(rec.recorded))
+	}
+	d := rec.recorded[0]
+	if d.Topic != unknownWebhookTopic {
+		t.Errorf("Topic = %q, want the explicit unknown-topic marker %q", d.Topic, unknownWebhookTopic)
+	}
+	if d.Provider != "razorpay" {
+		t.Errorf("Provider = %q, want razorpay", d.Provider)
+	}
+	if d.Status != entity.WebhookDeliveryStatusFailed {
+		t.Errorf("Status = %q, want failed", d.Status)
 	}
 }

@@ -1,0 +1,214 @@
+package handler
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
+	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
+	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
+)
+
+// WebhookDeliveryListHandler serves the Webhooks page's delivery list
+// (webhook-deliveries part 2/3). Mirrors ChurnHandler/RevenueAtRiskHandler's
+// structure: resolve+own the app, fetch the full filtered set, compute
+// headline figures over that full set, then page the JSON rows.
+type WebhookDeliveryListHandler struct {
+	deliveryRepo repository.WebhookDeliveryRepository
+	appRepo      repository.AppRepository
+	partnerRepo  repository.PartnerAccountRepository
+}
+
+// NewWebhookDeliveryListHandler constructs a WebhookDeliveryListHandler.
+func NewWebhookDeliveryListHandler(
+	deliveryRepo repository.WebhookDeliveryRepository,
+	appRepo repository.AppRepository,
+	partnerRepo repository.PartnerAccountRepository,
+) *WebhookDeliveryListHandler {
+	return &WebhookDeliveryListHandler{
+		deliveryRepo: deliveryRepo,
+		appRepo:      appRepo,
+		partnerRepo:  partnerRepo,
+	}
+}
+
+// webhookDeliveryRow is one delivery row in the list, per the Flutter
+// client's model (part 3). Never carries a raw payload or header — see
+// entity.WebhookDelivery.PayloadSummary's doc.
+type webhookDeliveryRow struct {
+	ID             string  `json:"id"`
+	ReceivedAt     string  `json:"receivedAt"`
+	Source         string  `json:"source"`
+	Topic          string  `json:"topic"`
+	StoreDomain    *string `json:"storeDomain"`
+	AppID          string  `json:"appId"`
+	Status         string  `json:"status"`
+	PayloadSummary string  `json:"payloadSummary"`
+	HTTPStatus     int     `json:"httpStatus"`
+}
+
+// webhookDeliveriesReport is the full JSON contract for the Webhooks page's
+// delivery list.
+type webhookDeliveriesReport struct {
+	// TotalInRange/FailedInRange/SuccessRate are computed over every
+	// delivery matching the request's filters, independent of ?limit/?offset
+	// — a client paging through results must never see these headline
+	// figures change out from under it, and computing SuccessRate from only
+	// the returned page would be wrong the moment paging kicks in.
+	TotalInRange  int     `json:"totalInRange"`
+	FailedInRange int     `json:"failedInRange"`
+	SuccessRate   float64 `json:"successRate"`
+
+	Deliveries []webhookDeliveryRow `json:"deliveries"`
+	// DeliveriesTotal is TotalInRange again, under the name the other
+	// report handlers use (StoresTotal) for "full count before paging" —
+	// kept as a separate field so a client that already knows that
+	// convention does not have to special-case this endpoint.
+	DeliveriesTotal int `json:"deliveriesTotal"`
+}
+
+// ListDeliveries returns the Webhooks page's delivery list for an app.
+// GET /api/v1/apps/{appID}/webhook-deliveries?from&to&status&source&limit&offset
+func (h *WebhookDeliveryListHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
+	user := middleware.UserFromContext(r.Context())
+	if user == nil {
+		apierror.WriteStatus(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	app, lookupErr := resolveAppFromRequest(r, h.partnerRepo, h.appRepo)
+	if lookupErr != nil {
+		apierror.WriteStatus(w, lookupErr.statusCode, lookupErr.message)
+		return
+	}
+
+	filter, parseErr := parseWebhookDeliveryFilter(r)
+	if parseErr != "" {
+		apierror.WriteStatus(w, http.StatusBadRequest, parseErr)
+		return
+	}
+
+	deliveries, err := h.deliveryRepo.FindByAppID(r.Context(), app.ID, filter)
+	if err != nil {
+		logging.FromContext(r.Context()).Error("repo error", zap.String("op", "FindByAppID"), zap.Error(err))
+		apierror.WriteStatus(w, http.StatusServiceUnavailable, "service temporarily unavailable")
+		return
+	}
+
+	report := buildWebhookDeliveriesReport(deliveries)
+
+	limit, offset := parsePaging(r)
+	report.Deliveries = pageSlice(report.Deliveries, offset, limit)
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(report); err != nil {
+		logging.FromContext(r.Context()).Error("encode report failed", zap.Error(err))
+	}
+}
+
+// parseWebhookDeliveryFilter reads ?from/?to/?status/?source into a
+// repository.WebhookDeliveryFilter. from/to are YYYY-MM-DD; status/source
+// are passed through only when they match a known value, so a typo'd filter
+// fails loudly (400) instead of silently matching everything or nothing.
+func parseWebhookDeliveryFilter(r *http.Request) (repository.WebhookDeliveryFilter, string) {
+	q := r.URL.Query()
+	var filter repository.WebhookDeliveryFilter
+
+	if v := q.Get("from"); v != "" {
+		t, err := time.Parse(dateLayout, v)
+		if err != nil {
+			return filter, "invalid from date, expected YYYY-MM-DD"
+		}
+		filter.From = &t
+	}
+	if v := q.Get("to"); v != "" {
+		t, err := time.Parse(dateLayout, v)
+		if err != nil {
+			return filter, "invalid to date, expected YYYY-MM-DD"
+		}
+		// Inclusive end of day, so ?to=2027-01-01 includes deliveries
+		// received any time that day, not only at 00:00:00.
+		t = t.Add(24*time.Hour - time.Nanosecond)
+		filter.To = &t
+	}
+
+	if v := strings.ToLower(q.Get("status")); v != "" {
+		switch v {
+		case entity.WebhookDeliveryStatusSuccess, entity.WebhookDeliveryStatusFailed:
+			filter.Status = v
+		default:
+			return filter, "invalid status, expected success or failed"
+		}
+	}
+
+	if v := strings.ToLower(q.Get("source")); v != "" {
+		switch v {
+		case "shopify", "razorpay":
+			filter.Provider = v
+		default:
+			return filter, "invalid source, expected shopify or razorpay"
+		}
+	}
+
+	return filter, ""
+}
+
+// buildWebhookDeliveriesReport converts the full filtered set of deliveries
+// into the report contract, computing the headline figures BEFORE any
+// paging is applied by the caller.
+func buildWebhookDeliveriesReport(deliveries []*entity.WebhookDelivery) webhookDeliveriesReport {
+	rows := make([]webhookDeliveryRow, 0, len(deliveries))
+	failed := 0
+	for _, d := range deliveries {
+		if d.Status == entity.WebhookDeliveryStatusFailed {
+			failed++
+		}
+		var appIDStr string
+		if d.AppID != nil {
+			appIDStr = d.AppID.String()
+		}
+		rows = append(rows, webhookDeliveryRow{
+			ID:             d.ID.String(),
+			ReceivedAt:     d.ReceivedAt.Format(time.RFC3339),
+			Source:         d.Provider,
+			Topic:          d.Topic,
+			StoreDomain:    d.StoreDomain,
+			AppID:          appIDStr,
+			Status:         d.Status,
+			PayloadSummary: d.PayloadSummary,
+			HTTPStatus:     d.HTTPStatus,
+		})
+	}
+
+	total := len(deliveries)
+	return webhookDeliveriesReport{
+		TotalInRange:    total,
+		FailedInRange:   failed,
+		SuccessRate:     webhookSuccessRate(total, failed),
+		Deliveries:      rows,
+		DeliveriesTotal: total,
+	}
+}
+
+// webhookSuccessRate returns (total-failed)/total clamped to [0,1], 1.0 when
+// total is 0 (no deliveries is not a failure — avoids a divide-by-zero that
+// would otherwise have to be rendered as some other magic value).
+func webhookSuccessRate(total, failed int) float64 {
+	if total <= 0 {
+		return 1
+	}
+	rate := float64(total-failed) / float64(total)
+	if rate < 0 {
+		return 0
+	}
+	if rate > 1 {
+		return 1
+	}
+	return rate
+}

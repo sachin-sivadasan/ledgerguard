@@ -4,6 +4,65 @@ A chronological record of all features implemented with detailed summaries.
 
 ---
 
+## [2027-01-01] feat: Webhooks page list endpoint, Razorpay + body-read-failure delivery recording (webhook-deliveries part 2/3)
+
+**Summary:**
+Part 1 (`63d791b`, `ae4c71a`) built `webhook_deliveries` storage and recorded every
+Shopify `webhook.go` delivery, but flagged two gaps and left the list endpoint for
+part 2. This closes all three:
+
+1. **List endpoint.** `GET /api/v1/apps/{appID}/webhook-deliveries`
+   (`WebhookDeliveryListHandler`), mounted beside the other app-scoped report routes
+   in `router.go`, auth + ownership-checked via the same `resolveAppFromRequest` every
+   sibling handler uses. `?from&to&status&source` filter the set; `?limit&offset` page
+   it. Headline `totalInRange`/`failedInRange`/`successRate` are computed over the
+   FULL filtered set, before paging — same shape as `ChurnHandler`/
+   `RevenueAtRiskHandler`, so the figures can never drift from whichever page is shown.
+2. **Razorpay instrumentation.** `recordDelivery`'s hardcoded `"shopify"` literal was
+   extracted into a provider-agnostic `recordWebhookDelivery` helper (`webhook.go`),
+   now shared by `BillingHandler.HandleWebhook` (`billing.go`), which records every
+   Razorpay delivery (success, invalid signature, missing delivery id, claim error,
+   processing failure) with `provider = "razorpay"` and a topic parsed from the
+   event body's `event` field.
+3. **Body-read-failure recording.** A request whose body cannot even be read
+   (`io.ReadAll` fails before any topic/event is reached) is now recorded on both
+   providers, with the explicit `unknownWebhookTopic = "unknown"` marker rather than
+   a handler's own topic constant or an invented event name.
+
+**Repository change:** `WebhookDeliveryRepository.FindByAppID` signature changed from
+`(ctx, appID, limit int)` to `(ctx, appID, filter WebhookDeliveryFilter)` — filtering
+(From/To/Status/Provider) now happens at the SQL layer as additional `AND` predicates
+on top of the existing `app_id = $1` equality, never `OR`, so a filter can never
+loosen the tenancy guarantee. No DB-side limit; the handler fetches the full filtered
+set and pages in Go, matching the existing report-handler convention.
+
+**main.go:** `webhookDeliveryRepo` construction hoisted out of the Shopify-only `if`
+block (keyed only on `db != nil`) so the same repository instance is shared by
+`webhookHandler`, `billingHandler`, and the new `webhookDeliveryListHandler` — one
+table, one retention pruner, for every provider.
+
+**Mutations (each reverted, tree clean):**
+1. Removed `resolveAppFromRequest`'s ownership comparison →
+   `TestResolveAppFromRequest_CrossOrg_Returns404` and
+   `TestListDeliveries_CrossOrgAppReturns404` both failed.
+2. Re-hardcoded `recordWebhookDelivery`'s provider to `"shopify"` →
+   `TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery` failed on the Provider
+   assertion, no other test affected.
+
+**Verification:** `go build ./... && go vet ./... && go test ./... -count=1` from
+`backend/` — green.
+
+Files: `backend/internal/interfaces/http/handler/webhook_delivery_list_handler.go`
+(+ `_test.go`), `backend/internal/interfaces/http/handler/webhook.go` (+
+`webhook_delivery_recording_test.go`), `backend/internal/interfaces/http/handler/
+billing.go` (+ `_test.go`), `backend/internal/domain/repository/
+webhook_delivery_repository.go`, `backend/internal/infrastructure/persistence/
+webhook_delivery_repository.go` (+ `_test.go`), `backend/internal/interfaces/http/
+router/router.go`, `backend/cmd/server/main.go`, `DATABASE_SCHEMA.md`, `prompts.md`,
+`IMPLEMENTATION_LOG.md` (this entry).
+
+---
+
 ## [2026-12-30] Docs: bring the logging derivation, diagram, ADR and TAD up to the local-rehearsal build (`3a53721`)
 
 **Summary:**

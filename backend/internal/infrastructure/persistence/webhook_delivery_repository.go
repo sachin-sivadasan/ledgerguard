@@ -3,12 +3,15 @@ package persistence
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 )
 
 // ErrNilAppIDNotAllowed is returned by FindByAppID for uuid.Nil. The
@@ -55,23 +58,46 @@ func (r *PostgresWebhookDeliveryRepository) Record(ctx context.Context, d *entit
 	return err
 }
 
-// FindByAppID returns the most recent deliveries for one app, newest first.
-// Refuses uuid.Nil — see ErrNilAppIDNotAllowed.
-func (r *PostgresWebhookDeliveryRepository) FindByAppID(ctx context.Context, appID uuid.UUID, limit int) ([]*entity.WebhookDelivery, error) {
+// FindByAppID returns every delivery for one app matching filter, newest
+// first. Refuses uuid.Nil — see ErrNilAppIDNotAllowed.
+//
+// The WHERE clause starts from the exact-equality "app_id = $1" (pinned by
+// TestFindByAppIDFiltersByExactAppID) and appends filter.From/To/Status/
+// Provider as additional plain `AND col = $n` / `AND col >= $n` predicates
+// — never an OR, so none of them can loosen the app_id match into admitting
+// a NULL row.
+func (r *PostgresWebhookDeliveryRepository) FindByAppID(ctx context.Context, appID uuid.UUID, filter repository.WebhookDeliveryFilter) ([]*entity.WebhookDelivery, error) {
 	if appID == uuid.Nil {
 		return nil, ErrNilAppIDNotAllowed
 	}
-	if limit <= 0 {
-		limit = 100
-	}
 
-	rows, err := r.pool.Query(ctx, `
+	var b strings.Builder
+	b.WriteString(`
 		SELECT id, app_id, provider, topic, status, http_status, store_domain, received_at, error_message, payload_summary, created_at
 		FROM webhook_deliveries
 		WHERE app_id = $1
-		ORDER BY received_at DESC
-		LIMIT $2
-	`, appID, limit)
+	`)
+	args := []interface{}{appID}
+
+	if filter.From != nil {
+		args = append(args, *filter.From)
+		fmt.Fprintf(&b, " AND received_at >= $%d", len(args))
+	}
+	if filter.To != nil {
+		args = append(args, *filter.To)
+		fmt.Fprintf(&b, " AND received_at <= $%d", len(args))
+	}
+	if filter.Status != "" {
+		args = append(args, filter.Status)
+		fmt.Fprintf(&b, " AND status = $%d", len(args))
+	}
+	if filter.Provider != "" {
+		args = append(args, filter.Provider)
+		fmt.Fprintf(&b, " AND provider = $%d", len(args))
+	}
+	b.WriteString(" ORDER BY received_at DESC")
+
+	rows, err := r.pool.Query(ctx, b.String(), args...)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
 )
 
 // This package has no database harness (see upsert_scoping_test.go's own
@@ -64,10 +66,36 @@ func TestFindByAppIDFiltersByExactAppID(t *testing.T) {
 func TestFindByAppIDRefusesNilAppID(t *testing.T) {
 	repo := &PostgresWebhookDeliveryRepository{}
 
-	_, err := repo.FindByAppID(context.Background(), uuid.Nil, 50)
+	_, err := repo.FindByAppID(context.Background(), uuid.Nil, repository.WebhookDeliveryFilter{})
 	if err != ErrNilAppIDNotAllowed {
 		t.Fatalf("FindByAppID(uuid.Nil) = %v, want ErrNilAppIDNotAllowed — "+
 			"the zero UUID must never be usable to query for unattributed (NULL app_id) deliveries", err)
+	}
+}
+
+// FindByAppID's optional filters (From/To/Status/Provider) must be appended
+// as additional AND predicates, never as an OR — an OR could admit a row
+// that fails the app_id equality (e.g. "app_id = $1 OR status = $2" would
+// match every failed delivery for every app). This is a text-shape test
+// (see the package doc comment on why); TestFindByAppIDRefusesNilAppID below
+// is this package's one executable proof for the same file.
+func TestFindByAppIDFilterPredicatesAreANDed(t *testing.T) {
+	src := readRepoSource(t, "webhook_delivery_repository.go")
+	body := funcBody(t, src, "FindByAppID")
+
+	for _, want := range []string{
+		"AND received_at >= $",
+		"AND received_at <= $",
+		"AND status = $",
+		"AND provider = $",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("FindByAppID does not build %q — a filter field would silently do nothing", want)
+		}
+	}
+	if strings.Contains(body, " OR ") {
+		t.Error("FindByAppID's query contains an OR — every filter predicate must be ANDed onto " +
+			"the app_id equality, never OR'd, or a filter could loosen the tenancy guarantee")
 	}
 }
 

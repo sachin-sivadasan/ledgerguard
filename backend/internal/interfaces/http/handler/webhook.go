@@ -56,6 +56,7 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logging.FromContext(r.Context()).Error("failed to read webhook body", zap.Error(err))
+		h.recordBodyReadFailure(r, err)
 		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
@@ -108,6 +109,7 @@ func (h *WebhookHandler) HandleAppInstalled(w http.ResponseWriter, r *http.Reque
 	const topic = "app/installed"
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		h.recordBodyReadFailure(r, err)
 		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
@@ -137,6 +139,7 @@ func (h *WebhookHandler) HandleSubscriptionUpdate(w http.ResponseWriter, r *http
 	const topic = "app_subscriptions/update"
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		h.recordBodyReadFailure(r, err)
 		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
@@ -166,6 +169,7 @@ func (h *WebhookHandler) HandleAppUninstalled(w http.ResponseWriter, r *http.Req
 	const topic = "app/uninstalled"
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		h.recordBodyReadFailure(r, err)
 		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
@@ -195,6 +199,7 @@ func (h *WebhookHandler) HandleBillingFailure(w http.ResponseWriter, r *http.Req
 	const topic = "subscription_billing_attempts/failure"
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		h.recordBodyReadFailure(r, err)
 		apierror.WriteStatus(w, http.StatusBadRequest, "failed to read request body")
 		return
 	}
@@ -229,6 +234,17 @@ func (h *WebhookHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// unknownWebhookTopic marks a delivery whose topic genuinely was never
+// determined — a body-read failure, before this handler ever reaches a
+// header or a parsed field it could report instead. Deliberately not this
+// handler's own topic constant (four of the five handlers below know their
+// topic from the route, independent of whether the body read succeeded):
+// this value exists so a reader of the Webhooks page can tell "we don't
+// know what this was" apart from a real topic string, rather than this
+// path quietly reusing a value that LOOKS derived from the request but
+// wasn't.
+const unknownWebhookTopic = "unknown"
+
 // recordDelivery stores a WebhookDelivery for the Webhooks page. It NEVER
 // changes the handler's response: a delivery-log write is attempted, and on
 // failure it is logged and the caller proceeds exactly as if this method had
@@ -241,7 +257,38 @@ func (h *WebhookHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 // Shopify from retrying" on a processing failure), passed explicitly rather
 // than inferred so this stays correct if a handler's status ever changes.
 func (h *WebhookHandler) recordDelivery(r *http.Request, topic, shopID string, body []byte, httpStatus int, procErr error) {
-	if h.deliveryRecorder == nil {
+	var storeDomain *string
+	if shopID != "" {
+		storeDomain = &shopID
+	}
+	recordWebhookDelivery(r.Context(), h.deliveryRecorder, verifiedAppID(r), "shopify", topic, httpStatus, storeDomain, procErr, summarizeWebhookPayload(topic, body))
+}
+
+// recordBodyReadFailure records a delivery for a request whose body could
+// not even be read, so there is no payload to summarize and no point in
+// this handler's own topic constant — see unknownWebhookTopic. The shop
+// domain header, when present, is genuinely known independent of the body
+// and is kept.
+func (h *WebhookHandler) recordBodyReadFailure(r *http.Request, readErr error) {
+	var storeDomain *string
+	if shopID := r.Header.Get("X-Shopify-Shop-Domain"); shopID != "" {
+		storeDomain = &shopID
+	}
+	recordWebhookDelivery(r.Context(), h.deliveryRecorder, verifiedAppID(r), "shopify", unknownWebhookTopic, http.StatusBadRequest, storeDomain, readErr, "body read failed")
+}
+
+// recordWebhookDelivery builds and records one entity.WebhookDelivery via
+// recorder. Shared by WebhookHandler (Shopify, provider passed as "shopify"
+// at each call site above) and BillingHandler (Razorpay, billing.go) so
+// there is exactly one place that decides status/errMsg from procErr and
+// one place that redacts the error before storage — provider is a
+// parameter, never hardcoded here, which is what lets a second caller with
+// a different provider reuse this without copying the logic (F-part2: part
+// 1 hardcoded "shopify" directly in what is now this function's body).
+//
+// A nil recorder is a no-op — callers do not need their own nil check.
+func recordWebhookDelivery(ctx context.Context, recorder DeliveryRecorder, appID uuid.UUID, provider, topic string, httpStatus int, storeDomain *string, procErr error, payloadSummary string) {
+	if recorder == nil {
 		return
 	}
 
@@ -256,16 +303,11 @@ func (h *WebhookHandler) recordDelivery(r *http.Request, topic, shopID string, b
 		errMsg = &redacted
 	}
 
-	var storeDomain *string
-	if shopID != "" {
-		storeDomain = &shopID
-	}
+	delivery := entity.NewWebhookDelivery(appID, provider, topic, status, httpStatus, storeDomain, errMsg, payloadSummary)
 
-	delivery := entity.NewWebhookDelivery(verifiedAppID(r), "shopify", topic, status, httpStatus, storeDomain, errMsg, summarizeWebhookPayload(topic, body))
-
-	if err := h.deliveryRecorder.Record(r.Context(), delivery); err != nil {
-		logging.FromContext(r.Context()).Warn("failed to record webhook delivery; the webhook response is unaffected",
-			zap.String("topic", topic), zap.Error(err))
+	if err := recorder.Record(ctx, delivery); err != nil {
+		logging.FromContext(ctx).Warn("failed to record webhook delivery; the webhook response is unaffected",
+			zap.String("provider", provider), zap.String("topic", topic), zap.Error(err))
 	}
 }
 

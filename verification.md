@@ -2636,3 +2636,47 @@ before being folded into `mutual-exclusion.md` as dated corrections:**
       risk-and-cancel-trap.md`, `IMPLEMENTATION_LOG.md`, `TEST_PLAN.md`, `verification.md`
       (this entry) all updated.
 - [x] No attribution/session trailers added to any file or the commit message.
+
+## Webhook Deliveries — Part 2/3: list endpoint, Razorpay + body-read-failure recording (2027-01-01)
+
+- [x] `GET /api/v1/apps/{appID}/webhook-deliveries` implemented (`WebhookDeliveryListHandler`),
+      mounted in `router.go` beside the other app-scoped report routes, auth + org-scoped via
+      the same `resolveAppFromRequest` every sibling handler uses.
+- [x] `?from&to&status&source` filter at the repository layer (`WebhookDeliveryFilter`, plain
+      `AND` predicates on the existing `app_id = $1` equality — never `OR`); `?limit&offset`
+      page the JSON rows only, after the headline `totalInRange`/`failedInRange`/`successRate`
+      are computed over the full filtered set.
+- [x] Tenancy: a delivery with `AppID` nil is never returned through the app-scoped endpoint,
+      by construction (`FindByAppID` refuses `uuid.Nil`; `WHERE app_id = $1` cannot match
+      `NULL`). Proven end-to-end by `TestListDeliveries_NilAppDeliveryNeverReturned`.
+- [x] Cross-tenant: `TestListDeliveries_CrossOrgAppReturns404` — another org's app 404s.
+- [x] Razorpay instrumented: `BillingHandler.HandleWebhook` now records every delivery via the
+      shared, provider-agnostic `recordWebhookDelivery` helper (extracted from `webhook.go`'s
+      previously-hardcoded `"shopify"` recording path). Proven by
+      `TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery`.
+- [x] Body-read failures recorded on both providers with the explicit `unknownWebhookTopic`
+      marker, never a handler's own topic constant or an invented event name. Proven by
+      `TestHandleWebhook_BodyReadFailure_RecordsUnknownTopic`,
+      `TestHandleAppInstalled_BodyReadFailure_RecordsUnknownTopic`,
+      `TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic`.
+- [x] Retention: `webhook_deliveries`' pruner (registered in part 1) confirmed still covers
+      the table (`TestEveryTableIsEitherPrunedOrExemptWithAReason` green); the retention
+      window (shared `AUDIT_RETENTION_DAYS` config, default 0 = keep forever) documented in
+      `DATABASE_SCHEMA.md`'s new `webhook_deliveries` section, which part 1 had not added.
+- [x] Mutation 1: removed `resolveAppFromRequest`'s ownership comparison (`app_lookup.go`) →
+      `TestResolveAppFromRequest_CrossOrg_Returns404` AND
+      `TestListDeliveries_CrossOrgAppReturns404` both failed. Reverted; `git status --porcelain`
+      showed only the intended diff afterward.
+- [x] Mutation 2: re-hardcoded `recordWebhookDelivery`'s provider to the literal `"shopify"`
+      (`webhook.go`) → `TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery` failed on the
+      Provider assertion (`Provider = "shopify", want "razorpay"`); no other test in the suite
+      was affected. Reverted; tree clean.
+- [x] `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` — green,
+      every package `ok`.
+- [x] No testify — all new Go assertions are stdlib `t.Errorf`/`t.Fatalf`.
+- [x] No new migration (part 1's schema is final for this feature). No raw payload or header
+      ever stored or returned — `payload_summary`/`error_message` reuse part 1's redaction.
+- [x] Nothing touched in `frontend-flutter/` or `frontend/app/` (part 3's scope).
+- [x] `DATABASE_SCHEMA.md`, `IMPLEMENTATION_LOG.md`, `prompts.md`, `TEST_PLAN.md`,
+      `verification.md` (this entry) updated.
+- [x] No attribution/session trailers added to any file or the commit message.

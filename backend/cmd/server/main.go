@@ -975,6 +975,21 @@ func run() error {
 		}
 	}
 
+	// Webhooks page storage (webhook-deliveries part 1/2/3): one repository,
+	// shared by every provider's handler (Shopify's webhookHandler below,
+	// Razorpay's billingHandler further down) and by the list endpoint
+	// (webhookDeliveryListHandler), so there is exactly one table and one
+	// retention pruner for "every inbound webhook, success and failure."
+	// Retention window: the shared AUDIT_RETENTION_DAYS config (0 = keep
+	// forever by default; see config.go's RetentionDays doc) — same pruner
+	// pool as processed_webhooks, org_audit_log, etc., registered below.
+	var webhookDeliveryRepo *persistence.PostgresWebhookDeliveryRepository
+	if db != nil {
+		webhookDeliveryRepo = persistence.NewPostgresWebhookDeliveryRepository(db.Pool)
+		auditPruners = append(auditPruners, appservice.NamedAuditPruner{
+			Name: "webhook_deliveries", Prune: webhookDeliveryRepo.DeleteOlderThan})
+	}
+
 	// Initialize webhook handler for Shopify Partner webhooks
 	var webhookHandler *handler.WebhookHandler
 	if subscriptionRepo != nil && appRepo != nil {
@@ -991,16 +1006,20 @@ func run() error {
 		webhookHandler = handler.NewWebhookHandler(webhookSvc)
 		zap.L().Info("Webhook handler initialized")
 
-		// Webhooks page storage (webhook-deliveries part 1): record every
-		// delivery, success and failure, so "0 delivered, 0 failed, 0%
-		// success rate" stops being a hardcoded empty list. Recording must
-		// never fail the webhook response — see WebhookHandler.recordDelivery.
-		if db != nil {
-			webhookDeliveryRepo := persistence.NewPostgresWebhookDeliveryRepository(db.Pool)
+		// Recording must never fail the webhook response — see
+		// recordWebhookDelivery's doc comment.
+		if webhookDeliveryRepo != nil {
 			webhookHandler.SetDeliveryRecorder(webhookDeliveryRepo)
-			auditPruners = append(auditPruners, appservice.NamedAuditPruner{
-				Name: "webhook_deliveries", Prune: webhookDeliveryRepo.DeleteOlderThan})
 		}
+	}
+
+	// Webhooks page: list deliveries for one app (webhook-deliveries part
+	// 2/3). Same ownership check every other app-scoped handler uses
+	// (resolveAppFromRequest), via partnerRepo/appRepo.
+	var webhookDeliveryListHandler *handler.WebhookDeliveryListHandler
+	if webhookDeliveryRepo != nil && appRepo != nil && partnerRepo != nil {
+		webhookDeliveryListHandler = handler.NewWebhookDeliveryListHandler(webhookDeliveryRepo, appRepo, partnerRepo)
+		zap.L().Info("Webhook delivery list handler initialized")
 	}
 
 	// Initialize insight handler
@@ -1028,6 +1047,14 @@ func run() error {
 		)
 		billingService.SetTracker(tracker)
 		billingHandler = handler.NewBillingHandler(billingService)
+
+		// Webhooks page storage (webhook-deliveries part 2/3): Razorpay was
+		// not instrumented at all in part 1. Same shared repository/table as
+		// webhookHandler's Shopify deliveries above — see its construction
+		// comment for the retention pruner.
+		if webhookDeliveryRepo != nil {
+			billingHandler.SetDeliveryRecorder(webhookDeliveryRepo)
+		}
 
 		// Dedupe: a duplicate Razorpay delivery must not re-run the handler.
 		// Provider-generic (ClaimDelivery takes "razorpay" as its provider
@@ -1617,6 +1644,7 @@ func run() error {
 		RevenueAtRiskHandler:          revenueAtRiskHandler,
 		ChurnHandler:                  churnHandler,
 		RetentionHandler:              retentionHandler,
+		WebhookDeliveryListHandler:    webhookDeliveryListHandler,
 		MRRReportHandler:              mrrReportHandler,
 		ActiveCustomersReportHandler:  activeCustomersReportHandler,
 		EarningsReportHandler:         earningsReportHandler,

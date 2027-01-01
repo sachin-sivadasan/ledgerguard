@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +14,23 @@ import (
 	"github.com/sachin-sivadasan/ledgerguard/internal/application/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 )
+
+// errReader always fails to Read, simulating a body that cannot even be
+// read (truncated connection, client abort mid-upload) — distinct from a
+// body that reads fine but fails to PARSE (malformedBody below).
+type errReader struct{}
+
+func (errReader) Read(_ []byte) (int, error) { return 0, errors.New("simulated read failure") }
+
+// newWebhookPostWithUnreadableBody builds a request whose Body.Read always
+// errors, so io.ReadAll fails before any handler ever reaches a topic or an
+// event parsed from the body.
+func newWebhookPostWithUnreadableBody() *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/shopify/t/tok/x", io.NopCloser(errReader{}))
+	req.Header.Set("X-Shopify-Shop-Domain", "failing-shop.myshopify.com")
+	req.ContentLength = -1
+	return req
+}
 
 // fakeDeliveryRecorder is an in-memory DeliveryRecorder. failAlways makes
 // every Record call return an error without storing anything, for the
@@ -207,4 +225,45 @@ func (f *fakeWebhookDeliveryStore) FindByAppID(_ context.Context, appID uuid.UUI
 		}
 	}
 	return out, nil
+}
+
+// A body that cannot even be read never reaches a topic, an event, or the
+// existing per-handler topic constants — part 1 left this path unrecorded
+// entirely. These two tests (one per topic-determination style: header-read
+// in HandleWebhook, a `const topic` in the other four) pin that the delivery
+// is now recorded anyway, with an explicitly-unknown topic rather than this
+// handler's own (knowable-from-the-route, but not actually how this request
+// failed) topic constant.
+func TestHandleWebhook_BodyReadFailure_RecordsUnknownTopic(t *testing.T) {
+	h, rec := newRecordingWebhookHandler()
+	h.HandleWebhook(httptest.NewRecorder(), newWebhookPostWithUnreadableBody())
+	assertUnknownTopicFailedDelivery(t, rec, "HandleWebhook")
+}
+
+func TestHandleAppInstalled_BodyReadFailure_RecordsUnknownTopic(t *testing.T) {
+	h, rec := newRecordingWebhookHandler()
+	h.HandleAppInstalled(httptest.NewRecorder(), newWebhookPostWithUnreadableBody())
+	assertUnknownTopicFailedDelivery(t, rec, "HandleAppInstalled")
+}
+
+func assertUnknownTopicFailedDelivery(t *testing.T, rec *fakeDeliveryRecorder, handlerName string) {
+	t.Helper()
+	if len(rec.recorded) != 1 {
+		t.Fatalf("%s: recorded %d deliveries for a body-read failure, want 1", handlerName, len(rec.recorded))
+	}
+	d := rec.recorded[0]
+	if d.Topic != unknownWebhookTopic {
+		t.Errorf("%s: topic = %q, want the explicit unknown-topic marker %q — "+
+			"a body-read failure must never be recorded under a topic that looks derived from the request",
+			handlerName, d.Topic, unknownWebhookTopic)
+	}
+	if d.Status != entity.WebhookDeliveryStatusFailed {
+		t.Errorf("%s: status = %q, want failed", handlerName, d.Status)
+	}
+	if d.HTTPStatus != http.StatusBadRequest {
+		t.Errorf("%s: httpStatus = %d, want 400", handlerName, d.HTTPStatus)
+	}
+	if d.ErrorMessage == nil || *d.ErrorMessage == "" {
+		t.Errorf("%s: a body-read failure must record the error", handlerName)
+	}
 }

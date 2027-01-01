@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/apps_gate.dart';
 import '../../models/webhook_model.dart';
 import '../../providers/apps_provider.dart';
@@ -13,12 +14,24 @@ import '../../theme/app_spacing.dart';
 import '../../widgets/lg_badge.dart';
 import '../../widgets/lg_card.dart';
 import '../../widgets/lg_empty_state.dart';
+import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_metric_card.dart';
 import '../../widgets/lg_metric_grid.dart';
 import '../../widgets/lg_page.dart';
+import '../../widgets/lg_service_unavailable.dart';
 
-class WebhooksScreen extends StatelessWidget {
+class WebhooksScreen extends StatefulWidget {
   const WebhooksScreen({super.key});
+
+  @override
+  State<WebhooksScreen> createState() => _WebhooksScreenState();
+}
+
+class _WebhooksScreenState extends State<WebhooksScreen> with DataLoadingMixin {
+  @override
+  void loadData(String appId) {
+    context.read<WebhookProvider>().setSelectedApp(appId);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,13 +60,48 @@ class WebhooksScreen extends StatelessWidget {
     }
 
     final provider = context.watch<WebhookProvider>();
-    final webhooks = provider.webhooks;
+
+    if (provider.isServiceUnavailable) {
+      return LgPage(title: 'Webhooks', child: LgServiceUnavailable(onRetry: retryLoad));
+    }
+
+    if (provider.error != null) {
+      return LgPage(
+        title: 'Webhooks',
+        child: LgErrorState(message: provider.error!, onRetry: retryLoad),
+      );
+    }
+
+    if (provider.isLoading && provider.report == null) {
+      return const LgPage(
+        title: 'Webhooks',
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (provider.looksUnconfigured) {
+      return LgPage(
+        title: 'Webhooks',
+        child: LgEmptyState(
+          icon: Icons.webhook_outlined,
+          heading: 'Webhook receiving is off',
+          description: 'This host has not enabled webhook verification, so '
+              'no deliveries have ever been recorded — this is not the same '
+              'as zero failures. An operator needs to turn on webhook '
+              'verification and register the webhook endpoints with '
+              'Shopify before deliveries will appear here.',
+        ),
+      );
+    }
+
+    final webhooks = provider.deliveries;
     final dateFmt = DateFormat('MMM d, y – h:mm a');
     final theme = Theme.of(context);
 
     return LgPage(
       title: 'Webhooks',
-      subtitle: '${webhooks.length} webhook events',
+      subtitle: '${provider.totalInRange} webhook events',
+      onRefresh: refreshData,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -92,14 +140,8 @@ class WebhooksScreen extends StatelessWidget {
                 value: provider.statusFilter,
                 onChanged: provider.setStatusFilter,
               ),
-              if (context.watch<AppsProvider>().apps.length > 1)
-                _AppFilter(
-                  value: provider.selectedAppId,
-                  onChanged: provider.setSelectedApp,
-                ),
               if (provider.sourceFilter != null ||
-                  provider.statusFilter != null ||
-                  provider.selectedAppId != null)
+                  provider.statusFilter != null)
                 TextButton(
                     onPressed: provider.clearFilters,
                     child: const Text('Clear')),
@@ -107,15 +149,19 @@ class WebhooksScreen extends StatelessWidget {
           ),
           const SizedBox(height: LgSpacing.s300),
 
-          // Pagination label
-          if (webhooks.length > 50)
+          // Pagination label — reflects the server's full filtered count,
+          // not merely how many rows this request happened to return.
+          if (provider.deliveriesTotal > webhooks.length)
             Padding(
               padding: const EdgeInsets.only(bottom: LgSpacing.s200),
-              child: Text('Showing 50 of ${webhooks.length} webhook events',
+              child: Text(
+                  'Showing ${webhooks.length} of ${provider.deliveriesTotal} webhook events',
                   style: TextStyle(fontSize: 12, color: LgColors.textSecondary)),
             ),
 
-          // Empty filter state
+          // Empty filter state — only once a report has loaded and a filter
+          // is active; the unfiltered "nothing enabled yet" case is handled
+          // above by provider.looksUnconfigured before reaching this point.
           if (webhooks.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s800),
@@ -132,7 +178,7 @@ class WebhooksScreen extends StatelessWidget {
             ),
 
           // Webhook list
-          ...webhooks.take(50).map((wh) {
+          ...webhooks.map((wh) {
             final isFailed = wh.status == WebhookStatus.failed;
             return Padding(
               padding: const EdgeInsets.only(bottom: LgSpacing.s300),
@@ -276,27 +322,3 @@ class _StatusFilter extends StatelessWidget {
   }
 }
 
-class _AppFilter extends StatelessWidget {
-  final String? value;
-  final ValueChanged<String?> onChanged;
-  const _AppFilter({this.value, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    final apps = context.watch<AppsProvider>().apps;
-    return PopupMenuButton<String?>(
-      onSelected: onChanged,
-      itemBuilder: (ctx) => [
-        const PopupMenuItem(value: null, child: Text('All Apps')),
-        ...apps.map((app) => PopupMenuItem(value: app.id, child: Text(app.name))),
-      ],
-      child: Chip(
-        label: Text(value != null
-            ? apps.firstWhere((a) => a.id == value, orElse: () => apps.first).name
-            : 'App'),
-        deleteIcon: value != null ? const Icon(Icons.close, size: 14) : null,
-        onDeleted: value != null ? () => onChanged(null) : null,
-      ),
-    );
-  }
-}

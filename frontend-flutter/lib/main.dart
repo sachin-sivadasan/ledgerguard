@@ -54,6 +54,7 @@ import 'services/api_key_service.dart';
 import 'services/demo_service.dart';
 import 'services/app_service.dart';
 import 'services/churn_service.dart';
+import 'services/webhook_delivery_service.dart';
 import 'services/cohorts_service.dart';
 import 'services/earnings_report_service.dart';
 import 'services/earnings_service.dart';
@@ -136,6 +137,7 @@ void main() async {
   final revenueAtRiskService = RevenueAtRiskService(apiClient);
   final revenueMixService = RevenueMixService(apiClient);
   final churnService = ChurnService(apiClient);
+  final webhookDeliveryService = WebhookDeliveryService(apiClient);
   final cohortsService = CohortsService(apiClient);
   final retentionService = RetentionService(apiClient);
   final usageService = UsageService(apiClient);
@@ -212,7 +214,7 @@ void main() async {
   final earningsReportProvider =
       EarningsReportProvider(earningsReportService, settingsProvider);
   final insightsProvider = InsightsProvider(insightsService);
-  final webhookProvider = WebhookProvider();
+  final webhookProvider = WebhookProvider(webhookDeliveryService);
 
 
   runApp(

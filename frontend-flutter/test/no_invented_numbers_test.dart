@@ -12,6 +12,7 @@ import 'package:ledgerguard_flutter/services/retention_service.dart';
 import 'package:ledgerguard_flutter/services/revenue_at_risk_service.dart';
 import 'package:ledgerguard_flutter/services/usage_service.dart';
 import 'package:ledgerguard_flutter/services/usage_trends_service.dart';
+import 'package:ledgerguard_flutter/models/webhook_model.dart';
 
 /// Numbers the client invented when the server gave it none.
 ///
@@ -153,6 +154,61 @@ void main() {
               'such field at all, and absence of the flag must not be read '
               'as unknown');
       expect(s.mrrLostCents, 500);
+    });
+  });
+
+  group('webhook delivery row status/source', () {
+    // F57c's defect was not a decode-time default at all — WebhookProvider
+    // had NO fetch, so there was no JSON payload for this guard's class of
+    // mutation to act on; the hardcoded `<WebhookEvent>[]` is caught by the
+    // widget test instead (see test/widgets/webhooks_no_invented_numbers_
+    // test.dart). This group pins the same CLASS of defect (a missing field
+    // rendering as a specific, healthy-looking value) in the new decode
+    // path this fix adds, so the next person touching it doesn't introduce
+    // what F57c's own fix just closed.
+    test('a row with no status is dropped, not read as a successful delivery', () {
+      final e = WebhookEvent.fromJson({
+        'id': 'd1',
+        'receivedAt': '2026-12-01T00:00:00Z',
+        'source': 'shopify',
+        'topic': 'app/uninstalled',
+        'payloadSummary': 'topic=app/uninstalled bytes=12',
+        'httpStatus': 200,
+        // no 'status': must not default to 'success', which would render a
+        // failed-to-classify delivery as a green SUCCESS badge.
+      });
+      expect(e, isNull,
+          reason: 'defaulting an absent status to success is the same '
+              'class of defect as feeGuardOk defaulting to true: an audit '
+              'that never ran rendering as a passing one');
+    });
+
+    test('a row with no source is dropped, not read as Shopify', () {
+      final e = WebhookEvent.fromJson({
+        'id': 'd2',
+        'receivedAt': '2026-12-01T00:00:00Z',
+        'topic': 'orders/create',
+        'status': 'failed',
+        'payloadSummary': 'topic=orders/create bytes=12',
+        'httpStatus': 500,
+        // no 'source': must not default to shopify.
+      });
+      expect(e, isNull);
+    });
+
+    test('a complete row survives', () {
+      final e = WebhookEvent.fromJson({
+        'id': 'd3',
+        'receivedAt': '2026-12-01T00:00:00Z',
+        'source': 'razorpay',
+        'topic': 'payment.captured',
+        'status': 'success',
+        'payloadSummary': 'topic=payment.captured bytes=40',
+        'httpStatus': 200,
+      });
+      expect(e, isNotNull);
+      expect(e!.source, WebhookSource.razorpay);
+      expect(e.status, WebhookStatus.success);
     });
   });
 

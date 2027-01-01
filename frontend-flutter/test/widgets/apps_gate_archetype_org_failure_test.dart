@@ -30,6 +30,7 @@ import 'package:ledgerguard_flutter/services/metrics_service.dart';
 import 'package:ledgerguard_flutter/services/mixpanel_service.dart';
 import 'package:ledgerguard_flutter/services/organization_service.dart';
 import 'package:ledgerguard_flutter/services/sync_status_service.dart';
+import 'package:ledgerguard_flutter/services/webhook_delivery_service.dart';
 
 /// This is the REAL protection for F57/C1 — not the source-scan guard in
 /// `test/error_before_empty_test.dart`, which was downgraded to a smoke
@@ -49,8 +50,12 @@ import 'package:ledgerguard_flutter/services/sync_status_service.dart';
 ///   `build()` and the gate lives inside the helper it calls.
 /// - `FeeAuditScreen` — the `_shell(Widget)` shape (5 screens), where every
 ///   branch routes through a local helper that supplies the page chrome.
-/// - `WebhooksScreen` — a top-level nav screen with no `DataLoadingMixin`
-///   and no report provider of its own beyond the one it renders.
+/// - `WebhooksScreen` — a top-level nav screen. As of webhook-deliveries
+///   part 3/3 it does use `DataLoadingMixin` like the report screens below,
+///   but with `AppsProvider.apps` empty in every test here,
+///   `_evaluateAndLoad` never has a `currentAppId` and so never calls
+///   `loadData` — this screen's gate behavior is still exercised the same
+///   way as before that change.
 /// - `DashboardScreen` — the one screen whose onboarding treatment is
 ///   `LgOnboardingChecklist` (zeroed KPI cards), not `LgEmptyState`, and
 ///   the literal scenario named in the original task title.
@@ -188,7 +193,8 @@ void main() {
           providers: [
             ..._commonProviders(apps, org),
             ChangeNotifierProvider<WebhookProvider>(
-              create: (_) => WebhookProvider(),
+              create: (_) => WebhookProvider(
+                  WebhookDeliveryService(ApiClient(baseUrl: 'http://localhost'))),
             ),
           ],
           child: const MaterialApp(home: Scaffold(body: WebhooksScreen())),
@@ -257,7 +263,8 @@ void main() {
           providers: [
             ..._commonProviders(apps, org),
             ChangeNotifierProvider<WebhookProvider>(
-              create: (_) => WebhookProvider(),
+              create: (_) => WebhookProvider(
+                  WebhookDeliveryService(ApiClient(baseUrl: 'http://localhost'))),
             ),
           ],
           child: const MaterialApp(home: Scaffold(body: WebhooksScreen())),

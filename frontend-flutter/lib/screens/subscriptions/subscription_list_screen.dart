@@ -41,7 +41,7 @@ class _SubscriptionListScreenState extends State<SubscriptionListScreen>
     if (appsGate != null) {
       return LgPage(title: 'Subscriptions', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

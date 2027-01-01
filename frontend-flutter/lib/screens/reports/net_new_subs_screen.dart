@@ -85,9 +85,14 @@ class _NetNewSubsScreenState extends State<NetNewSubsScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Net-New Subscriptions', child: appsGate);
+      return LgPage(
+        title: 'Net-New Subscriptions',
+        breadcrumb: 'Reports › Growth',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

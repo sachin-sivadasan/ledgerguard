@@ -40,7 +40,7 @@ class _TransactionsScreenState extends State<TransactionsScreen>
     if (appsGate != null) {
       return LgPage(title: 'Transactions', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

@@ -76,9 +76,14 @@ class _RevenueAtRiskScreenState extends State<RevenueAtRiskScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Revenue at Risk', child: appsGate);
+      return LgPage(
+        title: 'Revenue at Risk',
+        breadcrumb: 'Reports › Retention & Risk',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

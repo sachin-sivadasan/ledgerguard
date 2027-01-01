@@ -85,9 +85,14 @@ class _UsageTrendsScreenState extends State<UsageTrendsScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Usage Charge Trends', child: appsGate);
+      return LgPage(
+        title: 'Usage Charge Trends',
+        breadcrumb: 'Reports › Revenue & Billing',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

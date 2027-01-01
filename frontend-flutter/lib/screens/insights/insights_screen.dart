@@ -38,7 +38,7 @@ class _InsightsScreenState extends State<InsightsScreen>
     if (appsGate != null) {
       return LgPage(title: 'AI Insights', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

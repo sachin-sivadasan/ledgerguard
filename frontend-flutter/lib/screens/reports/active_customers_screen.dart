@@ -85,9 +85,14 @@ class _ActiveCustomersScreenState extends State<ActiveCustomersScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Active Customers', child: appsGate);
+      return LgPage(
+        title: 'Active Customers',
+        breadcrumb: 'Reports › Customers',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

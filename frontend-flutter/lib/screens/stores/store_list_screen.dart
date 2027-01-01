@@ -36,7 +36,7 @@ class _StoreListScreenState extends State<StoreListScreen>
     if (appsGate != null) {
       return LgPage(title: 'Stores', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

@@ -84,9 +84,14 @@ class _UninstallContextScreenState extends State<UninstallContextScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Uninstall Context', child: appsGate);
+      return LgPage(
+        title: 'Uninstall Context',
+        breadcrumb: 'Reports › Retention & Risk',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

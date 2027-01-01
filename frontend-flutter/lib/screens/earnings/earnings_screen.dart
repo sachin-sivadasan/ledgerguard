@@ -41,7 +41,7 @@ class _EarningsScreenState extends State<EarningsScreen>
     if (appsGate != null) {
       return LgPage(title: 'Earnings', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

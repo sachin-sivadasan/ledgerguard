@@ -81,9 +81,14 @@ class _CohortsReportScreenState extends State<CohortsReportScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Retention Cohorts', child: appsGate);
+      return LgPage(
+        title: 'Retention Cohorts',
+        breadcrumb: 'Reports › Retention & Risk',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

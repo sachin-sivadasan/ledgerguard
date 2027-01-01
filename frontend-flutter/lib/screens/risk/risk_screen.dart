@@ -35,7 +35,7 @@ class _RiskScreenState extends State<RiskScreen>
     if (appsGate != null) {
       return LgPage(title: 'Risk Breakdown', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

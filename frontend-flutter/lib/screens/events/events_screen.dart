@@ -41,7 +41,7 @@ class _EventsScreenState extends State<EventsScreen>
     if (appsGate != null) {
       return LgPage(title: 'Events', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

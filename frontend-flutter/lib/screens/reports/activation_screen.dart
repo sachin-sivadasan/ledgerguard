@@ -82,9 +82,14 @@ class _ActivationScreenState extends State<ActivationScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Activation', child: appsGate);
+      return LgPage(
+        title: 'Activation',
+        breadcrumb: 'Reports › Growth',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

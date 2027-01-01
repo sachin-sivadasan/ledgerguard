@@ -85,9 +85,14 @@ class _RetentionScreenState extends State<RetentionScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Retention', child: appsGate);
+      return LgPage(
+        title: 'Retention',
+        breadcrumb: 'Reports › Retention & Risk',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

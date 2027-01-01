@@ -87,9 +87,14 @@ class _ReviewsReportScreenState extends State<ReviewsReportScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Reviews', child: appsGate);
+      return LgPage(
+        title: 'Reviews',
+        breadcrumb: 'Reports › Retention & Risk',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

@@ -85,9 +85,14 @@ class _EarningsReportScreenState extends State<EarningsReportScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Earnings', child: appsGate);
+      return LgPage(
+        title: 'Earnings',
+        breadcrumb: 'Reports › Revenue & Billing',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

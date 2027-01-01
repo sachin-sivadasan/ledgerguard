@@ -84,9 +84,14 @@ class _PayoutScheduleScreenState extends State<PayoutScheduleScreen>
     final hasApps = appsProvider.apps.isNotEmpty;
     final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
-      return LgPage(title: 'Payout Schedule', child: appsGate);
+      return LgPage(
+        title: 'Payout Schedule',
+        breadcrumb: 'Reports › Revenue & Billing',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

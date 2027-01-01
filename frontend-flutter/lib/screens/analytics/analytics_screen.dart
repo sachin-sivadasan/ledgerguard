@@ -41,7 +41,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     if (appsGate != null) {
       return LgPage(title: 'Analytics', child: appsGate);
     }
-    
+
 
     if (!hasApps) {
       return LgPage(

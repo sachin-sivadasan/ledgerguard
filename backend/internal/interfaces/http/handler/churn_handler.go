@@ -53,9 +53,19 @@ type churnStore struct {
 	Domain       string `json:"domain"`
 	ShopName     string `json:"shopName"`
 	MRRLostCents int64  `json:"mrrLostCents"`
-	ChurnedDate  string `json:"churnedDate"`
-	TenureDays   int    `json:"tenureDays"`
-	PlanName     string `json:"planName"`
+	// MRRLostUnknown is true when this store's RECURRING transaction history gives no
+	// believable "MRR lost" figure: no positive RECURRING transaction on record for
+	// this domain, AND the fallback (MRRCents(), see churnedMRRLostCents) is itself
+	// <= 0 — a refund/adjustment-only churned store, whose BasePriceCents is whatever
+	// the LAST such row happened to write (modalRecurringPriceCents's non-positive
+	// fallback), not a real price. MRRLostCents is 0 in this case — never negative,
+	// and never a silently-invented number — and this row is excluded from the
+	// headline ChurnedMrrLostCents sum rather than padding or shrinking it with an
+	// unknowable amount. A consumer should render this as "unknown", not "$0.00 lost".
+	MRRLostUnknown bool   `json:"mrrLostUnknown"`
+	ChurnedDate    string `json:"churnedDate"`
+	TenureDays     int    `json:"tenureDays"`
+	PlanName       string `json:"planName"`
 }
 
 // churnTrendPoint is a single point in the churn-rate time series.
@@ -113,19 +123,25 @@ func (h *ChurnHandler) GetChurn(w http.ResponseWriter, r *http.Request) {
 	// charge in force may be well outside the report's trend window), grouped by
 	// domain in ONE query (store_handler.go:114's pattern), so buildChurnStores can
 	// derive each churned store's actual last price without a per-store query.
-	txs, err := h.txRepo.FindByAppID(r.Context(), app.ID, domainservice.SyncHistoryStart, now)
-	if err != nil {
-		writeChurnRepoError(r.Context(), w, "FindByAppID(transactions)", err)
-		return
-	}
-	txsByDomain := make(map[string][]*entity.Transaction, len(txs))
-	for _, tx := range txs {
-		txsByDomain[tx.MyshopifyDomain] = append(txsByDomain[tx.MyshopifyDomain], tx)
+	// Skipped entirely when there are no churned stores (the common case for most
+	// apps on most requests) — nothing would use the result, and this query would
+	// otherwise fetch an app's ENTIRE transaction history on every Churn report
+	// request regardless of whether anything has churned.
+	txsByDomain := map[string][]*entity.Transaction{}
+	if len(churned) > 0 {
+		txs, err := h.txRepo.FindByAppID(r.Context(), app.ID, domainservice.SyncHistoryStart, now)
+		if err != nil {
+			writeChurnRepoError(r.Context(), w, "FindByAppID(transactions)", err)
+			return
+		}
+		for _, tx := range txs {
+			txsByDomain[tx.MyshopifyDomain] = append(txsByDomain[tx.MyshopifyDomain], tx)
+		}
 	}
 
 	interval := resolveTrendInterval(from, to)
 	stores := buildChurnStores(churned, txsByDomain, now)
-	report := buildChurnReport(r.Context(), churned, txsByDomain, stores, latestSnapshot(snapshots))
+	report := buildChurnReport(r.Context(), churned, stores, latestSnapshot(snapshots))
 	report.Interval = string(interval)
 	report.Trend = buildChurnTrend(downsampleSnapshots(snapshots, interval))
 	report.StoresTotal = int64(len(stores))
@@ -186,6 +202,8 @@ func tenureDays(createdAt time.Time, churnedDate *time.Time, now time.Time) int 
 }
 
 // buildChurnStores converts churned subscriptions to sorted report rows (MRR lost desc).
+// Unknown-figure rows (see churnedMRRLostCents) sort as MRRLostCents 0 — among the
+// lowest, never highest, since they are never negative.
 func buildChurnStores(subs []*entity.Subscription, txsByDomain map[string][]*entity.Transaction, now time.Time) []churnStore {
 	stores := make([]churnStore, 0, len(subs))
 	for _, s := range subs {
@@ -194,13 +212,15 @@ func buildChurnStores(subs []*entity.Subscription, txsByDomain map[string][]*ent
 		if churned != nil {
 			churnedStr = churned.Format(dateLayout)
 		}
+		mrrLost, unknown := churnedMRRLostCents(s, txsByDomain)
 		stores = append(stores, churnStore{
-			Domain:       s.MyshopifyDomain,
-			ShopName:     s.ShopName,
-			MRRLostCents: churnedMRRLostCents(s, txsByDomain),
-			ChurnedDate:  churnedStr,
-			TenureDays:   tenureDays(s.CreatedAt, churned, now),
-			PlanName:     s.PlanName,
+			Domain:         s.MyshopifyDomain,
+			ShopName:       s.ShopName,
+			MRRLostCents:   mrrLost,
+			MRRLostUnknown: unknown,
+			ChurnedDate:    churnedStr,
+			TenureDays:     tenureDays(s.CreatedAt, churned, now),
+			PlanName:       s.PlanName,
 		})
 	}
 	sort.SliceStable(stores, func(i, j int) bool {
@@ -225,26 +245,62 @@ func buildChurnStores(subs []*entity.Subscription, txsByDomain map[string][]*ent
 // RECURRING transaction actually on record for this domain (same GrossAmountCents,
 // falling back to NetAmountCents, selection as modalRecurringPriceCents; non-positive
 // amounts — refunds/adjustments — are never candidates), normalized to monthly the
-// same way MRRCents() is (annual ÷ 12). If this store has no positive RECURRING
-// transaction at all, this falls back to MRRCents() rather than reporting 0 or a
-// negative "MRR lost."
+// same way MRRCents() is (annual ÷ 12, using the selected transaction's OWN
+// BillingInterval when it has one, same precedence buildSubscriptionFromTransactions
+// uses, falling back to the subscription's).
+//
+// If this store has NO positive RECURRING transaction at all, MRRCents() is the only
+// candidate left — and for exactly this case, MRRCents() is not a believable number
+// either: modalRecurringPriceCents' own non-positive fallback means BasePriceCents is
+// whatever the LAST recurring row (a refund/adjustment) happened to write, which can be
+// negative or zero. Reporting that number as "MRR lost" would be worse than not having
+// one (a refund-only store showing NEGATIVE MRR lost, subtracting from the headline
+// total). So when that fallback is <= 0, this returns (0, true) — 0 because the field
+// is a non-nullable int64 and a churned store's MRR lost is never legitimately
+// negative, true because 0 is not being asserted as a fact; callers must exclude
+// unknown=true rows from any sum rather than treating the 0 as a real measurement.
+// Only a genuinely positive MRRCents() (the rare case where this handler's
+// transaction query disagrees with what the rebuild saw) passes through unflagged.
 //
 // This is a deliberate, permanent split, not a bug: MRRCents() and this function will
 // keep disagreeing for any churned store that downgraded-then-cancelled within one
 // billing cycle of the downgrade. "What plan were they on" (MRRCents()) and "what did
 // we stop receiving" (this) are different questions, and only the Churn report needs
 // the second one — see docs/derivations/plan-and-price.md.
-func churnedMRRLostCents(s *entity.Subscription, txsByDomain map[string][]*entity.Transaction) int64 {
+func churnedMRRLostCents(s *entity.Subscription, txsByDomain map[string][]*entity.Transaction) (amountCents int64, unknown bool) {
 	if amount, ok := lastRecurringChargeMRRCents(s, txsByDomain[s.MyshopifyDomain]); ok {
-		return amount
+		return amount, false
 	}
-	return s.MRRCents()
+	fallback := s.MRRCents()
+	if fallback <= 0 {
+		return 0, true
+	}
+	return fallback, false
+}
+
+// recurringTxIsLater reports whether a is the more recent candidate for "most recent
+// RECURRING transaction", under a TOTAL order. Two recurring transactions can share
+// the exact same TransactionDate (this repo already treats that as a real, recurring
+// CLAUDE.md §8 determinism hazard — see buildSubscriptionFromTransactions's identical
+// ShopifyGID/ID tiebreak in ledger_service.go), and `FindByAppID` only orders by
+// `transaction_date DESC` (transaction_repository.go), so breaking the tie on
+// TransactionDate alone lets "MRR lost" flip between requests — and re-rank the store —
+// with no underlying data change. ShopifyGID/ID breaks the tie deterministically,
+// independent of the order the repository returned the rows in.
+func recurringTxIsLater(a, b *entity.Transaction) bool {
+	if !a.TransactionDate.Equal(b.TransactionDate) {
+		return a.TransactionDate.After(b.TransactionDate)
+	}
+	if a.ShopifyGID != b.ShopifyGID {
+		return a.ShopifyGID > b.ShopifyGID
+	}
+	return a.ID.String() > b.ID.String()
 }
 
 // lastRecurringChargeMRRCents returns the monthly-normalized amount of the most
-// recent (by TransactionDate) positive RECURRING transaction for a subscription's
-// domain, or ok=false when there is no such transaction (every RECURRING row for this
-// domain is non-positive, or there are none).
+// recent (by recurringTxIsLater's total order) positive RECURRING transaction for a
+// subscription's domain, or ok=false when there is no such transaction (every
+// RECURRING row for this domain is non-positive, or there are none).
 func lastRecurringChargeMRRCents(s *entity.Subscription, txs []*entity.Transaction) (int64, bool) {
 	var best *entity.Transaction
 	var bestAmount int64
@@ -259,7 +315,7 @@ func lastRecurringChargeMRRCents(s *entity.Subscription, txs []*entity.Transacti
 		if amount <= 0 {
 			continue
 		}
-		if best == nil || tx.TransactionDate.After(best.TransactionDate) {
+		if best == nil || recurringTxIsLater(tx, best) {
 			best = tx
 			bestAmount = amount
 		}
@@ -267,7 +323,20 @@ func lastRecurringChargeMRRCents(s *entity.Subscription, txs []*entity.Transacti
 	if best == nil {
 		return 0, false
 	}
-	if s.BillingInterval == valueobject.BillingIntervalAnnual {
+	// Normalize to monthly the same way MRRCents() does, preferring the winning
+	// transaction's OWN BillingInterval when it has one — the same precedence
+	// buildSubscriptionFromTransactions uses for the subscription as a whole
+	// (ledger_service.go) — so a webhook- or plan-switch-driven mismatch between a
+	// transaction's actual interval and the subscription's current BillingInterval
+	// doesn't divide an annual charge by 1 or a monthly one by 12.
+	interval := s.BillingInterval
+	switch best.BillingInterval {
+	case "ANNUAL":
+		interval = valueobject.BillingIntervalAnnual
+	case "MONTHLY", "EVERY_30_DAYS":
+		interval = valueobject.BillingIntervalMonthly
+	}
+	if interval == valueobject.BillingIntervalAnnual {
 		bestAmount /= 12
 	}
 	return bestAmount, true
@@ -293,11 +362,21 @@ func churnRate(churnedCount, totalSubscriptions int) float64 {
 }
 
 // buildChurnReport aggregates churned count, MRR lost, churn rate and currency.
-func buildChurnReport(ctx context.Context, subs []*entity.Subscription, txsByDomain map[string][]*entity.Transaction, stores []churnStore, latest *entity.DailyMetricsSnapshot) churnReport {
+func buildChurnReport(ctx context.Context, subs []*entity.Subscription, stores []churnStore, latest *entity.DailyMetricsSnapshot) churnReport {
 	var mrrLostCents int64
 	currency := reportCurrencyFromSubs(subs)
-	for _, s := range subs {
-		mrrLostCents += churnedMRRLostCents(s, txsByDomain)
+	// Sum from the already-computed per-store figures (buildChurnStores) rather than
+	// recomputing churnedMRRLostCents a second time, so the headline total and the
+	// displayed rows can never drift from each other. Unknown-figure rows (see
+	// churnedMRRLostCents) are excluded — their true contribution is unknowable, and
+	// treating it as 0 in the SUM specifically (as opposed to the per-row display,
+	// which must show *some* int64) would silently understate the total rather than
+	// admit the gap.
+	for _, st := range stores {
+		if st.MRRLostUnknown {
+			continue
+		}
+		mrrLostCents += st.MRRLostCents
 	}
 
 	total := 0
@@ -344,13 +423,21 @@ func writeChurnStoresCSV(ctx context.Context, w http.ResponseWriter, stores []ch
 
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{
-		"domain", "shopName", "mrrLostCents", "churnedDate", "tenureDays", "planName",
+		"domain", "shopName", "mrrLostCents", "mrrLostUnknown", "churnedDate", "tenureDays", "planName",
 	})
 	for _, s := range stores {
+		// mrrLostCents is blank (not "0") when unknown, so the CSV does not silently
+		// present the same placeholder a real zero-dollar loss would use — see
+		// churnedMRRLostCents.
+		mrrLostCol := strconv.FormatInt(s.MRRLostCents, 10)
+		if s.MRRLostUnknown {
+			mrrLostCol = ""
+		}
 		_ = cw.Write([]string{
 			s.Domain,
 			s.ShopName,
-			strconv.FormatInt(s.MRRLostCents, 10),
+			mrrLostCol,
+			strconv.FormatBool(s.MRRLostUnknown),
 			s.ChurnedDate,
 			strconv.Itoa(s.TenureDays),
 			s.PlanName,

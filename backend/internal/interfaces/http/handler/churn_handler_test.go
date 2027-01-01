@@ -552,14 +552,14 @@ func TestChurn_CSVEscaping(t *testing.T) {
 		t.Fatalf("expected header + 1 row, got %d records: %v", len(records), records)
 	}
 	// Row must keep column integrity despite the embedded comma/quote.
-	if len(records[1]) != 6 {
-		t.Fatalf("expected 6 columns, got %d: %v", len(records[1]), records[1])
+	if len(records[1]) != 7 {
+		t.Fatalf("expected 7 columns, got %d: %v", len(records[1]), records[1])
 	}
 	if records[1][1] != "Acme, Inc." {
 		t.Errorf("shopName column: expected %q, got %q", "Acme, Inc.", records[1][1])
 	}
-	if records[1][5] != `Pro, "Annual"` {
-		t.Errorf("planName column: expected %q, got %q", `Pro, "Annual"`, records[1][5])
+	if records[1][6] != `Pro, "Annual"` {
+		t.Errorf("planName column: expected %q, got %q", `Pro, "Annual"`, records[1][6])
 	}
 }
 
@@ -602,7 +602,7 @@ func TestChurn_CSVFormat(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("expected header + 2 rows, got %d records: %v", len(records), records)
 	}
-	wantHeader := []string{"domain", "shopName", "mrrLostCents", "churnedDate", "tenureDays", "planName"}
+	wantHeader := []string{"domain", "shopName", "mrrLostCents", "mrrLostUnknown", "churnedDate", "tenureDays", "planName"}
 	if len(records[0]) != len(wantHeader) {
 		t.Fatalf("header column count: expected %d, got %d", len(wantHeader), len(records[0]))
 	}
@@ -844,18 +844,30 @@ func TestChurn_MRRLostLiveStoreStillUsesModalPrice(t *testing.T) {
 }
 
 // TestChurn_MRRLostFallsBackWhenNoPositiveRecurringCharge verifies a churned store
-// whose only RECURRING transactions are non-positive (refunds/adjustments) falls back
-// to MRRCents() rather than reporting 0 or a negative figure.
+// whose only RECURRING transactions are non-positive (refunds/adjustments) never
+// reports a negative "MRR lost": it flags the row MRRLostUnknown and reports 0,
+// excluded from the headline sum, rather than surfacing the fallback MRRCents() value
+// as a fact.
+//
+// BasePriceCents here is -500, NOT an arbitrary positive number: for a store whose
+// ENTIRE recurring history is non-positive, modalRecurringPriceCents' own fallback
+// (ledger_service.go) writes the LAST recurring row's raw amount into BasePriceCents —
+// so -500 is what the rebuild would actually produce from these exact two
+// transactions (sorted ascending by TransactionDate: the 0-adjustment is older, the
+// -500 refund is the more recent "last" row). A fixture pairing this transaction set
+// with an unrelated positive BasePriceCents (as an earlier version of this test did)
+// cannot occur from a real rebuild and hides the defect this test exists to catch —
+// MRRCents() falling through as a believable "MRR lost" when it is actually negative.
 func TestChurn_MRRLostFallsBackWhenNoPositiveRecurringCharge(t *testing.T) {
 	appID := uuid.New()
 	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
 	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
 	now := time.Now().UTC()
 
-	sub := churnedSub(appID, "refundonly.myshopify.com", "Pro", 700) // fallback value: MRRCents() == 700
+	sub := churnedSub(appID, "refundonly.myshopify.com", "Pro", -500) // what the rebuild actually writes for this tx set
 	txs := []*entity.Transaction{
-		churnRecurringTx("refundonly.myshopify.com", -500, now.AddDate(0, -1, 0)), // refund, non-positive
-		churnRecurringTx("refundonly.myshopify.com", 0, now.AddDate(0, -2, 0)),    // adjustment, non-positive
+		churnRecurringTx("refundonly.myshopify.com", -500, now.AddDate(0, -1, 0)), // refund, non-positive, MOST RECENT
+		churnRecurringTx("refundonly.myshopify.com", 0, now.AddDate(0, -2, 0)),    // adjustment, non-positive, older
 	}
 
 	h := NewChurnHandler(
@@ -877,7 +889,134 @@ func TestChurn_MRRLostFallsBackWhenNoPositiveRecurringCharge(t *testing.T) {
 	if len(resp.Stores) != 1 {
 		t.Fatalf("expected 1 store, got %d", len(resp.Stores))
 	}
-	if resp.Stores[0].MRRLostCents != 700 {
-		t.Errorf("MRRLostCents: expected 700 (fallback to MRRCents()), got %d", resp.Stores[0].MRRLostCents)
+	if resp.Stores[0].MRRLostCents < 0 {
+		t.Fatalf("MRRLostCents: got %d — a churned store's MRR lost must never be negative", resp.Stores[0].MRRLostCents)
+	}
+	if resp.Stores[0].MRRLostCents != 0 {
+		t.Errorf("MRRLostCents: expected 0 (unknown, not a guess), got %d", resp.Stores[0].MRRLostCents)
+	}
+	if !resp.Stores[0].MRRLostUnknown {
+		t.Errorf("MRRLostUnknown: expected true — no positive RECURRING transaction on record and the fallback (%d) is non-positive", sub.BasePriceCents)
+	}
+	// The unknown row must not drag the headline total negative either.
+	if resp.ChurnedMrrLostCents != 0 {
+		t.Errorf("ChurnedMrrLostCents: expected 0 (unknown row excluded from the sum), got %d", resp.ChurnedMrrLostCents)
+	}
+}
+
+// TestChurn_MRRLostUnknownExcludedFromSumAmongKnownStores verifies an unknown-figure
+// churned store does not subtract from (or otherwise distort) the headline sum when
+// other churned stores DO have a believable figure.
+func TestChurn_MRRLostUnknownExcludedFromSumAmongKnownStores(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	now := time.Now().UTC()
+
+	known := churnedSub(appID, "known.myshopify.com", "Pro", 2900)
+	unknown := churnedSub(appID, "refundonly.myshopify.com", "Pro", -500)
+
+	txs := []*entity.Transaction{
+		churnRecurringTx("known.myshopify.com", 2900, now.AddDate(0, -1, 0)),
+		churnRecurringTx("refundonly.myshopify.com", -500, now.AddDate(0, -1, 0)),
+	}
+
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{known, unknown}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{transactions: txs},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	var resp churnReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.ChurnedMrrLostCents != 2900 {
+		t.Errorf("ChurnedMrrLostCents: expected 2900 (known store only, unknown excluded), got %d", resp.ChurnedMrrLostCents)
+	}
+}
+
+// TestLastRecurringChargeMRRCents_SameInstantIsDeterministic is the Important-2 unit
+// test: two RECURRING transactions sharing the exact same TransactionDate (this
+// happens in practice — see buildSubscriptionFromTransactions's identical
+// ShopifyGID/ID tiebreak in ledger_service.go) must resolve to the SAME winner
+// regardless of which order the slice is in, since `FindByAppID` only orders by
+// `transaction_date DESC` (transaction_repository.go) and ties are returned in
+// whatever order Postgres happens to produce them.
+func TestLastRecurringChargeMRRCents_SameInstantIsDeterministic(t *testing.T) {
+	now := time.Now().UTC()
+	sub := &entity.Subscription{MyshopifyDomain: "tie.myshopify.com", BillingInterval: valueobject.BillingIntervalMonthly}
+
+	txA := churnRecurringTx("tie.myshopify.com", 2900, now)
+	txA.ShopifyGID = "gid://shopify/AppSubscriptionSale/1"
+	txB := churnRecurringTx("tie.myshopify.com", 980, now) // exact same TransactionDate as txA
+	txB.ShopifyGID = "gid://shopify/AppSubscriptionSale/2"
+
+	forward, okForward := lastRecurringChargeMRRCents(sub, []*entity.Transaction{txA, txB})
+	reversed, okReversed := lastRecurringChargeMRRCents(sub, []*entity.Transaction{txB, txA})
+
+	if !okForward || !okReversed {
+		t.Fatalf("expected ok=true in both orders, got forward=%v reversed=%v", okForward, okReversed)
+	}
+	if forward != reversed {
+		t.Errorf("non-deterministic on a same-instant tie: forward=%d, reversed=%d — input order must not change the result", forward, reversed)
+	}
+	// Pin the actual winner too (not just equality), so a future change can't flip
+	// both orders together to a new, still-equal-to-each-other, but wrong answer.
+	if forward != 980 {
+		t.Errorf("expected the higher-ShopifyGID transaction (980, gid .../2) to win the tie, got %d", forward)
+	}
+}
+
+// TestChurn_MRRLostStableAcrossSameInstantTransactionOrder is the report-level version
+// of the same check: the displayed MRRLostCents for a store with a same-instant tie
+// must not change across requests when the repository happens to return the tied
+// transactions in a different order (simulating two different reads of the same
+// underlying rows).
+func TestChurn_MRRLostStableAcrossSameInstantTransactionOrder(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	now := time.Now().UTC()
+
+	sub := churnedSub(appID, "tie.myshopify.com", "Pro", 2900)
+	txHigh := churnRecurringTx("tie.myshopify.com", 2900, now)
+	txHigh.ShopifyGID = "gid://shopify/AppSubscriptionSale/aaa"
+	txLow := churnRecurringTx("tie.myshopify.com", 980, now) // SAME instant as txHigh
+	txLow.ShopifyGID = "gid://shopify/AppSubscriptionSale/bbb"
+
+	run := func(txs []*entity.Transaction) int64 {
+		t.Helper()
+		h := NewChurnHandler(
+			&mockSubscriptionRepo{subscriptions: []*entity.Subscription{sub}},
+			&mockSnapshotRepoForForecast{},
+			&mockAppRepoForSub{app: app},
+			&mockPartnerRepoForSub{account: partnerAccount},
+			&mockTxRepo{transactions: txs},
+		)
+		req := newChurnRequest(t, appID, partnerAccount, "")
+		rec := httptest.NewRecorder()
+		h.GetChurn(rec, req)
+		var resp churnReport
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Stores) != 1 {
+			t.Fatalf("expected 1 store, got %d", len(resp.Stores))
+		}
+		return resp.Stores[0].MRRLostCents
+	}
+
+	forward := run([]*entity.Transaction{txHigh, txLow})
+	reversed := run([]*entity.Transaction{txLow, txHigh})
+
+	if forward != reversed {
+		t.Errorf("MRRLostCents flipped when the repository's return order was reversed (forward=%d, reversed=%d) — a same-instant tie must not depend on repository return order", forward, reversed)
 	}
 }

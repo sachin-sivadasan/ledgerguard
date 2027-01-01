@@ -315,6 +315,15 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 // that downgraded-then-cancelled within one billing cycle, not a bug to
 // reconcile later.
 //
+// The Churn report's MRRCents() fallback does NOT treat this function's own
+// non-positive-history fallback (below) as a fact: when every RECURRING row
+// for a domain is non-positive, BasePriceCents is whatever the LAST such row
+// happened to write, which can be negative — churnedMRRLostCents flags that
+// case "unknown" (reports 0, excluded from the headline sum) rather than
+// surfacing a negative "MRR lost." Fixed 2027-01-01 (review round 1) after a
+// refund-only churned store was found reporting (and subtracting) a negative
+// figure.
+//
 // A non-positive resulting amount (a recurring row that nets to zero or
 // negative — i.e. an adjustment/credit) is never a candidate: it is still a
 // RECURRING transaction for billing interval and date purposes, it just

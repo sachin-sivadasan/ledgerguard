@@ -179,13 +179,20 @@ void main() {
   );
 
   testWidgets(
-    'a genuinely empty, unfiltered report renders the "not enabled" empty '
-    'state, never "0" counts or "0%" presented as a measurement',
+    'receivingEnabled: false renders the "receiving is off" empty state, '
+    'never "0" counts or "0%" presented as a measurement',
     (tester) async {
       await _pumpScreen(
         tester,
         webhookService: _StubWebhookDeliveryService(
-          result: WebhookDeliveriesReport.empty(),
+          result: const WebhookDeliveriesReport(
+            totalInRange: 0,
+            failedInRange: 0,
+            successRate: 1,
+            deliveriesTotal: 0,
+            deliveries: [],
+            receivingEnabled: false,
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -193,10 +200,96 @@ void main() {
       expect(find.text('Webhook receiving is off'), findsOneWidget);
       expect(find.text('0%'), findsNothing,
           reason: 'this is F57c\'s exact fabricated figure — zero '
-              'deliveries must read as "not enabled", never as a measured '
-              '0% success rate');
+              'deliveries under a confirmed-off host must read as "off", '
+              'never as a measured 0% success rate');
       expect(find.text('Something went wrong'), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'receivingEnabled: true with zero deliveries renders "no deliveries in '
+    'this range", NOT the "receiving is off" copy — the reachable case this '
+    'fix closes: an app with receiving ON and simply no traffic yet',
+    (tester) async {
+      await _pumpScreen(
+        tester,
+        webhookService: _StubWebhookDeliveryService(
+          result: const WebhookDeliveriesReport(
+            totalInRange: 0,
+            failedInRange: 0,
+            successRate: 1,
+            deliveriesTotal: 0,
+            deliveries: [],
+            receivingEnabled: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('No deliveries in this range'), findsOneWidget);
+      expect(find.text('Webhook receiving is off'), findsNothing,
+          reason: 'receiving is confirmed ON — telling the user it is off '
+              'would send them looking for a setting that is already '
+              'correct');
+      expect(find.text('0%'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a payload without receivingEnabled at all (an older server) renders '
+    'the honest "no deliveries" empty state, never "receiving is off" — '
+    'unknown must not be coerced to false',
+    (tester) async {
+      await _pumpScreen(
+        tester,
+        webhookService: _StubWebhookDeliveryService(
+          // WebhookDeliveriesReport.empty() has receivingEnabled: null,
+          // matching a real decode of a payload missing the key.
+          result: WebhookDeliveriesReport.empty(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Webhook receiving is off'), findsNothing,
+          reason: 'receivingEnabled is UNKNOWN here (null), not false — '
+              'rendering "off" for it would be exactly the invented-default '
+              'defect this fix removes');
+      expect(find.text('No deliveries in this range'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a failed delivery\'s errorMessage renders on the page',
+    (tester) async {
+      final report = WebhookDeliveriesReport(
+        totalInRange: 1,
+        failedInRange: 1,
+        successRate: 0,
+        deliveriesTotal: 1,
+        receivingEnabled: true,
+        deliveries: [
+          WebhookEvent(
+            id: 'd1',
+            receivedAt: DateTime(2026, 12, 24, 10),
+            source: WebhookSource.shopify,
+            topic: 'orders/create',
+            status: WebhookStatus.failed,
+            payloadSummary: 'topic=orders/create bytes=12',
+            httpStatus: 500,
+            errorMessage: 'processing failed: invalid subscription status',
+          ),
+        ],
+      );
+      await _pumpScreen(
+        tester,
+        webhookService: _StubWebhookDeliveryService(result: report),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+          find.text('processing failed: invalid subscription status'),
+          findsOneWidget);
     },
   );
 

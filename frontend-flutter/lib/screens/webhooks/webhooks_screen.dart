@@ -79,7 +79,12 @@ class _WebhooksScreenState extends State<WebhooksScreen> with DataLoadingMixin {
       );
     }
 
-    if (provider.looksUnconfigured) {
+    // Off is a fact the server states (config.WebhookConfig.Enabled()),
+    // never inferred from a zero row count — `receivingEnabled == false`
+    // specifically, so `null` (unknown: no report yet, or an older server
+    // payload that omitted the key) falls through to the ordinary
+    // empty/loaded rendering below instead of being guessed at as "off".
+    if (provider.receivingEnabled == false) {
       return LgPage(
         title: 'Webhooks',
         child: LgEmptyState(
@@ -159,18 +164,29 @@ class _WebhooksScreenState extends State<WebhooksScreen> with DataLoadingMixin {
                   style: TextStyle(fontSize: 12, color: LgColors.textSecondary)),
             ),
 
-          // Empty filter state — only once a report has loaded and a filter
-          // is active; the unfiltered "nothing enabled yet" case is handled
-          // above by provider.looksUnconfigured before reaching this point.
+          // Empty state once a report has loaded — the "receiving is off"
+          // case is handled above by provider.receivingEnabled == false
+          // before reaching this point, so everything here means receiving
+          // is on (or unconfirmed) and simply has nothing to show: either a
+          // filter narrowed it to nothing, or — an equally honest, non-error
+          // answer — the selected range genuinely has no deliveries yet.
           if (webhooks.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: LgSpacing.s800),
               child: Center(
                 child: Column(
                   children: [
-                    Icon(Icons.filter_list_off, size: 40, color: LgColors.textDisabled),
+                    Icon(
+                        provider.sourceFilter != null || provider.statusFilter != null
+                            ? Icons.filter_list_off
+                            : Icons.webhook_outlined,
+                        size: 40,
+                        color: LgColors.textDisabled),
                     const SizedBox(height: LgSpacing.s300),
-                    Text('No webhooks match your filters',
+                    Text(
+                        provider.sourceFilter != null || provider.statusFilter != null
+                            ? 'No webhooks match your filters'
+                            : 'No deliveries in this range',
                         style: theme.textTheme.bodyMedium?.copyWith(color: LgColors.textSecondary)),
                   ],
                 ),
@@ -217,6 +233,12 @@ class _WebhooksScreenState extends State<WebhooksScreen> with DataLoadingMixin {
                           const SizedBox(height: LgSpacing.s100),
                           Text(wh.payloadSummary,
                               style: theme.textTheme.bodyMedium),
+                          if (isFailed && wh.errorMessage != null) ...[
+                            const SizedBox(height: LgSpacing.s100),
+                            Text(wh.errorMessage!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                    color: LgColors.critical)),
+                          ],
                           const SizedBox(height: LgSpacing.s100),
                           Row(
                             children: [

@@ -93,7 +93,7 @@ func TestListDeliveries_ReturnsOnlyOwnAppDeliveries(t *testing.T) {
 		entity.NewWebhookDelivery(otherAppID, "shopify", "app/installed", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "topic=app/installed bytes=2"),
 	}}
 
-	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	req := newDeliveryListRequest(t, appID, partnerAccount, "")
 	rec := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestListDeliveries_CrossOrgAppReturns404(t *testing.T) {
 	appRepo := &mockAppRepoForSub{app: &entity.App{ID: appID, PartnerAccountID: otherAccountID}}
 	partnerRepo := &mockPartnerRepoForSub{account: &entity.PartnerAccount{ID: callerAccountID}}
 
-	h := NewWebhookDeliveryListHandler(repo, appRepo, partnerRepo)
+	h := NewWebhookDeliveryListHandler(repo, appRepo, partnerRepo, false)
 
 	req := newDeliveryListRequest(t, appID, &entity.PartnerAccount{ID: callerAccountID, UserID: uuid.New()}, "")
 	rec := httptest.NewRecorder()
@@ -160,7 +160,7 @@ func TestListDeliveries_NilAppDeliveryNeverReturned(t *testing.T) {
 		entity.NewWebhookDelivery(uuid.Nil, "shopify", "app/installed", entity.WebhookDeliveryStatusFailed, http.StatusOK, nil, nil, "topic=app/installed bytes=2"),
 	}}
 
-	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	req := newDeliveryListRequest(t, appID, partnerAccount, "")
 	rec := httptest.NewRecorder()
@@ -195,7 +195,7 @@ func TestListDeliveries_SuccessRateComputedOverFilteredRangeNotPage(t *testing.T
 		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusFailed, http.StatusOK, nil, nil, "x"),
 	}
 	repo := &mockWebhookDeliveryRepo{deliveries: deliveries}
-	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	// Page to just 1 row — if the rate were computed from the page alone, it
 	// would read as 100% or 0% depending on which row landed on the page,
@@ -231,7 +231,7 @@ func TestListDeliveries_StatusFilter(t *testing.T) {
 		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
 		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusFailed, http.StatusOK, nil, nil, "x"),
 	}}
-	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	req := newDeliveryListRequest(t, appID, partnerAccount, "status=failed")
 	rec := httptest.NewRecorder()
@@ -255,7 +255,7 @@ func TestListDeliveries_SourceFilter(t *testing.T) {
 		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
 		entity.NewWebhookDelivery(appID, "razorpay", "subscription.charged", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
 	}}
-	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	req := newDeliveryListRequest(t, appID, partnerAccount, "source=razorpay")
 	rec := httptest.NewRecorder()
@@ -270,11 +270,83 @@ func TestListDeliveries_SourceFilter(t *testing.T) {
 	}
 }
 
+// TestListDeliveries_ReceivingEnabledReflectsConfig_NotRowCount proves
+// receivingEnabled is the constructor's configured value, not a guess from
+// whether any deliveries came back — driven by the same empty repo in both
+// cases, so only the constructor argument differs.
+func TestListDeliveries_ReceivingEnabledReflectsConfig_NotRowCount(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+
+	for _, enabled := range []bool{true, false} {
+		h := NewWebhookDeliveryListHandler(&mockWebhookDeliveryRepo{}, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, enabled)
+
+		req := newDeliveryListRequest(t, appID, partnerAccount, "")
+		rec := httptest.NewRecorder()
+		h.ListDeliveries(rec, req)
+
+		var resp webhookDeliveriesReport
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.TotalInRange != 0 {
+			t.Fatalf("expected an empty result set for this case, got %d", resp.TotalInRange)
+		}
+		if resp.ReceivingEnabled != enabled {
+			t.Errorf("ReceivingEnabled = %v, want %v (constructor value, not inferred from zero rows)", resp.ReceivingEnabled, enabled)
+		}
+	}
+}
+
+// TestListDeliveries_FailedDeliveryCarriesErrorMessage proves a failed
+// delivery's redacted error text reaches the JSON response — the main point
+// of the page is debugging WHY something failed, not just that it did.
+func TestListDeliveries_FailedDeliveryCarriesErrorMessage(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+
+	errMsg := "processing failed: invalid subscription status"
+	repo := &mockWebhookDeliveryRepo{deliveries: []*entity.WebhookDelivery{
+		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusFailed, http.StatusOK, nil, &errMsg, "x"),
+		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
+	}}
+	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
+
+	req := newDeliveryListRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.ListDeliveries(rec, req)
+
+	var resp webhookDeliveriesReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var sawFailed, sawSuccess bool
+	for _, d := range resp.Deliveries {
+		if d.Status == entity.WebhookDeliveryStatusFailed {
+			sawFailed = true
+			if d.ErrorMessage == nil || *d.ErrorMessage != errMsg {
+				t.Errorf("failed delivery ErrorMessage = %v, want %q", d.ErrorMessage, errMsg)
+			}
+		}
+		if d.Status == entity.WebhookDeliveryStatusSuccess {
+			sawSuccess = true
+			if d.ErrorMessage != nil {
+				t.Errorf("success delivery ErrorMessage = %v, want nil", *d.ErrorMessage)
+			}
+		}
+	}
+	if !sawFailed || !sawSuccess {
+		t.Fatalf("expected both a failed and a success row in the response: %+v", resp.Deliveries)
+	}
+}
+
 func TestListDeliveries_InvalidStatusReturns400(t *testing.T) {
 	appID := uuid.New()
 	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
 	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
-	h := NewWebhookDeliveryListHandler(&mockWebhookDeliveryRepo{}, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount})
+	h := NewWebhookDeliveryListHandler(&mockWebhookDeliveryRepo{}, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
 	req := newDeliveryListRequest(t, appID, partnerAccount, "status=bogus")
 	rec := httptest.NewRecorder()

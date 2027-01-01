@@ -23,18 +23,29 @@ type WebhookDeliveryListHandler struct {
 	deliveryRepo repository.WebhookDeliveryRepository
 	appRepo      repository.AppRepository
 	partnerRepo  repository.PartnerAccountRepository
+	// receivingEnabled mirrors config.WebhookConfig.Enabled() (VerifyMode ==
+	// "on"). Reported to the client as receivingEnabled so it can tell "off"
+	// apart from "on, but nothing has arrived yet" — see webhookDeliveriesReport's
+	// doc. It is a fact read from config at construction time, never inferred
+	// from whether any rows came back.
+	receivingEnabled bool
 }
 
 // NewWebhookDeliveryListHandler constructs a WebhookDeliveryListHandler.
+// receivingEnabled should be config.WebhookConfig.Enabled() (VerifyMode ==
+// "on") — the same value that gates whether the webhook routes are mounted
+// at all (router.Config.WebhookVerifyEnabled).
 func NewWebhookDeliveryListHandler(
 	deliveryRepo repository.WebhookDeliveryRepository,
 	appRepo repository.AppRepository,
 	partnerRepo repository.PartnerAccountRepository,
+	receivingEnabled bool,
 ) *WebhookDeliveryListHandler {
 	return &WebhookDeliveryListHandler{
-		deliveryRepo: deliveryRepo,
-		appRepo:      appRepo,
-		partnerRepo:  partnerRepo,
+		deliveryRepo:     deliveryRepo,
+		appRepo:          appRepo,
+		partnerRepo:      partnerRepo,
+		receivingEnabled: receivingEnabled,
 	}
 }
 
@@ -51,6 +62,11 @@ type webhookDeliveryRow struct {
 	Status         string  `json:"status"`
 	PayloadSummary string  `json:"payloadSummary"`
 	HTTPStatus     int     `json:"httpStatus"`
+	// ErrorMessage is entity.WebhookDelivery.ErrorMessage verbatim — already
+	// redact.Error-redacted at write time in recordWebhookDelivery (webhook.go),
+	// the only writer of this column. Nil on a success, and nil is not the
+	// same as "" — the client must not render an empty string as "no error".
+	ErrorMessage *string `json:"errorMessage"`
 }
 
 // webhookDeliveriesReport is the full JSON contract for the Webhooks page's
@@ -64,6 +80,14 @@ type webhookDeliveriesReport struct {
 	TotalInRange  int     `json:"totalInRange"`
 	FailedInRange int     `json:"failedInRange"`
 	SuccessRate   float64 `json:"successRate"`
+
+	// ReceivingEnabled is config.WebhookConfig.Enabled() — a fact read from
+	// this host's config, never inferred from whether TotalInRange is zero.
+	// An app with receiving ON and simply no traffic yet must not be told
+	// receiving is off; this field is what lets the client tell the two
+	// apart instead of guessing from row counts (see WebhookProvider.looksUnconfigured,
+	// removed for exactly this reason).
+	ReceivingEnabled bool `json:"receivingEnabled"`
 
 	Deliveries []webhookDeliveryRow `json:"deliveries"`
 	// DeliveriesTotal is TotalInRange again, under the name the other
@@ -102,6 +126,7 @@ func (h *WebhookDeliveryListHandler) ListDeliveries(w http.ResponseWriter, r *ht
 	}
 
 	report := buildWebhookDeliveriesReport(deliveries)
+	report.ReceivingEnabled = h.receivingEnabled
 
 	limit, offset := parsePaging(r)
 	report.Deliveries = pageSlice(report.Deliveries, offset, limit)
@@ -183,6 +208,7 @@ func buildWebhookDeliveriesReport(deliveries []*entity.WebhookDelivery) webhookD
 			Status:         d.Status,
 			PayloadSummary: d.PayloadSummary,
 			HTTPStatus:     d.HTTPStatus,
+			ErrorMessage:   d.ErrorMessage,
 		})
 	}
 

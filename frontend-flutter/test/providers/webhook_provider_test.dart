@@ -45,9 +45,10 @@ void main() {
       expect(provider.error, isNull);
       expect(provider.isServiceUnavailable, isFalse);
       // These must be distinguishable from "loaded, zero deliveries" by a
-      // caller checking report == null / isLoading first — see
-      // looksUnconfigured below, which requires a REAL report.
-      expect(provider.looksUnconfigured, isFalse);
+      // caller checking report == null / isLoading first — receivingEnabled
+      // is null here for the same reason: there is no report to read it
+      // from yet, not a "confirmed off" answer.
+      expect(provider.receivingEnabled, isNull);
       expect(provider.successRate, '—');
     });
   });
@@ -104,33 +105,81 @@ void main() {
     });
   });
 
-  group('WebhookProvider — loaded, zero deliveries ("not enabled") vs. filtered-empty', () {
-    test('looksUnconfigured is true: unfiltered load, server reports zero', () async {
+  group('WebhookProvider — receivingEnabled is the server\'s fact, never row-count-derived', () {
+    test('receivingEnabled is true straight off a report with zero deliveries', () async {
       final service = _FakeWebhookDeliveryService(
+        result: const WebhookDeliveriesReport(
+          totalInRange: 0,
+          failedInRange: 0,
+          successRate: 1,
+          deliveriesTotal: 0,
+          deliveries: [],
+          receivingEnabled: true,
+        ),
+      );
+      final provider = WebhookProvider(service);
+
+      await provider.loadDeliveries('app-1');
+
+      expect(provider.receivingEnabled, isTrue,
+          reason: 'an unfiltered zero with receiving ON must read as ON — '
+              'not as "off" the way a row-count inference would get this '
+              'wrong for a new/quiet app');
+      expect(provider.totalInRange, 0);
+      expect(provider.failedInRange, 0);
+    });
+
+    test('receivingEnabled is false straight off the server flag', () async {
+      final service = _FakeWebhookDeliveryService(
+        result: const WebhookDeliveriesReport(
+          totalInRange: 0,
+          failedInRange: 0,
+          successRate: 1,
+          deliveriesTotal: 0,
+          deliveries: [],
+          receivingEnabled: false,
+        ),
+      );
+      final provider = WebhookProvider(service);
+
+      await provider.loadDeliveries('app-1');
+
+      expect(provider.receivingEnabled, isFalse);
+    });
+
+    test('receivingEnabled is null (unknown) when the loaded payload omitted the key, '
+        'never coerced to false', () async {
+      final service = _FakeWebhookDeliveryService(
+        // WebhookDeliveriesReport.empty() has receivingEnabled: null by
+        // construction — the same shape as a real decode of a payload
+        // missing the key.
         result: WebhookDeliveriesReport.empty(),
       );
       final provider = WebhookProvider(service);
 
       await provider.loadDeliveries('app-1');
 
-      expect(provider.looksUnconfigured, isTrue);
-      expect(provider.totalInRange, 0);
-      expect(provider.failedInRange, 0);
+      expect(provider.receivingEnabled, isNull);
     });
 
-    test('looksUnconfigured is false once a status/source filter narrowed the result to zero',
-        () async {
+    test('a status/source filter does not change receivingEnabled', () async {
       final service = _FakeWebhookDeliveryService(
-        result: WebhookDeliveriesReport.empty(),
+        result: const WebhookDeliveriesReport(
+          totalInRange: 0,
+          failedInRange: 0,
+          successRate: 1,
+          deliveriesTotal: 0,
+          deliveries: [],
+          receivingEnabled: true,
+        ),
       );
       final provider = WebhookProvider(service)..setStatusFilter(WebhookStatus.failed);
 
       await provider.loadDeliveries('app-1');
 
-      expect(provider.looksUnconfigured, isFalse,
-          reason: 'zero rows because the FILTER excluded everything is not '
-              'the same story as "nothing has ever been received" — the '
-              'unfiltered-only check is what keeps them apart');
+      expect(provider.receivingEnabled, isTrue,
+          reason: 'receivingEnabled is a host-level fact, independent of '
+              'whatever filter narrowed this particular result to zero');
     });
   });
 

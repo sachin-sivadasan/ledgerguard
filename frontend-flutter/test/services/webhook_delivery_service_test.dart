@@ -25,8 +25,10 @@ void main() {
             'status': 'success',
             'payloadSummary': 'topic=app_subscriptions/update bytes=512',
             'httpStatus': 200,
+            'errorMessage': null,
           },
         ],
+        'receivingEnabled': true,
       });
 
       expect(report.totalInRange, 12);
@@ -34,6 +36,7 @@ void main() {
       expect(report.successRate, 0.75);
       expect(report.deliveriesTotal, 12);
       expect(report.deliveries, hasLength(1));
+      expect(report.receivingEnabled, isTrue);
 
       final row = report.deliveries.single;
       expect(row.id, 'd1');
@@ -45,6 +48,49 @@ void main() {
       expect(row.status, WebhookStatus.success);
       expect(row.payloadSummary, 'topic=app_subscriptions/update bytes=512');
       expect(row.httpStatus, 200);
+      expect(row.errorMessage, isNull);
+    });
+
+    test('a failed row\'s errorMessage reaches the model', () {
+      final report = WebhookDeliveriesReport.fromJson({
+        'totalInRange': 1,
+        'failedInRange': 1,
+        'successRate': 0.0,
+        'deliveriesTotal': 1,
+        'deliveries': [
+          {
+            'id': 'd5',
+            'receivedAt': '2026-12-24T10:00:00Z',
+            'source': 'shopify',
+            'topic': 'orders/create',
+            'appId': 'app-1',
+            'status': 'failed',
+            'payloadSummary': 'topic=orders/create bytes=12',
+            'httpStatus': 500,
+            'errorMessage': 'processing failed: invalid subscription status',
+          },
+        ],
+      });
+
+      expect(report.deliveries.single.errorMessage,
+          'processing failed: invalid subscription status');
+    });
+
+    test('receivingEnabled decodes true/false as the server sends it', () {
+      final on = WebhookDeliveriesReport.fromJson(
+          {'deliveries': [], 'receivingEnabled': true});
+      final off = WebhookDeliveriesReport.fromJson(
+          {'deliveries': [], 'receivingEnabled': false});
+      expect(on.receivingEnabled, isTrue);
+      expect(off.receivingEnabled, isFalse);
+    });
+
+    test(
+        'receivingEnabled decodes as null (unknown), never false, when the '
+        'server payload omits the key entirely — an older server build, not '
+        'a "receiving is off" answer', () {
+      final report = WebhookDeliveriesReport.fromJson({'deliveries': []});
+      expect(report.receivingEnabled, isNull);
     });
 
     test('an empty appId (unattributed delivery) decodes as null, not ""', () {
@@ -77,10 +123,8 @@ void main() {
     });
 
     test(
-        'a row with no errorMessage in the payload decodes cleanly — the '
-        'server does not send this field at all today (see WebhookEvent '
-        "doc comment: webhookDeliveryRow never serializes it, though the "
-        'entity carries one)', () {
+        'a failed row whose payload omits errorMessage decodes with '
+        'errorMessage null, not a fabricated empty string', () {
       final report = WebhookDeliveriesReport.fromJson({
         'totalInRange': 1,
         'failedInRange': 1,
@@ -104,8 +148,7 @@ void main() {
       final row = report.deliveries.single;
       expect(row.status, WebhookStatus.failed);
       expect(row.httpStatus, 500);
-      // The model has no errorMessage field to assert on — deliberately;
-      // see this test group's doc comment and the model's own.
+      expect(row.errorMessage, isNull);
     });
 
     test('a malformed row (unparseable date) is dropped rather than shown', () {

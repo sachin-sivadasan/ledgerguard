@@ -34,15 +34,6 @@ WebhookStatus? webhookStatusFromString(String? value) {
 /// One webhook delivery row, per `GET /api/v1/apps/{appID}/webhook-deliveries`
 /// (webhook-deliveries part 2/3, `webhookDeliveryRow` in
 /// `webhook_delivery_list_handler.go`).
-///
-/// Deliberately has no `errorMessage` field: `entity.WebhookDelivery` carries
-/// one (redacted, never the raw error), but `webhookDeliveryRow` does not
-/// serialize it — the server never sends it today. Adding a field backed by
-/// nothing the server returns would mean inventing the one thing this model
-/// is not allowed to invent, so a failed delivery here is identifiable
-/// (`status == failed`, `httpStatus`, `payloadSummary`) but not explainable.
-/// See part 3's status report for this flagged as a backend gap, not guessed
-/// around here.
 class WebhookEvent {
   final String id;
   final DateTime receivedAt;
@@ -54,6 +45,12 @@ class WebhookEvent {
   final String payloadSummary;
   final int httpStatus;
 
+  /// Already redact.Error-redacted server-side (entity.WebhookDelivery's
+  /// only writer, recordWebhookDelivery in webhook.go) — never the raw
+  /// error. Null on a success, and null is not the same as an empty string:
+  /// this must never render as "no error" when it is merely absent.
+  final String? errorMessage;
+
   const WebhookEvent({
     required this.id,
     required this.receivedAt,
@@ -64,6 +61,7 @@ class WebhookEvent {
     required this.status,
     required this.payloadSummary,
     required this.httpStatus,
+    this.errorMessage,
   });
 
   String get sourceLabel => switch (source) {
@@ -85,6 +83,7 @@ class WebhookEvent {
 
     final appId = json['appId'] as String?;
     final storeDomain = json['storeDomain'] as String?;
+    final errorMessage = json['errorMessage'] as String?;
 
     return WebhookEvent(
       id: json['id'] as String? ?? '',
@@ -99,6 +98,7 @@ class WebhookEvent {
       status: status,
       payloadSummary: json['payloadSummary'] as String? ?? '',
       httpStatus: (json['httpStatus'] as num?)?.toInt() ?? 0,
+      errorMessage: (errorMessage == null || errorMessage.isEmpty) ? null : errorMessage,
     );
   }
 }
@@ -131,12 +131,20 @@ class WebhookDeliveriesReport {
   /// as `ChurnReport.storesTotal`.
   final int deliveriesTotal;
 
+  /// config.WebhookConfig.Enabled() on the host that served this report — a
+  /// fact, never inferred from [totalInRange] being zero. Tri-state on
+  /// purpose: `true`/`false` are the server's own answer; `null` means the
+  /// key was missing from the payload entirely (an older server build) and
+  /// must be treated as genuinely UNKNOWN, never silently as "off".
+  final bool? receivingEnabled;
+
   const WebhookDeliveriesReport({
     required this.totalInRange,
     required this.failedInRange,
     required this.successRate,
     required this.deliveries,
     required this.deliveriesTotal,
+    this.receivingEnabled,
   });
 
   factory WebhookDeliveriesReport.fromJson(Map<String, dynamic> json) {
@@ -152,14 +160,27 @@ class WebhookDeliveriesReport {
       deliveries: rows,
       deliveriesTotal:
           (json['deliveriesTotal'] as num?)?.toInt() ?? rows.length,
+      // containsKey, not `json['receivingEnabled'] as bool?` followed by a
+      // fallback — a payload that omits the key entirely (an older server)
+      // must decode to null (unknown), not to false (off). `as bool?`
+      // alone already does this correctly for a present-but-wrong-typed
+      // value too, but containsKey makes "key absent" explicit rather than
+      // relying on JSON null and a missing key decoding the same way.
+      receivingEnabled: json.containsKey('receivingEnabled')
+          ? json['receivingEnabled'] as bool?
+          : null,
     );
   }
 
+  /// A placeholder/initial report with no server-confirmed facts —
+  /// [receivingEnabled] is deliberately null (unknown), matching a real
+  /// decode of a payload that omitted the key.
   static WebhookDeliveriesReport empty() => const WebhookDeliveriesReport(
         totalInRange: 0,
         failedInRange: 0,
         successRate: 0,
         deliveries: [],
         deliveriesTotal: 0,
+        receivingEnabled: null,
       );
 }

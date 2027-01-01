@@ -1018,7 +1018,7 @@ func run() error {
 	// (resolveAppFromRequest), via partnerRepo/appRepo.
 	var webhookDeliveryListHandler *handler.WebhookDeliveryListHandler
 	if webhookDeliveryRepo != nil && appRepo != nil && partnerRepo != nil {
-		webhookDeliveryListHandler = handler.NewWebhookDeliveryListHandler(webhookDeliveryRepo, appRepo, partnerRepo)
+		webhookDeliveryListHandler = handler.NewWebhookDeliveryListHandler(webhookDeliveryRepo, appRepo, partnerRepo, cfg.Webhook.Enabled())
 		zap.L().Info("Webhook delivery list handler initialized")
 	}
 

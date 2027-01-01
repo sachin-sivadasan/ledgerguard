@@ -71,19 +71,15 @@ class WebhookProvider extends ChangeNotifier {
   /// merely how many rows happened to come back.
   int get deliveriesTotal => _report?.deliveriesTotal ?? 0;
 
-  /// True once a report has loaded successfully, no filter is applied, and
-  /// the server reported zero deliveries in range. Distinct from "zero
-  /// matches for the current filters" — webhook receiving is OFF BY DEFAULT
-  /// (`WEBHOOK_VERIFY_MODE=off`, F74), so an unfiltered zero is the expected,
-  /// correct shape on most hosts, not a failure. The endpoint does not
-  /// currently say whether receiving is enabled, so this is inferred from
-  /// "nothing at all came back, and nothing was asked to be excluded" rather
-  /// than a server-confirmed flag — see this feature's status report.
-  bool get looksUnconfigured =>
-      _report != null &&
-      _report!.totalInRange == 0 &&
-      _sourceFilter == null &&
-      _statusFilter == null;
+  /// The server's own config.WebhookConfig.Enabled() for this host, straight
+  /// off the loaded report — never derived from [totalInRange] or row
+  /// counts. `null` before a report has loaded, or when a report loaded
+  /// from a payload that omitted the key (an older server build): both mean
+  /// UNKNOWN, never "off". Webhook receiving is OFF BY DEFAULT
+  /// (`WEBHOOK_VERIFY_MODE=off`, F74), so `false` is the expected, correct
+  /// shape on most hosts until an operator turns it on — but that is now a
+  /// fact the server states, not a guess this provider makes from zero rows.
+  bool? get receivingEnabled => _report?.receivingEnabled;
 
   Future<void> loadDeliveries(String appId) async {
     _selectedAppId = appId;

@@ -39,8 +39,12 @@ already individually nil-checked (`:333`, `:340`, … `:528`). Recorded in
 - `go build ./... && go vet ./... && go test ./... -count=1` green from `backend/`, and
   `flutter analyze && flutter test` green from `frontend-flutter/`.
 - **Do not change HTTP status codes or the `error.message` field.** The Flutter client
-  branches on status (`api_client.dart:113` on 401, seven providers on 503) and renders
-  `error['message']`. Those are a contract; `error.code` is not.
+  branches on status (`api_client.dart:113` on 401, seven providers on 503).
+  **Correction 2027-01-01: the second half of this constraint was false.** It used to read
+  "and renders `error['message']`". No provider does. `api_client.dart:139-142` collapses
+  500/502/503 to the literal `'Server error. Please try again later.'` and discards the
+  response body. The status is a contract; the server's message reaches no user, so no
+  server-side wording change can be relied on to inform anyone.
 - **`/health` is unauthenticated and publicly reachable.** Nothing here may put a
   credential, a config value, an env-var name, a path or a hostname in its body.
 - **Never make an unreachable dependency report healthy.** Any nil-guard added here

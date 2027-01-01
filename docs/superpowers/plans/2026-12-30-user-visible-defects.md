@@ -24,8 +24,12 @@ in `docs/DERIVATION_FINDINGS.md` is the original claim.
 - Errors go through `backend/pkg/apierror` — a two-way drift guard fails on an
   undocumented code.
 - **Do not change HTTP status codes or the `error.message` field.** The Flutter client
-  branches on status (`api_client.dart:113` on 401, seven providers on 503) and renders
-  `error['message']`. Those are a contract; `error.code` is not.
+  branches on status (`api_client.dart:113` on 401, seven providers on 503).
+  **Correction 2027-01-01: the second half of this constraint was false.** It used to read
+  "and renders `error['message']`". No provider does. `api_client.dart:139-142` collapses
+  500/502/503 to the literal `'Server error. Please try again later.'` and discards the
+  response body. The status is a contract; the server's message reaches no user, so no
+  server-side wording change can be relied on to inform anyone.
 - Guards must DISCOVER their subject and `t.Fatalf` on an empty subject set.
 - Mutation testing on every behavioural change, each still compiling, each with a negative
   control that stays green.

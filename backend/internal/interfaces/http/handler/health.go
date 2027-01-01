@@ -85,17 +85,41 @@ func NewHealthHandler(db DBChecker) *HealthHandler {
 }
 
 func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
-	resp := HealthResponse{
-		Status:   "ok",
-		Database: "not configured",
-	}
-	statusCode := http.StatusOK
+	// resp.Status/resp.Database/statusCode are deliberately NOT given an
+	// optimistic zero-value default here (F52 round 2): the switch below is
+	// exhaustive over every (dbReported, dbConfigured, h.db) combination, and
+	// "ok" is assigned ONLY on the branch that positively established
+	// health (a genuine Ping, or the documented "nobody told us about a
+	// database" compatibility case). A combination this handler cannot
+	// interpret must never silently read as the zero value "ok"/200 — that
+	// is the exact failure this round exists to close.
+	var resp HealthResponse
+	var statusCode int
 
-	if h.dbReported && !h.dbConfigured {
+	switch {
+	case h.dbReported && !h.dbConfigured:
+		// Told explicitly that database construction never produced a
+		// usable pool (e.g. an unparseable DSN at boot).
 		resp.Status = "degraded"
 		resp.Database = "unreachable"
 		statusCode = http.StatusServiceUnavailable
-	} else if h.db != nil {
+
+	case h.dbReported && h.dbConfigured && h.db == nil:
+		// Inconsistent wiring: told us a database WAS configured, but no
+		// DBChecker is actually present. Nothing enforces that dbConfigured
+		// and h.db agree — a future call site could decouple "we intend to
+		// have a database" from "we actually got a working pointer" — so
+		// this combination must fail closed rather than fall through to the
+		// next case (h.db == nil skips Ping) and then to an unguarded
+		// default: that is the 200-while-everything-is-broken outcome F52
+		// exists to prevent, just moved from Ping's nil receiver into the
+		// wiring layer instead of being eliminated.
+		zap.L().Error("health: WithDatabaseConfigured(true) called but DBChecker is nil; reporting degraded")
+		resp.Status = "degraded"
+		resp.Database = "unreachable"
+		statusCode = http.StatusServiceUnavailable
+
+	case h.db != nil:
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 
@@ -104,7 +128,9 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 			resp.Database = "disconnected"
 			statusCode = http.StatusServiceUnavailable
 		} else {
+			resp.Status = "ok"
 			resp.Database = "connected"
+			statusCode = http.StatusOK
 
 			// If the DB can report migration state, fail on a dirty or
 			// unapplied schema — a half-migrated DB pings fine but errors on
@@ -145,6 +171,16 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+
+	default:
+		// Nobody told us about a database at all: WithDatabaseConfigured was
+		// never called and h.db is a genuinely nil interface (not a typed
+		// nil). This is "no database configured", not "configured and
+		// unreachable" — the pre-F52 compatibility case existing
+		// deployments and monitors depend on.
+		resp.Status = "ok"
+		resp.Database = "not configured"
+		statusCode = http.StatusOK
 	}
 
 	if h.authReported {

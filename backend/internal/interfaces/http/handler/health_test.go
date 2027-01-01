@@ -217,3 +217,91 @@ func TestHealthHandler_NilDB(t *testing.T) {
 		t.Errorf("expected database 'not configured', got '%s'", resp.Database)
 	}
 }
+
+// TestHealthHandler_DatabaseConfiguredTrue_Healthy covers the happy path
+// through WithDatabaseConfigured that nothing previously exercised (F52
+// round 2, Minor): dbConfigured=true with a real, reachable DBChecker must
+// still reach Ping and report connected/200, same as never calling the
+// setter at all.
+func TestHealthHandler_DatabaseConfiguredTrue_Healthy(t *testing.T) {
+	handler := NewHealthHandler(&mockDBChecker{healthy: true}).WithDatabaseConfigured(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	handler.Health(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected status %d, got %d", http.StatusOK, rec.Code)
+	}
+
+	var resp HealthResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.Status != "ok" {
+		t.Errorf("expected status 'ok', got '%s'", resp.Status)
+	}
+	if resp.Database != "connected" {
+		t.Errorf("expected database 'connected', got '%s'", resp.Database)
+	}
+}
+
+// TestHealthHandler_DatabaseConfiguredTrue_Unhealthy is the failing-ping
+// counterpart: dbConfigured=true with a DBChecker that's present but
+// unreachable must still reach Ping (not short-circuit into the
+// not-configured or inconsistent-wiring branches) and report
+// disconnected/503.
+func TestHealthHandler_DatabaseConfiguredTrue_Unhealthy(t *testing.T) {
+	handler := NewHealthHandler(&mockDBChecker{healthy: false}).WithDatabaseConfigured(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	handler.Health(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status %d, got %d", http.StatusServiceUnavailable, rec.Code)
+	}
+
+	var resp HealthResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.Status != "degraded" {
+		t.Errorf("expected status 'degraded', got '%s'", resp.Status)
+	}
+	if resp.Database != "disconnected" {
+		t.Errorf("expected database 'disconnected', got '%s'", resp.Database)
+	}
+}
+
+// TestHealthHandler_DatabaseConfiguredTrue_NilChecker pins F52 round 2: if
+// WithDatabaseConfigured(true) is ever called without a real DBChecker —
+// dbConfigured and h.db disagreeing, which nothing currently prevents from
+// being constructed — the original if/else-if chain had no final else, so
+// this combination matched neither branch and fell through to the
+// zero-value-initialised response: status "ok", database "not configured",
+// HTTP 200. That is the exact worst-case outcome F52 exists to prevent,
+// just relocated from Ping's nil-receiver panic into the wiring layer. The
+// handler must instead fail closed: degraded/503, never ok/200.
+func TestHealthHandler_DatabaseConfiguredTrue_NilChecker(t *testing.T) {
+	handler := NewHealthHandler(nil).WithDatabaseConfigured(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	handler.Health(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status %d, got %d — an uninterpretable db state must never report 200", http.StatusServiceUnavailable, rec.Code)
+	}
+
+	var resp HealthResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.Status != "degraded" {
+		t.Errorf("expected status 'degraded', got '%s' — must never fall through to 'ok'", resp.Status)
+	}
+	if resp.Database == "" || resp.Database == "connected" || resp.Database == "not configured" {
+		t.Errorf("expected a non-healthy database value, got '%s'", resp.Database)
+	}
+}

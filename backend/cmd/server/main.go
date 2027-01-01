@@ -113,6 +113,24 @@ func run() error {
 
 	zap.L().Info("process role", zap.String("role", string(role)))
 
+	// F55: Validate() has existed since before this file did, with warnings
+	// for a blank DB password, missing Firebase credentials, missing Shopify
+	// OAuth secrets, and a missing/short encryption master key — but nothing
+	// ever called it, so a misconfigured operator saw a silent boot and a
+	// confusing failure downstream instead. Logged at Error, not refused:
+	// ADR-068 deliberately keeps the process bootable without a database (or
+	// with other critical config missing) so an operator can still reach
+	// /health and the Revenue API on a host where Postgres is down; turning
+	// any of these into a log.Fatalf would reproduce the exact boot loop
+	// ADR-068 chose against. Placed after logging.Init (so zap.L() actually
+	// writes somewhere) and before the database connect below, so these are
+	// the first things an operator sees if something is missing.
+	for _, warning := range cfg.Validate() {
+		zap.L().Error("configuration warning",
+			zap.String("field", warning.Field),
+			zap.String("message", warning.Message))
+	}
+
 	// Initialize database connection
 	var db *persistence.PostgresDB
 	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN(), int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns))

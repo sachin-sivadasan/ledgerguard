@@ -52,6 +52,38 @@ half false, in the direction that makes the product better.**
 > a one-off proration as the permanent price. See `modalRecurringPriceCents`'s doc comment
 > for the full argument.
 
+> **F16b fixed 2027-01-01 — the chosen rule's own failure mode, above, is permanent for a
+> CHURNED store, not self-healing.** The higher-amount tiebreak heals only because a LIVE
+> store eventually bills its new price a second time and wins outright on frequency. A
+> store that downgraded, billed the new lower price exactly once, and then CANCELLED never
+> gets that third charge — the rebuild replays its entire history every sync
+> (deterministically), the 1-vs-1 tie never resolves, and `MRRCents()`/`BasePriceCents`
+> stay frozen at the stale pre-downgrade price forever, not for one cycle. That mattered
+> specifically for the Churn report, which publishes `MRRCents()` per churned store as "MRR
+> Lost", sorted by it.
+>
+> **The fix does not touch `modalRecurringPriceCents`, `MRRCents()` or `BasePriceCents` at
+> all** — CLAUDE.md §6 requires confirmation before altering core domain entities or
+> rebuild logic, and ~10 other consumers read those two (`subscription_detail_service.go`,
+> `export_service.go`, `chat/graphql/helpers.go`, `subscriptions_report_handler.go`,
+> `revenue_at_risk_handler.go`, …). Instead the Churn report (`handler/churn_handler.go`)
+> now derives its OWN figure for a churned store: it takes a `TransactionRepository`,
+> fetches the app's full transaction history once and groups it by domain in memory (one
+> query, the `store_handler.go:114` pattern — not a per-store query), then for each churned
+> store takes the amount of its most recent positive RECURRING transaction (the same
+> gross→net fallback modalRecurringPriceCents uses, non-positive amounts excluded, annual
+> normalized ÷12 like `MRRCents()`), falling back to `MRRCents()` only when no such
+> transaction exists at all.
+>
+> **This is a deliberate, permanent split, recorded so nobody "fixes" it back into one
+> number:** for a churned store that downgraded-then-cancelled within one billing cycle of
+> the downgrade, `MRRCents()` and the Churn report's "MRR lost" will disagree indefinitely.
+> `MRRCents()` answers "what plan were they on" (still the modal/plan price, by design, for
+> every OTHER consumer); the Churn report answers "what did we actually stop receiving."
+> Both are defensible answers to different questions — what was not defensible was one
+> number silently trying to answer both. See F16b in `docs/DERIVATION_FINDINGS.md` and
+> `churn_handler.go`'s `churnedMRRLostCents`/`lastRecurringChargeMRRCents`.
+
 > **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
 > *"What MRR means — the system disagrees with itself"* — resolves across this chain and
 > `ledger-rebuild.md`, not in a document of its own. The disagreement is recorded as F16 (base

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../core/utils/apps_gate.dart';
 import '../../models/webhook_model.dart';
 import '../../providers/apps_provider.dart';
 import '../../providers/events_provider.dart' show TimeRange;
@@ -20,7 +21,15 @@ class WebhooksScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasApps = context.watch<AppsProvider>().apps.isNotEmpty;
+    final appsProvider = context.watch<AppsProvider>();
+    final hasApps = appsProvider.apps.isNotEmpty;
+
+    final appsGate =
+        appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) {
+      return LgPage(title: 'Webhooks', child: appsGate);
+    }
+
     if (!hasApps) {
       return LgPage(
         title: 'Webhooks',

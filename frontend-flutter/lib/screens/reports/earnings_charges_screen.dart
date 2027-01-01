@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -96,6 +97,9 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
     // Cold deep-link: apps may still be loading (DataLoadingMixin fires loadData
     // once one is available). Show a spinner until then; a genuine no-apps account
     // gets a clear pointer back to the report.
+    final appsGate = appsOutageOrLoadingGate(apps, onRetry: apps.loadApps);
+    if (appsGate != null) return appsGate;
+
     if (apps.apps.isEmpty) {
       return apps.isLoading
           ? const Center(child: CircularProgressIndicator())

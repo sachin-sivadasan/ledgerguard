@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -81,6 +82,11 @@ class _ChurnScreenState extends State<ChurnScreen> with DataLoadingMixin {
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
+    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) {
+      return LgPage(title: 'Churn', child: appsGate);
+    }
+    
 
     if (!hasApps) {
       return LgPage(

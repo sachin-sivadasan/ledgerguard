@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 
 import '../../core/format/money.dart';
 import 'package:go_router/go_router.dart';
@@ -86,6 +87,9 @@ class _FeeAuditScreenState extends State<FeeAuditScreen> with DataLoadingMixin {
   @override
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) return _shell(appsGate);
+
     if (appsProvider.apps.isEmpty) {
       return _shell(
         LgEmptyState(

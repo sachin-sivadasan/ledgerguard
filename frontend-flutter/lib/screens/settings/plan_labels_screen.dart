@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
+import '../../core/utils/apps_gate.dart';
 import '../../providers/apps_provider.dart';
 import '../../providers/plan_label_provider.dart';
 import '../../services/plan_label_service.dart';
@@ -85,7 +86,13 @@ class _PlanLabelsScreenState extends State<PlanLabelsScreen>
 
   @override
   Widget build(BuildContext context) {
-    final apps = context.watch<AppsProvider>().apps;
+    final appsProvider = context.watch<AppsProvider>();
+    final apps = appsProvider.apps;
+
+    final appsGate =
+        appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) return _shell(appsGate);
+
     if (apps.isEmpty) {
       return _shell(LgEmptyState(
         icon: Icons.sell_outlined,

@@ -274,17 +274,59 @@ func TestHealthHandler_DatabaseConfiguredTrue_Unhealthy(t *testing.T) {
 	}
 }
 
-// TestHealthHandler_DatabaseConfiguredTrue_NilChecker pins F52 round 2: if
-// WithDatabaseConfigured(true) is ever called without a real DBChecker —
-// dbConfigured and h.db disagreeing, which nothing currently prevents from
-// being constructed — the original if/else-if chain had no final else, so
-// this combination matched neither branch and fell through to the
-// zero-value-initialised response: status "ok", database "not configured",
-// HTTP 200. That is the exact worst-case outcome F52 exists to prevent,
-// just relocated from Ping's nil-receiver panic into the wiring layer. The
-// handler must instead fail closed: degraded/503, never ok/200.
-func TestHealthHandler_DatabaseConfiguredTrue_NilChecker(t *testing.T) {
+// TestHealthHandler_DatabaseConfiguredTrue_UntypedNilChecker pins F52 round
+// 2: if WithDatabaseConfigured(true) is ever called without a real
+// DBChecker — dbConfigured and h.db disagreeing, which nothing currently
+// prevents from being constructed — the original if/else-if chain had no
+// final else, so this combination matched neither branch and fell through
+// to the zero-value-initialised response: status "ok", database "not
+// configured", HTTP 200. That is the exact worst-case outcome F52 exists to
+// prevent, just relocated from Ping's nil-receiver panic into the wiring
+// layer. The handler must instead fail closed: degraded/503, never ok/200.
+//
+// This is the UNTYPED-nil form of the inconsistent wiring (a plain `nil`
+// literal passed to NewHealthHandler) — the easy, harmless-looking case.
+// See TestHealthHandler_DatabaseConfiguredTrue_TypedNilChecker below for the
+// TYPED-nil form, which is the one this whole task is actually about and
+// which round 2's `h.db == nil` check alone did not catch.
+func TestHealthHandler_DatabaseConfiguredTrue_UntypedNilChecker(t *testing.T) {
 	handler := NewHealthHandler(nil).WithDatabaseConfigured(true)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	handler.Health(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status %d, got %d — an uninterpretable db state must never report 200", http.StatusServiceUnavailable, rec.Code)
+	}
+
+	var resp HealthResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if resp.Status != "degraded" {
+		t.Errorf("expected status 'degraded', got '%s' — must never fall through to 'ok'", resp.Status)
+	}
+	if resp.Database == "" || resp.Database == "connected" || resp.Database == "not configured" {
+		t.Errorf("expected a non-healthy database value, got '%s'", resp.Database)
+	}
+}
+
+// TestHealthHandler_DatabaseConfiguredTrue_TypedNilChecker pins F52 round 3:
+// the coordinator reproduced a panic against round 2's committed code with
+// exactly this construction — `var db *persistence.PostgresDB` (a TYPED nil
+// pointer) passed into NewHealthHandler, then WithDatabaseConfigured(true).
+// A typed nil stored in the DBChecker interface makes the interface itself
+// non-nil, so round 2's `h.db == nil` case silently failed to match, and
+// execution fell into the `h.db != nil` Ping case and panicked on the nil
+// receiver — the exact F52 bug, now reintroduced inside the inconsistent-
+// wiring guard meant to fix it. The handler must fail closed here exactly
+// as it does for the untyped-nil form above: degraded/503, never a panic
+// and never ok/200.
+func TestHealthHandler_DatabaseConfiguredTrue_TypedNilChecker(t *testing.T) {
+	var db *persistence.PostgresDB // typed nil, not an untyped nil interface
+
+	handler := NewHealthHandler(db).WithDatabaseConfigured(true)
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	rec := httptest.NewRecorder()

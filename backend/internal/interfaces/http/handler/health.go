@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"time"
 
 	"go.uber.org/zap"
@@ -73,6 +74,24 @@ func (h *HealthHandler) WithDatabaseConfigured(ok bool) *HealthHandler {
 	return h
 }
 
+// isNilChecker reports whether db is unusable as a DBChecker: either a
+// plain nil interface (nobody supplied one), or a non-nil interface wrapping
+// a nil pointer — the F52 trap. A typed nil such as a
+// `(*persistence.PostgresDB)(nil)` stored in a DBChecker makes the interface
+// itself non-nil, so a plain `db == nil` comparison misses it and a plain
+// `db != nil` comparison wrongly treats it as usable, letting Ping run on a
+// nil receiver. This is the ONE place in this file that decides what "no
+// usable checker" means; every nil-ness check on h.db below goes through it
+// rather than re-deriving its own comparison, which is exactly how round 2's
+// `h.db == nil` case failed to catch a typed nil.
+func isNilChecker(db DBChecker) bool {
+	if db == nil {
+		return true
+	}
+	v := reflect.ValueOf(db)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
+
 type HealthResponse struct {
 	Status   string `json:"status"`
 	Database string `json:"database"`
@@ -104,13 +123,16 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 		resp.Database = "unreachable"
 		statusCode = http.StatusServiceUnavailable
 
-	case h.dbReported && h.dbConfigured && h.db == nil:
+	case h.dbReported && h.dbConfigured && isNilChecker(h.db):
 		// Inconsistent wiring: told us a database WAS configured, but no
-		// DBChecker is actually present. Nothing enforces that dbConfigured
-		// and h.db agree — a future call site could decouple "we intend to
-		// have a database" from "we actually got a working pointer" — so
-		// this combination must fail closed rather than fall through to the
-		// next case (h.db == nil skips Ping) and then to an unguarded
+		// usable DBChecker is actually present — including the typed-nil
+		// form (F52 round 3): isNilChecker, not a bare h.db == nil, is what
+		// catches a (*persistence.PostgresDB)(nil) here. Nothing enforces
+		// that dbConfigured and h.db agree — a future call site could
+		// decouple "we intend to have a database" from "we actually got a
+		// working pointer" — so this combination must fail closed rather
+		// than fall through to the Ping case below (which a bare h.db != nil
+		// would wrongly enter for a typed nil) and then to an unguarded
 		// default: that is the 200-while-everything-is-broken outcome F52
 		// exists to prevent, just moved from Ping's nil receiver into the
 		// wiring layer instead of being eliminated.
@@ -119,7 +141,7 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 		resp.Database = "unreachable"
 		statusCode = http.StatusServiceUnavailable
 
-	case h.db != nil:
+	case !isNilChecker(h.db):
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 
@@ -174,8 +196,11 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 
 	default:
 		// Nobody told us about a database at all: WithDatabaseConfigured was
-		// never called and h.db is a genuinely nil interface (not a typed
-		// nil). This is "no database configured", not "configured and
+		// never called and isNilChecker(h.db) is true (ordinarily a
+		// genuinely nil interface; main.go never exercises the typed-nil
+		// form without also calling the setter, but isNilChecker catches
+		// that combination here too rather than silently misreporting it).
+		// This is "no database configured", not "configured and
 		// unreachable" — the pre-F52 compatibility case existing
 		// deployments and monitors depend on.
 		resp.Status = "ok"

@@ -117,18 +117,25 @@ func run() error {
 	// for a blank DB password, missing Firebase credentials, missing Shopify
 	// OAuth secrets, and a missing/short encryption master key — but nothing
 	// ever called it, so a misconfigured operator saw a silent boot and a
-	// confusing failure downstream instead. Logged at Error, not refused:
-	// ADR-068 deliberately keeps the process bootable without a database (or
-	// with other critical config missing) so an operator can still reach
-	// /health and the Revenue API on a host where Postgres is down; turning
-	// any of these into a log.Fatalf would reproduce the exact boot loop
-	// ADR-068 chose against. Placed after logging.Init (so zap.L() actually
-	// writes somewhere) and before the database connect below, so these are
-	// the first things an operator sees if something is missing.
+	// confusing failure downstream instead. Never refused: ADR-068
+	// deliberately keeps the process bootable without a database (or with
+	// other critical config missing) so an operator can still reach /health
+	// and the Revenue API on a host where Postgres is down; turning any of
+	// these into a log.Fatalf would reproduce the exact boot loop ADR-068
+	// chose against. Placed after logging.Init (so zap.L() actually writes
+	// somewhere) and before the database connect below, so these are the
+	// first things an operator sees if something is missing.
+	//
+	// Severity (logConfigWarning, below) tracks warning.IsCritical()
+	// (config.go's single criticalConfigFields list), not a blanket Error: a
+	// dev box with no Shopify OAuth creds is a healthy configuration, and
+	// logging it at Error on every boot would train operators to scroll past
+	// Error lines — recreating, with extra noise, the exact silence this
+	// task exists to remove. Only database.password /
+	// firebase.credentials_file / encryption.master_key are critical enough
+	// for Error; everything else is Warn.
 	for _, warning := range cfg.Validate() {
-		zap.L().Error("configuration warning",
-			zap.String("field", warning.Field),
-			zap.String("message", warning.Message))
+		logConfigWarning(warning)
 	}
 
 	// Initialize database connection
@@ -413,10 +420,7 @@ func run() error {
 	// correct. redisClient == nil (ROLE=all / local dev / no Redis
 	// configured) keeps the legacy behavior.
 	if redisClient != nil {
-		burst := int(cfg.Shopify.RateLimitRPS)
-		if burst < 1 {
-			burst = 1
-		}
+		burst := max(int(cfg.Shopify.RateLimitRPS), 1)
 		partnerClientOpts = append(partnerClientOpts, external.WithPartnerRateLimiter(
 			external.NewRedisRateLimiter(redisClient, cfg.Shopify.RateLimitRPS, burst,
 				external.WithRedisRateLimiterMetric(metricsRegistry.RateLimitWaitSeconds),
@@ -1774,4 +1778,25 @@ func run() error {
 
 	zap.L().Info("Server stopped")
 	return nil
+}
+
+// logConfigWarning logs a single config.ValidationWarning at the severity
+// its field's criticality warrants: Error for a field in config.go's
+// criticalConfigFields (database.password, firebase.credentials_file,
+// encryption.master_key — a misconfiguration worth an operator's
+// attention), Warn for everything else (e.g. missing Shopify OAuth creds on
+// a dev box, which is a healthy configuration, not a broken one). Extracted
+// from the loop in run() so boot_validation_test.go can assert on the
+// chosen level directly via zaptest/observer, without needing to drive all
+// of run() to exercise it.
+func logConfigWarning(warning config.ValidationWarning) {
+	fields := []zap.Field{
+		zap.String("field", warning.Field),
+		zap.String("message", warning.Message),
+	}
+	if warning.IsCritical() {
+		zap.L().Error("configuration warning", fields...)
+	} else {
+		zap.L().Warn("configuration warning", fields...)
+	}
 }

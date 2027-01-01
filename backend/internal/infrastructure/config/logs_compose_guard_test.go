@@ -124,10 +124,10 @@ func loopbackHostIP(spec string) (string, bool) {
 	return parts[0], true
 }
 
-// splitPortSpec splits on ":" from the right isn't needed here because
-// none of this file's port specs contain IPv6 host addresses (which would
-// need bracket-aware splitting) — a plain strings.Split is sufficient and
-// avoids pulling in net/netip for a format this file never uses.
+// splitPortSpec splits a port spec on ":". Splitting from the right is not
+// needed here because none of this file's port specs contain IPv6 host
+// addresses (which would need bracket-aware splitting) — a plain split is
+// sufficient and avoids pulling in net/netip for a format this file never uses.
 func splitPortSpec(spec string) []string {
 	var parts []string
 	cur := ""

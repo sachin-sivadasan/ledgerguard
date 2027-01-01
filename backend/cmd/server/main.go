@@ -142,7 +142,15 @@ func run() error {
 	var db *persistence.PostgresDB
 	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN(), int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns))
 	if err != nil {
-		zap.L().Warn("failed to connect to database", zap.Error(err))
+		// I2 (final review): this is the exact branch that sets db = nil
+		// below, which healthHandler.WithDatabaseConfigured(db != nil)
+		// downstream turns into /health reporting 503 "degraded" (Task 4).
+		// It must log at Error, not Warn, so the log and /health agree: an
+		// operator grepping logs for Error on a host /health already
+		// reports degraded must find this line, not a whisper underneath
+		// it. See TestDBConnectFailureLogsAtErrorLikeHealthDegrades in
+		// boot_validation_test.go for the guard pinning this.
+		zap.L().Error("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")
 		// ADR-068: the schema guard below never runs on this path — there is
 		// no DB to run it against. That is not a silent bypass of the guard;

@@ -120,9 +120,24 @@ func (r *PostgresWebhookDeliveryRepository) FindByAppID(ctx context.Context, app
 
 // DeleteOlderThan prunes delivered rows past the retention window. Same
 // signature as processed_webhook_repository.go's DeleteOlderThan, so it
-// registers as a NamedAuditPruner alongside it — webhook_deliveries has no
-// "audit" in its name, so the table-name guard that normally discovers prune
-// targets does not find it on its own.
+// registers as a NamedAuditPruner alongside it.
+//
+// Registration is NOT optional and NOT on trust:
+// TestEveryTableIsEitherPrunedOrExemptWithAReason
+// (audit_retention_coverage_test.go) discovers EVERY table created by a
+// migration and fails unless each one is either a registered pruner in
+// main.go or listed in retentionExempt with a reason. An earlier version of
+// that guard matched table names containing "audit", which is why
+// processed_webhooks once grew unbounded unseen; it was widened precisely so
+// a table like this one cannot escape by being named something else. It reads
+// main.go as a parsed AST, so commenting the registration out or rewiring
+// Prune to a no-op closure does not satisfy it.
+//
+// Retention length is AUDIT_RETENTION_DAYS, shared with the audit tables.
+// Its default is 0 = keep forever (config.go AuditConfig) and deploy/cohost
+// sets 180. Webhook volume is far higher than audit volume, so a host that
+// leaves the variable unset grows this table without bound — the co-hosted
+// box's disk is shared with another tenant's production.
 func (r *PostgresWebhookDeliveryRepository) DeleteOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
 	tag, err := r.pool.Exec(ctx, `DELETE FROM webhook_deliveries WHERE received_at < $1`, cutoff)
 	if err != nil {

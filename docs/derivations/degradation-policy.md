@@ -679,9 +679,11 @@ trust. Backend cites are unaffected and remain file:line.
 
 ㉓ WANT: a screen picks the right one of the three failure widgets
         └─ need: an ordering, since more than one condition can hold at once
-           ⟹ ADD: one shared gate, appsOutageOrLoadingGate(appsProvider), called FIRST in
-                  each screen's build() and returning non-null only when the apps fetch
-                  itself failed or is in flight
+           ⟹ ADD: one shared gate, appsOutageOrLoadingGate(appsProvider, orgProvider), called
+                  FIRST in
+                  each screen's build() and returning non-null when the ORG fetch or the
+                  apps fetch failed or is in flight — org first, because the apps fetch is
+                  downstream of it and never runs at all when the org load fails
                   frontend-flutter/lib/core/utils/apps_gate.dart, func
                   appsOutageOrLoadingGate · churn_screen.dart, the appsGate call at the
                   top of build() and the LgEmptyState / isServiceUnavailable / LgErrorState
@@ -695,12 +697,38 @@ trust. Backend cites are unaffected and remain file:line.
                     screens now call the shared gate before their own empty check, so the
                     first question is "did the apps fetch fail?" and not "is the apps list
                     empty?".
-                  ⚠ The ordering is still a convention rather than a type. What enforces it
-                    now is a discovering guard test, not a base class or a lint:
-                    error_before_empty_test.dart walks the screens, requires the gate call
-                    and the render site to share an enclosing method (brace-matched, with
-                    strings and comments lexed out first) and fails naming the file.
-                  ⚠ STILL OPEN, and ordering alone cannot close it. The gate fires on
+                  ⚠ The ordering is still a convention rather than a type, and as of
+                    2027-01-01 the thing enforcing it is a TEST THAT RENDERS, not one that
+                    reads source. error_before_empty_test.dart remains a discovering
+                    presence check — it walks the screens and fails naming any that renders
+                    the onboarding empty state without calling the gate in the same method
+                    — but it deliberately no longer claims the gate's RESULT is rendered.
+                    Six successive versions of that claim each passed a probe that dropped
+                    the gate (line-position; then control flow; then braces inside string
+                    literals; then a commented-out call; then a call whose result was
+                    computed and discarded while the onboarding return below it satisfied
+                    the check). Hand-parsing Dart source was not converging, so the claim
+                    was narrowed to what it can support and the real protection moved to
+                    apps_gate_archetype_org_failure_test.dart, which pumps one screen per
+                    archetype with a failing OrganizationProvider and asserts the
+                    onboarding copy is ABSENT. A test that runs the widget cannot be
+                    defeated by a formatter, a comment or a brace in a string.
+                  ⚠ CHANGED AGAIN 2027-01-01 (third pass, d85a3d8 + ae88338). The
+                    PERMANENT half below is now FIXED and the text after this note is kept
+                    as the record of what it was. Two things changed: the gate takes
+                    orgProvider and consults org.isServiceUnavailable / .error / .isLoading
+                    BEFORE the apps-level checks; and OrganizationService.listOrganizations
+                    and .getOrganization no longer swallow non-503 DioExceptions into []
+                    and null respectively — that swallow was the root cause, turning the
+                    no-database boot's 404 into "this account has zero organizations"
+                    before the signal ever reached the provider, where no gate could have
+                    recovered it. WHAT REMAINS OPEN is only the narrow case: the client
+                    still has no "not asked yet" state, so between a screen's first frame
+                    and its load settling, apps == [] with no error and no loading is
+                    indistinguishable from an empty account. With the org signal now
+                    flowing that window is about one frame on self-loading screens rather
+                    than a whole session on 23 of them.
+                  ⚠ WAS (until 2027-01-01): STILL OPEN, and ordering alone cannot close it. The gate fires on
                     apps == [] AND error == null AND isLoading == false, which is also the
                     state before loadApps() has EVER run — the client has no "not asked
                     yet" state. apps_screen.dart SELF-loads from its initState via

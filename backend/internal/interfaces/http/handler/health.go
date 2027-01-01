@@ -31,6 +31,12 @@ type HealthHandler struct {
 	// existing deployment's health check does not change meaning on upgrade.
 	authReported   bool
 	authConfigured bool
+
+	// dbReported is set once WithDatabaseConfigured has been called; handlers
+	// built without it (e.g. the existing tests that pass a DBChecker or a
+	// literal nil directly) keep the previous response shape exactly.
+	dbReported   bool
+	dbConfigured bool
 }
 
 // WithAuthConfigured tells the health check whether Firebase auth came up.
@@ -45,6 +51,25 @@ type HealthHandler struct {
 func (h *HealthHandler) WithAuthConfigured(ok bool) *HealthHandler {
 	h.authReported = true
 	h.authConfigured = ok
+	return h
+}
+
+// WithDatabaseConfigured tells the health check whether database
+// construction actually produced a usable connection pool.
+//
+// main.go passes its `*persistence.PostgresDB` straight into NewHealthHandler
+// even when that pointer is nil (the unparseable-DSN boot path) — a typed nil
+// pointer stored in the DBChecker interface makes the interface itself
+// non-nil, so Health's old `h.db != nil` check was true and Ping ran on a
+// nil receiver (F52). Rather than guard Ping itself — which would have
+// nowhere to report "unreachable" from except returning nil, i.e. reporting
+// the database healthy — Health now checks dbReported/dbConfigured *before*
+// ever touching h.db, so a configured-but-absent database short-circuits
+// around Ping (and the nil receiver) entirely. We report it the same way
+// WithAuthConfigured does for "not configured": degraded, not silently ok.
+func (h *HealthHandler) WithDatabaseConfigured(ok bool) *HealthHandler {
+	h.dbReported = true
+	h.dbConfigured = ok
 	return h
 }
 
@@ -66,7 +91,11 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 	}
 	statusCode := http.StatusOK
 
-	if h.db != nil {
+	if h.dbReported && !h.dbConfigured {
+		resp.Status = "degraded"
+		resp.Database = "unreachable"
+		statusCode = http.StatusServiceUnavailable
+	} else if h.db != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 

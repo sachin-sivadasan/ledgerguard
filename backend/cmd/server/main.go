@@ -382,7 +382,13 @@ func run() error {
 	}
 
 	// Initialize handlers
-	healthHandler := handler.NewHealthHandler(db)
+	// F52: db is a typed *persistence.PostgresDB, possibly nil on the
+	// unparseable-DSN boot path above. Passed straight into NewHealthHandler,
+	// a nil pointer still makes the DBChecker interface non-nil, so Health's
+	// h.db != nil check would be true and Ping would run on a nil receiver.
+	// WithDatabaseConfigured clears that back to a real nil and reports
+	// accordingly — see its doc comment in health.go.
+	healthHandler := handler.NewHealthHandler(db).WithDatabaseConfigured(db != nil)
 	meHandler := handler.NewMeHandler(handler.SessionPolicy{
 		IdleTimeoutMinutes: cfg.Session.IdleTimeoutMinutes,
 		WarnBeforeSeconds:  cfg.Session.WarnBeforeSeconds,

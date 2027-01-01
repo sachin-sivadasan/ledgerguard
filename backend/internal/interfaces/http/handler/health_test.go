@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/persistence"
@@ -142,6 +143,55 @@ func TestHealthHandler_SchemaNotApplied(t *testing.T) {
 	}
 }
 
+// TestHealthHandler_TypedNilDB pins F52: main.go stores a typed
+// *persistence.PostgresDB in the DBChecker interface even when that pointer
+// is nil (the unparseable-DSN boot path). A typed nil in an interface makes
+// the interface itself non-nil, so without WithDatabaseConfigured, Health's
+// `h.db != nil` check is true and Ping runs on a nil receiver, panicking.
+// This constructs the handler exactly as main.go's fixed call site does —
+// NewHealthHandler(db).WithDatabaseConfigured(db != nil) — and asserts the
+// unreachable-database response: degraded, 503, nothing internal leaked.
+func TestHealthHandler_TypedNilDB(t *testing.T) {
+	var db *persistence.PostgresDB // nil, as when NewPostgresDB fails to construct
+
+	handler := NewHealthHandler(db).WithDatabaseConfigured(db != nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+
+	handler.Health(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected status %d, got %d", http.StatusServiceUnavailable, rec.Code)
+	}
+
+	var resp HealthResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	if resp.Status != "degraded" {
+		t.Errorf("expected status 'degraded', got '%s'", resp.Status)
+	}
+
+	if resp.Database == "" || resp.Database == "connected" || resp.Database == "not configured" {
+		t.Errorf("expected a non-healthy database value, got '%s'", resp.Database)
+	}
+
+	body := rec.Body.String()
+	lowerBody := strings.ToLower(body)
+	for _, leak := range []string{"pgx", "dsn", "password", "localhost", ".go:"} {
+		if strings.Contains(lowerBody, leak) {
+			t.Errorf("response body leaked internal detail %q: %s", leak, body)
+		}
+	}
+}
+
+// TestHealthHandler_NilDB covers the other nil case: an untyped nil passed
+// directly (what the existing test predates WithDatabaseConfigured with, and
+// still a valid scenario — e.g. a caller that never had a database to
+// configure at all). This is a genuinely nil interface, takes the
+// h.db != nil == false branch directly, and never reaches Ping.
 func TestHealthHandler_NilDB(t *testing.T) {
 	handler := NewHealthHandler(nil)
 

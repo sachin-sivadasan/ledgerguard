@@ -526,10 +526,30 @@ func (d *DatabaseConfig) DSN() string {
 	)
 }
 
+// criticalConfigFields is the single list of config fields whose absence is
+// critical (vs. merely worth a Warn) — the ONE list of critical fields in
+// this package. Both ValidationWarning.IsCritical (which the boot-time log
+// in cmd/server/main.go uses to pick Error vs Warn) and HasCriticalWarnings
+// read this same var, so there is no second list to drift out of sync with
+// it.
+var criticalConfigFields = map[string]bool{
+	"database.password":         true,
+	"firebase.credentials_file": true,
+	"encryption.master_key":     true,
+}
+
 // ValidationWarning represents a configuration validation warning
 type ValidationWarning struct {
 	Field   string
 	Message string
+}
+
+// IsCritical reports whether this warning is for a field in
+// criticalConfigFields — i.e. whether its absence should be treated as an
+// operational error rather than a merely-worth-noting gap (e.g. a dev box
+// with no Shopify OAuth creds is a healthy configuration, not a broken one).
+func (w ValidationWarning) IsCritical() bool {
+	return criticalConfigFields[w.Field]
 }
 
 // Validate checks the configuration and returns warnings for missing critical values.
@@ -585,14 +605,8 @@ func (c *Config) Validate() []ValidationWarning {
 
 // HasCriticalWarnings returns true if any validation warning is for a critical field
 func (c *Config) HasCriticalWarnings() bool {
-	criticalFields := map[string]bool{
-		"database.password":         true,
-		"firebase.credentials_file": true,
-		"encryption.master_key":     true,
-	}
-
 	for _, w := range c.Validate() {
-		if criticalFields[w.Field] {
+		if w.IsCritical() {
 			return true
 		}
 	}

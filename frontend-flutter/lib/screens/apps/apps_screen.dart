@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../core/utils/apps_gate.dart';
 import '../../core/utils/sync_time_label.dart';
 import 'package:provider/provider.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/sync_status_provider.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_spacing.dart';
@@ -41,6 +43,13 @@ class _AppsScreenState extends State<AppsScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AppsProvider>();
+    final orgProvider = context.watch<OrganizationProvider>();
+
+    final appsGate =
+        appsOutageOrLoadingGate(provider, orgProvider, onRetry: provider.loadApps);
+    if (appsGate != null) {
+      return LgPage(title: 'Apps', child: appsGate);
+    }
 
     if (provider.apps.isEmpty) {
       return LgPage(

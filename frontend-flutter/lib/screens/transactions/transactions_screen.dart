@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../models/transaction_model.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/transaction_provider.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_spacing.dart';
@@ -35,6 +37,12 @@ class _TransactionsScreenState extends State<TransactionsScreen>
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) {
+      return LgPage(title: 'Transactions', child: appsGate);
+    }
+
 
     if (!hasApps) {
       return LgPage(

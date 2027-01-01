@@ -1,10 +1,12 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/churn_provider.dart';
 import '../../services/churn_service.dart';
 import '../../theme/app_colors.dart';
@@ -93,6 +95,10 @@ class _ChurnStoresScreenState extends State<ChurnStoresScreen>
   }
 
   Widget _buildBody(AppsProvider apps) {
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(apps, orgProvider, onRetry: apps.loadApps);
+    if (appsGate != null) return appsGate;
+
     if (apps.apps.isEmpty) {
       return apps.isLoading
           ? const Center(child: CircularProgressIndicator())

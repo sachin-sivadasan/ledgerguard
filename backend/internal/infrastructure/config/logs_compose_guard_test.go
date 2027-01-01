@@ -22,7 +22,17 @@ const logsComposeFilePath = "../../../../docker-compose.logs.yml"
 // form). This file uses the short string form ("127.0.0.1:9200:9200"), so
 // that is the only shape this guard needs to parse.
 type logsComposeService struct {
-	Ports []string `yaml:"ports"`
+	Ports   []string            `yaml:"ports"`
+	Logging *logsComposeLogging `yaml:"logging"`
+}
+
+// logsComposeLogging is the map form of a service's `logging:` key — same
+// shape as composeLogging in deploy_guard_test.go, kept as its own type in
+// this file rather than shared, because logsComposeService is this file's
+// own narrow parser (see its comment) and not deploy_guard_test.go's.
+type logsComposeLogging struct {
+	Driver  string            `yaml:"driver"`
+	Options map[string]string `yaml:"options"`
 }
 
 type logsComposeFile struct {
@@ -114,10 +124,10 @@ func loopbackHostIP(spec string) (string, bool) {
 	return parts[0], true
 }
 
-// splitPortSpec splits on ":" from the right isn't needed here because
-// none of this file's port specs contain IPv6 host addresses (which would
-// need bracket-aware splitting) — a plain strings.Split is sufficient and
-// avoids pulling in net/netip for a format this file never uses.
+// splitPortSpec splits a port spec on ":". Splitting from the right is not
+// needed here because none of this file's port specs contain IPv6 host
+// addresses (which would need bracket-aware splitting) — a plain split is
+// sufficient and avoids pulling in net/netip for a format this file never uses.
 func splitPortSpec(spec string) []string {
 	var parts []string
 	cur := ""
@@ -131,6 +141,41 @@ func splitPortSpec(spec string) []string {
 	}
 	parts = append(parts, cur)
 	return parts
+}
+
+// TestEveryLogsComposeServiceBoundsItsLogs guards the same gap as
+// TestEveryComposeServiceBoundsItsLogs in deploy_guard_test.go (Task 2,
+// F45), applied to this file: Docker's default json-file driver has no
+// size cap, and Elasticsearch in particular is exactly the kind of service
+// that can write a lot very fast (bulk indexing errors, GC logging) if
+// something upstream misbehaves. This file is a local-only rehearsal, not
+// the shared Hetzner box, but it is still meant to mirror
+// docs/LOGS_MCP_SETUP.md's eventual production config, and an unbounded
+// log here would go uncaught until it was copied onto the shared box.
+func TestEveryLogsComposeServiceBoundsItsLogs(t *testing.T) {
+	services := loadLogsComposeServices(t)
+
+	for name, svc := range services {
+		if svc.Logging == nil {
+			t.Errorf("service %q has no logging: block; Docker's default json-file driver "+
+				"is unbounded and can fill the disk", name)
+			continue
+		}
+		if svc.Logging.Driver != "json-file" {
+			t.Errorf("service %q sets logging.driver=%q, not \"json-file\" — "+
+				"max-size/max-file below are json-file-specific options", name, svc.Logging.Driver)
+			continue
+		}
+		if svc.Logging.Options["max-size"] == "" {
+			t.Errorf("service %q declares logging: but no options.max-size; "+
+				"json-file rotates on size, so without it there is still no cap", name)
+		}
+		if svc.Logging.Options["max-file"] == "" {
+			t.Errorf("service %q declares logging: but no options.max-file; "+
+				"without it Docker keeps only the single current file (no history) rather "+
+				"than rotating, which is a deliberate choice this repo has not made", name)
+		}
+	}
 }
 
 // TestLogsComposeServicesAreProfileGated guards the "opt-in" invariant the

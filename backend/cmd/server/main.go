@@ -113,11 +113,44 @@ func run() error {
 
 	zap.L().Info("process role", zap.String("role", string(role)))
 
+	// F55: Validate() has existed since before this file did, with warnings
+	// for a blank DB password, missing Firebase credentials, missing Shopify
+	// OAuth secrets, and a missing/short encryption master key — but nothing
+	// ever called it, so a misconfigured operator saw a silent boot and a
+	// confusing failure downstream instead. Never refused: ADR-068
+	// deliberately keeps the process bootable without a database (or with
+	// other critical config missing) so an operator can still reach /health
+	// and the Revenue API on a host where Postgres is down; turning any of
+	// these into a log.Fatalf would reproduce the exact boot loop ADR-068
+	// chose against. Placed after logging.Init (so zap.L() actually writes
+	// somewhere) and before the database connect below, so these are the
+	// first things an operator sees if something is missing.
+	//
+	// Severity (logConfigWarning, below) tracks warning.IsCritical()
+	// (config.go's single criticalConfigFields list), not a blanket Error: a
+	// dev box with no Shopify OAuth creds is a healthy configuration, and
+	// logging it at Error on every boot would train operators to scroll past
+	// Error lines — recreating, with extra noise, the exact silence this
+	// task exists to remove. Only database.password /
+	// firebase.credentials_file / encryption.master_key are critical enough
+	// for Error; everything else is Warn.
+	for _, warning := range cfg.Validate() {
+		logConfigWarning(warning)
+	}
+
 	// Initialize database connection
 	var db *persistence.PostgresDB
 	db, err = persistence.NewPostgresDB(ctx, cfg.Database.DSN(), int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns))
 	if err != nil {
-		zap.L().Warn("failed to connect to database", zap.Error(err))
+		// I2 (final review): this is the exact branch that sets db = nil
+		// below, which healthHandler.WithDatabaseConfigured(db != nil)
+		// downstream turns into /health reporting 503 "degraded" (Task 4).
+		// It must log at Error, not Warn, so the log and /health agree: an
+		// operator grepping logs for Error on a host /health already
+		// reports degraded must find this line, not a whisper underneath
+		// it. See TestDBConnectFailureLogsAtErrorLikeHealthDegrades in
+		// boot_validation_test.go for the guard pinning this.
+		zap.L().Error("failed to connect to database", zap.Error(err))
 		zap.L().Info("Server will start without database connection")
 		// ADR-068: the schema guard below never runs on this path — there is
 		// no DB to run it against. That is not a silent bypass of the guard;
@@ -357,7 +390,16 @@ func run() error {
 	}
 
 	// Initialize handlers
-	healthHandler := handler.NewHealthHandler(db)
+	// F52: db is a typed *persistence.PostgresDB, possibly nil on the
+	// unparseable-DSN boot path above. Passed straight into NewHealthHandler,
+	// a nil pointer still makes the DBChecker interface non-nil, so Health's
+	// old h.db != nil check was true and Ping ran on a nil receiver.
+	// WithDatabaseConfigured(db != nil) doesn't clear anything — it tells
+	// Health to check dbReported/dbConfigured before ever touching h.db, so
+	// a configured-but-absent database short-circuits around Ping (and the
+	// nil receiver) entirely and reports degraded instead. See its doc
+	// comment in health.go.
+	healthHandler := handler.NewHealthHandler(db).WithDatabaseConfigured(db != nil)
 	meHandler := handler.NewMeHandler(handler.SessionPolicy{
 		IdleTimeoutMinutes: cfg.Session.IdleTimeoutMinutes,
 		WarnBeforeSeconds:  cfg.Session.WarnBeforeSeconds,
@@ -395,10 +437,7 @@ func run() error {
 	// correct. redisClient == nil (ROLE=all / local dev / no Redis
 	// configured) keeps the legacy behavior.
 	if redisClient != nil {
-		burst := int(cfg.Shopify.RateLimitRPS)
-		if burst < 1 {
-			burst = 1
-		}
+		burst := max(int(cfg.Shopify.RateLimitRPS), 1)
 		partnerClientOpts = append(partnerClientOpts, external.WithPartnerRateLimiter(
 			external.NewRedisRateLimiter(redisClient, cfg.Shopify.RateLimitRPS, burst,
 				external.WithRedisRateLimiterMetric(metricsRegistry.RateLimitWaitSeconds),
@@ -1756,4 +1795,25 @@ func run() error {
 
 	zap.L().Info("Server stopped")
 	return nil
+}
+
+// logConfigWarning logs a single config.ValidationWarning at the severity
+// its field's criticality warrants: Error for a field in config.go's
+// criticalConfigFields (database.password, firebase.credentials_file,
+// encryption.master_key — a misconfiguration worth an operator's
+// attention), Warn for everything else (e.g. missing Shopify OAuth creds on
+// a dev box, which is a healthy configuration, not a broken one). Extracted
+// from the loop in run() so boot_validation_test.go can assert on the
+// chosen level directly via zaptest/observer, without needing to drive all
+// of run() to exercise it.
+func logConfigWarning(warning config.ValidationWarning) {
+	fields := []zap.Field{
+		zap.String("field", warning.Field),
+		zap.String("message", warning.Message),
+	}
+	if warning.IsCritical() {
+		zap.L().Error("configuration warning", fields...)
+	} else {
+		zap.L().Warn("configuration warning", fields...)
+	}
 }

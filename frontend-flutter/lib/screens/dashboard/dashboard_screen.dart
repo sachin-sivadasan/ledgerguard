@@ -5,6 +5,7 @@ import '../../core/format/money.dart';
 import 'package:provider/provider.dart';
 import '../../core/dashboard_registry.dart';
 import '../../core/mixins/data_loading_mixin.dart';
+import '../../core/utils/apps_gate.dart';
 import '../../providers/apps_provider.dart';
 import '../../providers/dashboard_provider.dart';
 import '../../providers/earnings_provider.dart';
@@ -66,6 +67,17 @@ class _DashboardScreenState extends State<DashboardScreen>
     final theme = Theme.of(context);
     final showAppFilter = appsList.length > 1;
     final activeWidgets = dp.secondaryWidgets;
+
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate =
+        appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) {
+      return LgPage(
+        title: 'Dashboard',
+        subtitle: 'Revenue intelligence overview',
+        child: appsGate,
+      );
+    }
 
     if (!hasApps) {
       return LgPage(

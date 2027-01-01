@@ -79,6 +79,18 @@ type composeService struct {
 	// dependency" — the guard this struct serves needs the condition, which
 	// only the long form carries.
 	DependsOn map[string]composeDependsOnEntry `yaml:"depends_on"`
+	// Logging is nil for a service with no `logging:` block at all, which
+	// leaves Docker's default json-file driver unbounded — the exact gap
+	// TestEveryComposeServiceBoundsItsLogs exists to catch.
+	Logging *composeLogging `yaml:"logging"`
+}
+
+// composeLogging is the map form of a service's `logging:` key. Only
+// json-file's two rotation options are modeled — the only driver and
+// options any of these compose files use.
+type composeLogging struct {
+	Driver  string            `yaml:"driver"`
+	Options map[string]string `yaml:"options"`
 }
 
 // composeBuild is the map form of a service's `build:` key.
@@ -136,6 +148,56 @@ func TestEveryComposeServiceDeclaresAStopGracePeriod(t *testing.T) {
 		if svc.StopGracePeriod == "" {
 			t.Errorf("service %q has no stop_grace_period; Docker will SIGKILL at 10s", name)
 		}
+	}
+}
+
+// TestEveryComposeServiceBoundsItsLogs guards against Docker's default
+// json-file log driver, which has no size cap at all: a chatty container
+// (or one wedged in a crash-restart loop writing the same error every
+// second) can grow its log file without bound. On
+// deploy/cohost/docker-compose.cohost.yml that disk is SHARED with another
+// tenant's production (checkoutmate) — a LedgerGuard container filling it
+// takes checkoutmate down too, not just LedgerGuard (F45).
+//
+// Modeled on TestEveryComposeServiceDeclaresAStopGracePeriod immediately
+// above: enumerate every service the file declares (loadComposeServices
+// already t.Fatalf's on an empty set) and require each one to bound its
+// own logs, rather than trusting an operator-set Docker daemon default
+// that this repo cannot see or verify (see both compose files' header
+// comments on that point).
+func TestEveryComposeServiceBoundsItsLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"cohost", composeFilePath},
+		{"local", localComposeFilePath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := loadComposeServices(t, tc.path)
+
+			for name, svc := range services {
+				if svc.Logging == nil {
+					t.Errorf("service %q has no logging: block; Docker's default json-file driver "+
+						"is unbounded and can fill the disk", name)
+					continue
+				}
+				if svc.Logging.Driver != "json-file" {
+					t.Errorf("service %q sets logging.driver=%q, not \"json-file\" — "+
+						"max-size/max-file below are json-file-specific options", name, svc.Logging.Driver)
+					continue
+				}
+				if svc.Logging.Options["max-size"] == "" {
+					t.Errorf("service %q declares logging: but no options.max-size; "+
+						"json-file rotates on size, so without it there is still no cap", name)
+				}
+				if svc.Logging.Options["max-file"] == "" {
+					t.Errorf("service %q declares logging: but no options.max-file; "+
+						"without it Docker keeps only the single current file (no history) rather "+
+						"than rotating, which is a deliberate choice this repo has not made", name)
+				}
+			}
+		})
 	}
 }
 

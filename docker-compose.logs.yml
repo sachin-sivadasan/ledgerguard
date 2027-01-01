@@ -50,8 +50,23 @@
 #
 # Vector gets no mem_limit: it is a thin log-shipping process (no JVM, no
 # in-memory index) and has never been the resource concern in either plan.
+#
+# Log rotation (Task 2, F45). Neither service here is on the shared
+# Hetzner box yet (this file is the local-only rehearsal), but Elasticsearch
+# especially can write a lot of its own log very fast under a bulk-index
+# error storm or GC pressure, ironic for a logging stack to be the thing
+# that fills the disk. Both services get the same
+#   logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
+# as docker-compose.yml and docker-compose.cohost.yml, for the same reason
+# given there — kept uniform rather than re-derived per file, and small
+# enough (30MB/service) to not matter either way on a laptop.
 services:
   elasticsearch:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Pinned to match docs/LOGS_MCP_SETUP.md Phase 1 exactly (8.x line) —
     # same image the Hetzner rehearsal will use, so nothing here needs
     # re-deriving when this gets copied to the server.
@@ -102,6 +117,11 @@ services:
       - logs
 
   vector:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Same line the Hetzner doc pins (0.41.x) — picking a different Vector
     # version for the rehearsal than the eventual server copy would make
     # the "verify docker_logs matching against the pinned version" step

@@ -1,11 +1,13 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import '../../core/utils/apps_gate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/revenue_mix_provider.dart';
 import '../../services/revenue_mix_service.dart';
 import '../../theme/app_colors.dart';
@@ -80,6 +82,17 @@ class _RevenueMixScreenState extends State<RevenueMixScreen>
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
+    if (appsGate != null) {
+      return LgPage(
+        title: 'Revenue Mix',
+        breadcrumb: 'Reports › Revenue & Billing',
+        backAction: () => context.go('/reports'),
+        child: appsGate,
+      );
+    }
+
 
     if (!hasApps) {
       return LgPage(

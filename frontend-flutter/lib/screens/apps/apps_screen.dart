@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
+import '../../core/utils/sync_time_label.dart';
 import 'package:provider/provider.dart';
 import '../../providers/apps_provider.dart';
 import '../../providers/sync_status_provider.dart';
@@ -189,7 +189,12 @@ class _AppCardWithSync extends StatelessWidget {
                       if (app.lastSyncAt != null) ...[
                         const SizedBox(height: LgSpacing.s100),
                         Text(
-                          _formatSyncTime(app.lastSyncAt!),
+                          syncTimeLabel(
+                            app.lastSyncAt!,
+                            DateTime.now(),
+                            succeeded: latestSyncSucceeded(
+                                syncState.outcome, app.syncStatus),
+                          ),
                           style: theme.textTheme.bodySmall,
                         ),
                       ],
@@ -328,11 +333,4 @@ class _AppCardWithSync extends StatelessWidget {
     }
   }
 
-  String _formatSyncTime(DateTime syncAt) {
-    final diff = DateTime.now().difference(syncAt);
-    if (diff.inMinutes < 1) return 'Synced just now';
-    if (diff.inMinutes < 60) return 'Synced ${diff.inMinutes} min ago';
-    if (diff.inHours < 24) return 'Synced ${diff.inHours} hr ago';
-    return 'Synced ${DateFormat('MMM d').format(syncAt)}';
-  }
 }

@@ -15,6 +15,7 @@ import '../../widgets/lg_empty_state.dart';
 import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_table.dart';
+import '../../widgets/mrr_lost_text.dart';
 
 /// Dedicated, server-paged view of the full Churn churned-stores table — the
 /// "View all" drill-down from the Churn report. Built for whale-store volume:
@@ -132,8 +133,9 @@ class _ChurnStoresScreenState extends State<ChurnStoresScreen>
         for (final s in rows)
           [
             _StoreCell(store: s),
-            Text(
-              '-${_money(s.mrrLostCents, currency)}',
+            MrrLostText(
+              cents: s.mrrLostCents,
+              currency: currency,
               style: theme.textTheme.titleSmall?.copyWith(
                 color: LgColors.critical,
               ),
@@ -198,9 +200,6 @@ class _StoreCell extends StatelessWidget {
     );
   }
 }
-
-String _money(int cents, String currency) =>
-    NumberFormat.simpleCurrency(name: currency).format(cents / 100);
 
 String _tenure(int days) {
   if (days <= 0) return '—';

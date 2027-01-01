@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
+import '../../core/utils/nullable_money.dart';
 import '../../providers/apps_provider.dart';
 import '../../providers/organization_provider.dart';
 import '../../providers/churn_provider.dart';
@@ -20,6 +21,7 @@ import '../../widgets/lg_error_state.dart';
 import '../../widgets/lg_page.dart';
 import '../../widgets/lg_service_unavailable.dart';
 import '../../widgets/lg_table.dart';
+import '../../widgets/mrr_lost_text.dart';
 
 class ChurnScreen extends StatefulWidget {
   const ChurnScreen({super.key});
@@ -459,8 +461,15 @@ class _StoresTable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Unknown-figure rows (F16b) sort last regardless of direction — see
+    // compareCentsUnknownLast: an unknown loss is not the smallest real
+    // loss, it is the absence of one, and the old `b.mrrLostCents.compareTo(
+    // a.mrrLostCents)` (both non-nullable ints, with the server sending 0 for
+    // unknown) already sank them to the bottom by accident. This makes that
+    // placement deliberate and keeps it correct now that unknown is its own
+    // state rather than a 0 that happens to be small.
     final stores = [...report.stores]
-      ..sort((a, b) => b.mrrLostCents.compareTo(a.mrrLostCents));
+      ..sort((a, b) => compareCentsUnknownLast(a.mrrLostCents, b.mrrLostCents));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -481,8 +490,9 @@ class _StoresTable extends StatelessWidget {
             for (final s in stores)
               [
                 _StoreCell(store: s),
-                Text(
-                  '-${_money(s.mrrLostCents, currency)}',
+                MrrLostText(
+                  cents: s.mrrLostCents,
+                  currency: currency,
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: LgColors.critical,
                   ),

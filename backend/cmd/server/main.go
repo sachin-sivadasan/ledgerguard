@@ -655,8 +655,8 @@ func run() error {
 
 	// Initialize churn report handler
 	var churnHandler *handler.ChurnHandler
-	if subscriptionRepo != nil && snapshotRepo != nil && appRepo != nil && partnerRepo != nil {
-		churnHandler = handler.NewChurnHandler(subscriptionRepo, snapshotRepo, appRepo, partnerRepo)
+	if subscriptionRepo != nil && snapshotRepo != nil && appRepo != nil && partnerRepo != nil && txRepo != nil {
+		churnHandler = handler.NewChurnHandler(subscriptionRepo, snapshotRepo, appRepo, partnerRepo, txRepo)
 		zap.L().Info("Churn handler initialized")
 	}
 

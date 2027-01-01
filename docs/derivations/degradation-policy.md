@@ -8,7 +8,8 @@ defect this document recorded was fixed: ⑮ (`/health`'s typed-nil panic) is **
 (F52 — `3bfefe2`, `31672ca`, `7dbd5d0`, `df4d1ad`); ⑯ (`Config.Validate()` never called)
 is **fixed** (F55 — `cddfd88`, `cb58b31`); ㉓ (the apps-empty gate running before the
 error gate) is **half fixed** across 43 screens (F57 ordering half — `91d35c8`,
-`cbb01c3`) with a first-frame hole that remains open; and centrepiece **row 1's status is
+`cbb01c3`) with a not-yet-asked hole that remains open — permanent, not a flash, on every
+screen that does not self-load (centrepiece row 1c); and centrepiece **row 1's status is
 no longer always 404** — the no-Firebase cause now answers 503 with an explanatory body
 (`router.go:121-134`, F88). Centrepiece **row 5 now has no live instance**: the metrics
 fabrication was deleted (ADR-055). Each correction is dated in the step it belongs to.
@@ -175,14 +176,34 @@ from the one this document is about.
            ⟹ ADD: authMW left nil unless firebaseAuth AND userRepo both exist
                   backend/cmd/server/main.go:224-232 (the service), :1492-1501 (the middleware)
                   ⚠ This is the largest single deletion in the system. Re-counted
-                    2027-01-01: 99 of the 118 route registrations in router.go sit under a
-                    group or a With() that names cfg.AuthMW. The 19 that survive are
+                    2027-01-01 (second pass, correcting the first): 122 of the 141 route
+                    registrations in router.New sit under a group or a With() that names
+                    cfg.AuthMW. The 19 that survive are
                     /health (:158), /metrics (:173), the five Shopify webhooks (:195-199),
                     the Razorpay webhook (:205), /api/v1/tiers (:596), the seven Revenue
                     API routes (:679-690) and the three /api/v1/internal routes (:702,
-                    :703, :708). Was 115 of 133 with 18 survivors at 2026-12-17; the file
-                    shrank because the five legacy unauthenticated Shopify webhook routes
-                    were deleted and replaced by the token-scoped group (F147).
+                    :703, :708). Was 115 of 133 with 18 survivors at 2026-12-17.
+                    Corrected 2027-01-01 (second pass): the FIRST pass that day said
+                    "99 of 118", which undercounted by 23. Its regex anchored on r
+                    immediately before the method name, so it matched r.Get(…) and missed
+                    every r.With(...).Method(…) form — router.go:173, :221, :226,
+                    :246-247, :267, :278-280, :290, :300-301, :566-568, :571-574, :579-580,
+                    :584, :591 (23 of them). It was also internally inconsistent: /metrics (:173) appeared in
+                    the survivor list below while being absent from the 118 base. The
+                    survivor SET and the conclusion were unaffected; only the totals were.
+                  ⚠ Counting method, stated so the next re-derivation reproduces this
+                    rather than re-inventing it. A "route registration" is one call to
+                    Get / Post / Put / Patch / Delete / Head / Options / Handle /
+                    HandleFunc / Method on a chi router value inside router.New —
+                    INCLUDING the r.With(mw...).Method(…) forms, which are registrations
+                    like any other and are easy to miss because the receiver is the value
+                    returned by With(). Note that r.With(lgmw.RequireOrgOwner()) nests
+                    parentheses, so a [^)]* inner match drops ten more of them. r.Use,
+                    r.Route, r.Group and r.Mount are NOT registrations — they create or
+                    decorate scopes. A registration counts as AuthMW-covered when it is
+                    lexically inside a scope whose r.Use names cfg.AuthMW, or when its own
+                    line names cfg.AuthMW or the local mws slice built from it. By that
+                    method: 141 total, 122 covered, 19 not.
                   ⚠ "Unauthenticated" means only "not Firebase-authenticated", and the
                     number that is genuinely open is now TWO, not four: /health and
                     /tiers. Corrected 2027-01-01 — /metrics is behind InternalMW (:172-173),
@@ -242,8 +263,10 @@ from the one this document is about.
                   ⚠ A partner hitting that deployment gets a 404 on GET /api/v1/apps —
                     NOT the 503 of ⑤, which fires only for the missing-Firebase cause.
                     See ㉓ for what that renders as, and note that ㉓'s fix (2026-12-31)
-                    changes the answer for the 23 report screens but not for frame 1 of
-                    apps_screen.
+                    changes the answer for the 23 report screens, because /orgs still
+                    works under this cause so loadApps() is called and the gate sees a
+                    real error. Contrast centrepiece row 1c, where the missing thing is
+                    the DATABASE and /orgs 404s too.
 
 ⑧ WANT: sync work survives a restart, so it runs through a queue rather than in-process
         └─ need: Redis must exist for the queue, and the whole queue subsystem must be
@@ -578,15 +601,34 @@ from the one this document is about.
                     WHICH status a handler picks. Re-counted 2027-01-01 over the 65
                     non-test files in internal/interfaces/http/handler/: 32 emit at least
                     one 503, 27 emit at least one 500, 6 emit both. (Was 29 / 25 / 5 over
-                    60 files.) The per-file live/dead breakdown behind the older "23 live
-                    files" figure has NOT been re-walked; treat that number as 2026-12-17
-                    evidence, not as current.
+                    60 files.) Of the 27 that emit a 500, TWO are unroutable —
+                    export_handler.go (ExportHandler) and onboarding_handler.go
+                    (OnboardingHandler), both with zero cfg.<Type> references in
+                    router.go — leaving **25 LIVE files that answer an outage as a bug**.
+                    Re-derived 2027-01-01 (second pass): the first pass that day declined
+                    to re-walk this and left the 2026-12-17 figure of 23 standing with a
+                    disclaimer here — while centrepiece row 3 went on printing 23 with no
+                    caveat at all. A caveat in one section does not travel to the number's
+                    other uses, so the number was re-derived instead. The per-file method:
+                    grep the non-test files for StatusInternalServerError, take each
+                    file's handler type, and count its cfg.<Type> references in router.go;
+                    zero means unroutable. webhook_token.go shares AppHandler with app.go
+                    and is live.
                   ⚠ Recorded, as a known divergence, in exactly one place:
                     docs/designs/03-forecasting.md:52 — "FACT 500 — note reports use 503
                     (inconsistency)". forecast_handler.go:80 still returns 500.
                   ⚠ The whole external Revenue API bypasses the model: every repo error is
                     500 (subscription_status_handler.go). Line-level cites not re-verified
                     2027-01-01.
+
+CLIENT-HALF CITATION NOTE, 2027-01-01. Steps ㉑-㉕ are cited by file and symbol rather
+than by file:line wherever the symbol is unambiguous. The reason is concrete, not
+stylistic: these files were under active patch while this re-verification ran — F57b's fix
+changes appsOutageOrLoadingGate's signature (it now also takes the OrganizationProvider)
+and shifts every line below it in 43 screens. A line number written into a file being
+rewritten is stale before the commit lands. Where a line number IS given on this side, it
+was read at df4d1ad and may already have moved by a few lines; the symbol is the part to
+trust. Backend cites are unaffected and remain file:line.
 
 ㉑ WANT: a partner is not shown eleven different outage messages during one outage
         └─ need: a single place above every screen that can replace the content
@@ -622,13 +664,17 @@ from the one this document is about.
                   apps_provider.dart:148-149, dashboard_provider.dart:200
                   Re-counted 2027-01-01: still 26 of 39 providers carry the field.
                   ⚠ Per-screen 503 handling is exactly the alternative ADR-042 rejected in
-                    ㉑. It was built anyway, afterwards, 23 times.
+                    ㉑. It was built anyway, afterwards, on **24 screens** — re-derived
+                    2027-01-01 (second pass; 23 at 2026-12-17). The 26 files that render
+                    LgServiceUnavailable are those 24 screens (the Dashboard, 22 reports
+                    and plan_labels_screen), plus the shell (㉑) and the shared apps gate
+                    (㉓), neither of which is a per-screen instance.
                   ⚠ Corrected 2027-01-01 — this ⚠ is now OBSOLETE, and ㉓'s fix is why. It
                     said "exactly two providers set the flag and have no reader —
                     AppsProvider and DashboardProvider", and that apps_screen.dart reads
                     neither. Both now have readers: AppsProvider's flag and error are read
                     by appsOutageOrLoadingGate at 43 call sites including apps_screen.dart
-                    itself, and DashboardProvider's at dashboard_screen.dart:119.
+                    itself, and DashboardProvider's at dashboard_screen.dart's isServiceUnavailable branch (~:120).
                     LgServiceUnavailable now has 26 render sites, not 24.
 
 ㉓ WANT: a screen picks the right one of the three failure widgets
@@ -636,9 +682,12 @@ from the one this document is about.
            ⟹ ADD: one shared gate, appsOutageOrLoadingGate(appsProvider), called FIRST in
                   each screen's build() and returning non-null only when the apps fetch
                   itself failed or is in flight
-                  frontend-flutter/lib/core/utils/apps_gate.dart:29-44,
-                  churn_screen.dart:85 (the call), :101 (the empty state it now guards),
-                  :113 (the screen's own 503), :127 (the screen's own error)
+                  frontend-flutter/lib/core/utils/apps_gate.dart, func
+                  appsOutageOrLoadingGate · churn_screen.dart, the appsGate call at the
+                  top of build() and the LgEmptyState / isServiceUnavailable / LgErrorState
+                  branches below it
+                  ⚠ Cited by SYMBOL, not by line, and deliberately — see the note at the
+                    head of the client half below.
                   ⚠ CHANGED 2026-12-31 (F57 ordering half — 91d35c8, cbb01c3). This step
                     previously read "an early-return ladder in each screen's build():
                     apps-empty → service unavailable → error → loading → data", and its
@@ -651,13 +700,20 @@ from the one this document is about.
                     error_before_empty_test.dart walks the screens, requires the gate call
                     and the render site to share an enclosing method (brace-matched, with
                     strings and comments lexed out first) and fails naming the file.
-                  ⚠ STILL OPEN, and ordering alone cannot close it: apps_screen.dart:25-27
-                    loads via WidgetsBinding.addPostFrameCallback, so on frame 1 apps is
-                    empty, error is null and isLoading is false — the gate correctly
-                    returns null and the ONBOARDING state renders, briefly, for an
-                    existing customer. Every gated screen has the same first-frame window;
-                    apps_screen is where it is most visible because its empty state is the
-                    literal "Connect Your First App".
+                  ⚠ STILL OPEN, and ordering alone cannot close it. The gate fires on
+                    apps == [] AND error == null AND isLoading == false, which is also the
+                    state before loadApps() has EVER run — the client has no "not asked
+                    yet" state. apps_screen.dart SELF-loads from its initState via
+                    addPostFrameCallback, so there the window is about one frame. The
+                    Dashboard and all 22 report screens do NOT self-load: their apps come
+                    only from app.dart:516-525, which calls loadApps() solely when
+                    orgProvider.currentOrg != null && orgProvider.error == null (:521).
+                    A non-503 failure of /orgs leaves that condition false for the rest of
+                    the session, so those 23 screens render onboarding PERMANENTLY. See
+                    centrepiece row 1c.
+                    Corrected 2027-01-01 (second pass): a first write-up called this a
+                    one-frame flash on apps_screen. apps_screen is the MILDEST case, not
+                    the representative one.
                   ⚠ Superseded 2027-01-01. The 2026-12-17 evidence was that LgEmptyState
                     preceded isServiceUnavailable preceded LgErrorState in 23 of 23 files
                     (churn_screen 90 < 102 < 116, ledger_recon_screen 78 < 88 < 92,
@@ -714,7 +770,8 @@ from the one this document is about.
                     one screen where the sentence is true.
                     Also corrected: the Dashboard's !hasApps gate at the old :57 is now
                     the shared apps gate at :72 (㉓), so it is no longer a 24th screen
-                    rendering onboarding on an AppsProvider failure — except on frame 1.
+                    rendering onboarding on an AppsProvider FAILURE. It still renders
+                    onboarding when AppsProvider was never ASKED — centrepiece row 1c.
 
 CONSUMER: the partner, who reads the result through three widgets — LgEmptyState,
           LgErrorState and LgServiceUnavailable, in 49 / 43 / 26 files at 2027-01-01
@@ -736,10 +793,11 @@ overstated. *Corrected again 2027-01-01:* **row 1 now has two statuses, not one*
 
 | # | How it fails | Produced by | Status | What the partner sees |
 |---|---|---|---|---|
-| 1a | Subsystem never constructed → route absent, **cause is anything but Firebase** | ③④⑦ | 404, JSON `{"error":"not found"}` | If the absent route is `/api/v1/apps`: after the fetch settles, `LgErrorState` via the shared apps gate (㉓, fixed 2026-12-31). On frame 1, still **"Connect Your First App"** |
-| 1b | Same, **cause is a missing Firebase credential** | ⑥⑤ | **503**, JSON body naming the credentials file | `LgServiceUnavailable` — and because `/api/v1/orgs` 503s too, the shell-wide override (㉑) fires and replaces every screen at once. Added 2027-01-01; F88 built this |
+| 1a | Subsystem never constructed → route absent, **cause is the encryptor (⑦)** | ③④⑦ | 404, JSON `{"error":"not found"}` | `/orgs` still works, so the apps fetch IS issued and fails: `LgErrorState` via the shared apps gate (㉓, fixed 2026-12-31), after about one frame of onboarding on `apps_screen` |
+| 1c | Subsystem never constructed → route absent, **cause is the database (①, ADR-068's accepted boot)** | ①③④ | 404, and on `/orgs` too | **Permanent "Connect Your First App" / "No data yet" on the Dashboard and all 22 report screens.** They never self-load; `app.dart:521` gates `loadApps()` on `currentOrg != null && error == null`, and a 404 sets `error` without `isServiceUnavailable` (`organization_provider.dart:87-90`), so neither the shell override (㉑) nor the apps gate (㉓) ever fires. Added 2027-01-01 — the worst mode in this table, and it was not in the table |
+| 1b | Route absent, **cause is a missing Firebase credential** | ⑥⑤ | **503**, JSON body naming the credentials file | `LgServiceUnavailable` — and because `/api/v1/orgs` 503s too, the shell-wide override (㉑) fires and replaces every screen at once. Added 2027-01-01; F88 built this |
 | 2 | Subsystem present, dependency down, handler on the 503 path | ⑲ | 503 | `LgServiceUnavailable` — *"Service Temporarily Unavailable … Retrying automatically…"*, which is not happening (㉕) |
-| 3 | Same outage, handler on the 500 path (23 live files) | ⑳ | 500 | `LgErrorState` — *"Something went wrong · Server error. Please try again later."* The interceptor maps 500, 502 and 503 to one string (`core/network/api_client.dart:136`, `:142`), so only the provider's own `statusCode == 503` test keeps 2 and 3 apart at all |
+| 3 | Same outage, handler on the 500 path (**25 live files**, re-derived 2027-01-01; 23 at 2026-12-17) | ⑳ | 500 | `LgErrorState` — *"Something went wrong · Server error. Please try again later."* The interceptor maps 500, 502 and 503 to one string (`core/network/api_client.dart:136`, `:142`), so only the provider's own `statusCode == 503` test keeps 2 and 3 apart at all |
 | 4 | Subsystem present, query returns no rows | — | 200 | `LgEmptyState`, or `$0`. The honest case |
 | 5 | A substitute answers in place of real data | — | — | **No live instance as of 2027-01-01.** Both cited sites were deleted (ADR-055 / F15); `metrics.go:850-856` now carries a comment recording the branch that used to fabricate `50000 + hash(app.Name)%100000` cents. The mode is kept in this table because it is the one a reader should still look for — see `freshness-and-refresh.md` ⑩ |
 | 6 | A nil interface is dereferenced | ⑫ | a recovered panic | Background path only since F52 closed ⑮'s request-path instance: `logging.Recover` contains it (`scheduler/notification_scheduler.go:117-118`) — the work silently does not happen and one Error line is written. The request-path 500 is gone |
@@ -748,7 +806,8 @@ overstated. *Corrected again 2027-01-01:* **row 1 now has two statuses, not one*
 *Corrected 2027-01-01:* the summary below used to read "Three of the seven — 1 (when it
 hits the apps list), 4 and 5 — render as a healthy, empty or normal product. Of those,
 only 4 is telling the truth." At HEAD it is **one and a half**: row 4 (honest), and row 1a
-only for the single frame before the apps fetch settles. Row 5 has no instance and row 1b
+only for the single frame before the apps fetch settles — and row **1c is worse than any
+row in the 2026-12-17 table**, because it is permanent. Row 5 has no instance and row 1b
 now states the cause. Row 7 is still the only mode in which the backend states the real
 cause *in words* and the client throws the words away — and row 1b is the first mode in
 which a cause reaches the customer at all.
@@ -779,6 +838,14 @@ rather than removing the route, and ten is still the number — but only four of
 the same lines. At HEAD they are `admin.go:96`, `:189`, `:437`, `app.go:102`,
 `metrics.go:321`, `review.go:119`, `subscription.go:372`, `:426`, `:491`, and
 `chat/handler.go:114`.
+
+**The ten are the HANDLER-layer sites, and that scope is deliberate — the row is not
+exhaustive over the whole tree.** There is an eleventh, in middleware:
+`internal/interfaces/http/middleware/auth.go:200`, `"internal key not configured"`. It is
+excluded here because ⑩ already settles it, and because it is the one instance where the
+structural rule is enforced by construction rather than merely satisfied:
+`InternalKeyMiddleware` is only ever built with a non-empty key, so the branch cannot run.
+*Added 2027-01-01 — the row read as exhaustive and was not.*
 
 **Two are reachable.** `admin.go:96` — `h.triggers` is attached only when
 `redisClient != nil` (`main.go:1154-1155`), while the `/admin` routes are gated by
@@ -887,7 +954,7 @@ Searched, per the constraint, before writing any `reason unrecorded`:
 - **`DECISIONS.md`** — ADR-042 in full (`:901-927`); grep for `graceful|degrade|start without|optional`. Two hits that bear on this chain: ADR-020 §5 (`:452`, billing routes optional) and ADR-042. Nothing on the nil-guard policy itself, `/health`, or startup validation.
 - **`IMPLEMENTATION_LOG.md`** — `:46-72` is ADR-042's implementation note, accurate about the backend and split across **both** clients under explicit headings. `:59-63` is the Bloc half (`api_dashboard_repository.dart`, `dashboard_page.dart`, `dashboard_bloc_test.dart` — all in the retired `frontend/app/` tree; none of those filenames exists under `frontend-flutter/`), and `:65` heads "Frontend (`frontend-flutter/` — Provider):" with `:66-72` documenting the **live** client, including `:68` (the AppsProvider flag that ㉒ shows has no reader) and `:69` (the dashboard auto-retry of ㉔). *Corrected 2026-12-17 (review round 1):* an earlier draft characterised the whole block as describing "a client that no longer ships", which contradicted this document's own later citations of `:68` and `:69` as records about the live app.
 - **`future.md`** — `:129` claims config validation shipped (⑯); `:126` claims the subscription detail endpoints shipped (centrepiece row 7). Both are in the "## Completed" table and both are false. No entry proposes wiring either, and the "Technical Debt / Code Quality" section below does not mention them.
-- **`verification.md`** — `:253-259`, **seven** manual checks for ADR-042, every one of them `- [ ]`. *Corrected 2026-12-17 (review round 1): an earlier draft said six.* They include `:259` "AppShell intercepts 503 globally — no per-screen leaks to empty-state UI", which ㉓ falsifies 23 times over, and `:254` "confirm … UI with cloud_off icon across all screens (Dashboard, Stores, Subscriptions)" — **none of those three screens has a `LgServiceUnavailable` render site**: `screens/dashboard/`, `screens/stores/` and `screens/subscriptions/` contain no reference to the widget (the 23 that do are the reports screens plus plan-labels, ㉓). `:281` and `:284` do tick `/health` returning `{"status":"ok","database":"connected"}` against staging.
+- **`verification.md`** — `:253-259`, **seven** manual checks for ADR-042, every one of them `- [ ]`. *Corrected 2026-12-17 (review round 1): an earlier draft said six.* They include `:259` "AppShell intercepts 503 globally — no per-screen leaks to empty-state UI", which ㉓ falsifies on **24** screens (23 at 2026-12-17; re-derived 2027-01-01 with ㉒ — the other two of the 26 rendering files are the shell and the shared gate, neither a per-screen instance), and `:254` "confirm … UI with cloud_off icon across all screens (Dashboard, Stores, Subscriptions)" — *this next claim was true at 2026-12-17 and is now PARTLY FALSE, corrected 2027-01-01:* `screens/stores/` and `screens/subscriptions/` still contain no reference to the widget, but `screens/dashboard/dashboard_screen.dart` acquired one when F57's ordering fix landed, so one of the three checks `:254` asks for can now actually be performed. `:281` and `:284` do tick `/health` returning `{"status":"ok","database":"connected"}` against staging.
 - **`PROD_TEST_TRACKER.md`** — no 503, health, or configuration entries.
 - **`docs/developer/` (40 files)** — grep for `503|Service Unavailable|service temporarily unavailable`: no hits. The developer docs do not cover the error model.
 - **`docs/designs/` (18 as-built docs)** — **seven** relevant cites across five files, all accurate: `01-reports-platform.md:46` (every report error is 503 per ADR-042), `02-ai-chat.md:45` (⑪), `03-forecasting.md:52` (the 500 divergence, ⑳), `15-auth.md:46` (DB error → 503), `:47` and `:53`, and `17-export.md:11` (the unrouted export handler). *Corrected 2026-12-17 (review round 1): an earlier draft said "four relevant hits" and then listed more than four.* The most important of them is `15-auth.md:47`, which records this chain's core mechanism verbatim — "Firebase unconfigured | `AuthMW == nil` | **FACT (verified)** routes not registered → 404 (fail-closed)" — i.e. ⑥ and centrepiece row 1 were already written down, once, in the one documentation set that got this subject right. `:53` records the absence of alerting on auth-path 503s, which ⑫ now shows applies to recovered background panics too.
@@ -904,7 +971,7 @@ The test used: *a dependency whose absence is tolerated at boot by an explicit g
 | # | Subsystem | Guard (re-cited 2027-01-01) | Removes HTTP surface? | Logs when the var is simply unset? |
 |---|---|---|---|---|
 | 1 | Postgres | `main.go:144-153` | yes — nearly everything | yes (but see ①: almost unreachable) |
-| 2 | Firebase Auth | `:224-232`, `:1492-1501` | yes — 99 of 118 registrations | yes, at **Error**, and `/health` now reports it (F88) |
+| 2 | Firebase Auth | `:224-232`, `:1492-1501` | yes — 122 of 141 registrations | yes, at **Error**, and `/health` now reports it (F88) |
 | 3 | Firebase Messaging | `:246-254` | no | no (`CredentialsFile != ""` short-circuits) |
 | 4 | AES encryptor | `:258-266` | yes — the `/apps` tree (60 routes), `/sync`, manual token | no at the guard; **yes at boot since ⑯** (critical field, Error) |
 | 5 | Redis | `:269-277` | yes — the 5 `/sync/jobs` routes, plus admin triggers answer 503 | no at the guard; `:1157` warns about the admin consequence |
@@ -946,7 +1013,8 @@ since: `ROLE` and `WEBHOOK_VERIFY_MODE`, both mode toggles on the same grounds a
 <details><summary>⑤ — tracing one missing variable end to end</summary>
 
 *Re-walked 2027-01-01 against HEAD. Three of the eleven steps changed; the destination did
-not, except on frame 1.*
+not, except on `apps_screen`'s one frame — and, for the no-database variant, not at all
+(centrepiece row 1c).*
 
 `ENCRYPTION_MASTER_KEY` absent from `.env` on the Hetzner box:
 
@@ -960,7 +1028,8 @@ not, except on frame 1.*
 8. The client calls `GET /api/v1/apps`. chi has no route. `AuthMW` is present, so the NotFound handler (⑤) takes its 404 arm: `{"error":"not found"}`.
 9. `_ErrorInterceptor._mapError` turns 404 into `"The requested resource was not found."` (`core/network/api_client.dart:136`) and rewraps the `DioException`.
 10. `AppsProvider.loadApps` catches it, finds `statusCode != 503`, sets `_error` (`apps_provider.dart:152`). The list stays `[]`.
-11. **CHANGED.** `apps_screen.dart:46` calls `appsOutageOrLoadingGate`, which now reads `_error` and renders `LgErrorState` (㉓). *Was: "sees an empty list and renders Connect Your First App. It never reads `_error`."* But on **frame 1** — before `addPostFrameCallback` has even called `loadApps` — `_error` is null and the onboarding state renders anyway.
+11. **CHANGED.** `apps_screen.dart`'s `build()` calls `appsOutageOrLoadingGate`, which now reads `_error` and renders `LgErrorState` (㉓). *Was: "sees an empty list and renders Connect Your First App. It never reads `_error`."* `apps_screen` self-loads from its `initState`, so it only shows onboarding for about the one frame before `addPostFrameCallback` runs.
+11b. **Not changed, and this is the trace's real tail for the no-DATABASE variant.** Under a missing encryptor `/orgs` still works, so step 11 holds everywhere. Under a missing DATABASE, `/orgs` 404s as well, `app.dart:521` never calls `loadApps()`, and the Dashboard and 22 report screens — none of which self-load — render onboarding for the whole session. *Added 2027-01-01 (second pass).*
 12. Every report screen's first gate is the same shared gate, so they behave the same way.
 
 Twelve steps, one missing variable. Two artefacts now change where none did: an Error line
@@ -1028,7 +1097,9 @@ method and for the named examples, not for its numbers.*
 - Two of the 25 are unroutable: `export_handler.go` (recorded as dead in
   `docs/designs/17-export.md:11` — "no `export` routes in `router.go`… no `ExportHandler`
   instantiation in `main.go`") and `onboarding_handler.go` (never constructed either).
-  That leaves 23 live files.
+  That leaves 23 live files. *Re-derived 2027-01-01: **25** live of 27 emitting files, the
+  two unroutable ones still being `export_handler.go` and `onboarding_handler.go`. See ⑳
+  for the method; this paragraph's 2026-12-17 figures are superseded by it.*
 
 The split is chronological, not principled: the report handlers written after ADR-042
 copied `writeJSONError(w, http.StatusServiceUnavailable, "service temporarily unavailable")`
@@ -1083,8 +1154,11 @@ than this table found, because a guard that DISCOVERS its subjects found screens
 hand-count did not. `dashboard_screen` now tests `isServiceUnavailable` before `error`
 too. **What it did not do:** close the window before the first load is even scheduled. On
 frame 1 all three values are falsy and the empty state is still the honest-looking answer,
-so `apps_screen` flashes onboarding at an existing customer. Ordering cannot fix that; a
-"not yet attempted" state distinct from "attempted and empty" can.
+so `apps_screen` flashes onboarding at an existing customer — and the 23 screens that do
+not self-load show it for the whole session whenever `/orgs` fails with anything but a 503
+(`app.dart:521`). Ordering cannot fix either; a "not yet attempted" state distinct from
+"attempted and empty" fixes the first, and the second additionally needs an answer for a
+screen whose data load is gated behind a DIFFERENT provider that failed.
 
 </details>
 

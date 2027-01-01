@@ -74,6 +74,39 @@ class _FakeApiClient extends ApiClient {
   }
 }
 
+/// Succeeds `GET /api/v1/orgs` with one membership, then throws
+/// [_exception] for the `GET /api/v1/orgs/{id}` auto-select that follows —
+/// exercising the REAL (non-overridden) `OrganizationService` across BOTH
+/// calls, so the I1 fix (the swallow in `getOrganization`, the sibling of
+/// the one already fixed in `listOrganizations`) is exercised rather than
+/// assumed.
+class _ListSucceedsGetFailsApiClient extends ApiClient {
+  _ListSucceedsGetFailsApiClient(this._exception)
+      : super(baseUrl: 'http://localhost');
+  final DioException _exception;
+
+  @override
+  Future<Response<T>> get<T>(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    Options? options,
+    CancelToken? cancelToken,
+  }) async {
+    if (path == '/api/v1/orgs') {
+      return Response<T>(
+        requestOptions: RequestOptions(path: path),
+        statusCode: 200,
+        data: {
+          'organizations': [
+            {'org_id': 'org-1', 'role': 'OWNER', 'status': 'ACTIVE'},
+          ],
+        } as T,
+      );
+    }
+    throw _exception;
+  }
+}
+
 class _FailingOrgService extends OrganizationService {
   _FailingOrgService() : super(ApiClient(baseUrl: 'http://localhost'));
 
@@ -193,6 +226,43 @@ void main() {
           reason: 'the gate must surface this 404 the same as any other '
               'org-level failure — it checks org.error, not only the 503 '
               'flag, for exactly this case');
+    },
+  );
+
+  testWidgets(
+    'I1: listOrganizations succeeding with a membership, followed by '
+    'getOrganization failing (anything non-503) on the auto-select that '
+    'follows, is surfaced — not swallowed into "zero organizations" one '
+    'call deeper',
+    (tester) async {
+      // Exercises the REAL (non-overridden) OrganizationService across
+      // BOTH calls loadOrganizations makes on this path: listOrganizations
+      // succeeds with one membership, which triggers selectOrganization,
+      // which calls getOrganization — and THAT is the call that fails
+      // here. This is C1 one level down: the same ambiguous triple, reached
+      // through the auto-select path instead of the list call.
+      final org = OrganizationProvider(
+        OrganizationService(
+          _ListSucceedsGetFailsApiClient(_notFound('/api/v1/orgs/org-1')),
+        ),
+      );
+      await org.loadOrganizations();
+
+      expect(org.currentOrg, isNull);
+      expect(org.error, isNotNull,
+          reason: 'getOrganization failing must still leave '
+              'OrganizationProvider carrying an error. If this is null, '
+              'OrganizationService.getOrganization went back to '
+              'swallowing the failure into `null`, which reads exactly '
+              'like a genuinely org-less account one call deeper than '
+              'the listOrganizations fix covers');
+
+      final apps = AppsProvider(_EmptyAppsService());
+      final gate = appsOutageOrLoadingGate(apps, org, onRetry: apps.loadApps);
+      expect(gate, isNotNull,
+          reason: 'the gate must surface this failure the same as the '
+              'listOrganizations case — both reach OrganizationProvider '
+              'as org.error now');
     },
   );
 

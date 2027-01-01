@@ -39,14 +39,24 @@ import '../../widgets/lg_service_unavailable.dart';
 /// the organization and the apps layer has already been ruled out.
 ///
 /// Deliberately NOT treated as "still resolving": `org.currentOrg == null`
-/// with no error and not loading. `OrganizationProvider.loadOrganizations`
-/// reaches that exact state on success for an authenticated account with
-/// zero organization memberships — a real, load-bearing state of its own
-/// (not a bug), so treating it as a perpetual spinner would trade one
-/// wrong screen for a worse one that can never resolve. That case falls
-/// through to the caller's ordinary "no apps" handling, same as always;
-/// the organization layer having its own onboarding treatment for "zero
-/// orgs" is a separate concern from the one this function closes.
+/// with no error and not loading. As of this fix that triple is reached
+/// ONLY on genuine success — `OrganizationProvider.loadOrganizations`
+/// completing with zero memberships — because `OrganizationService`'s two
+/// calls on this path (`listOrganizations`, then `getOrganization` if a
+/// membership needs auto-selecting) no longer swallow a failure into it
+/// (I1): both used to catch any non-503 `DioException` and return an
+/// empty list / `null`, which read as this exact "zero orgs" triple
+/// whether the cause was a genuinely org-less account or a failed
+/// request. Fixed the same way in both places — no catch of their own,
+/// matching `AppService.fetchApps()`, so the failure reaches
+/// `OrganizationProvider`'s own try/catch and sets `error` instead.
+///
+/// Given that, a real, load-bearing "zero organizations" success state
+/// falling through to the caller's ordinary "no apps" handling is the
+/// correct behaviour, not a gap: treating it as a perpetual spinner would
+/// trade one wrong screen for a worse one that can never resolve. The
+/// organization layer having its own onboarding treatment for "zero orgs"
+/// is a separate concern from the one this function closes.
 ///
 /// This does not invent a value: it never fabricates an error or a zero —
 /// it only reorders checks that already exist on [AppsProvider] and

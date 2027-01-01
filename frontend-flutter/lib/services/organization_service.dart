@@ -44,14 +44,20 @@ class OrganizationService {
         .toList();
   }
 
+  /// Same fix, same reasoning, as [listOrganizations]: no catch of its
+  /// own, so a failure reaches [OrganizationProvider.selectOrganization]'s
+  /// own try/catch instead of being swallowed into `null` here.
+  ///
+  /// This was the other half of the I1 finding: `listOrganizations`
+  /// succeeding with at least one membership, followed by THIS call
+  /// failing with anything non-503, used to leave `currentOrg=null,
+  /// error=null, isLoading=false` — the same ambiguous triple
+  /// `appsOutageOrLoadingGate` cannot tell apart from a genuinely org-less
+  /// account, reached through the one caller `selectOrganization` takes
+  /// one level deeper than the list call.
   Future<Organization?> getOrganization(String orgId) async {
-    try {
-      final response = await _client.get('/api/v1/orgs/$orgId');
-      return Organization.fromJson(response.data as Map<String, dynamic>);
-    } on DioException catch (e) {
-      debugPrint('[OrgService] getOrg error: ${e.response?.statusCode}');
-      return null;
-    }
+    final response = await _client.get('/api/v1/orgs/$orgId');
+    return Organization.fromJson(response.data as Map<String, dynamic>);
   }
 
   Future<bool> updateOrganization(String orgId, String name) async {

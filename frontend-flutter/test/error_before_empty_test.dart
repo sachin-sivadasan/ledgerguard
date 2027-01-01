@@ -2,12 +2,39 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// Guards the "ordering half" of F57: a screen must not read an empty
-/// [AppsProvider.apps] list as "this account has never connected an app"
-/// before it has ruled out the other reason that list can be empty — the
-/// apps fetch itself failed, or is still in flight. Checking emptiness
-/// first collapses an outage into the friendliest of the three readings,
-/// which is how a backend outage rendered as the onboarding screen.
+/// A SMOKE CHECK for the "ordering half" of F57, NOT the thing holding it
+/// closed. Read that sentence twice before changing or trusting this file.
+///
+/// What this DOES catch: a screen whose onboarding render has no call to
+/// `appsOutageOrLoadingGate` anywhere in its own method at all — the
+/// shape of the original F57 defect, and of a brand-new screen someone
+/// pastes in six months from now without wiring the gate.
+///
+/// What this DOES NOT verify, and cannot be made to verify by another
+/// round of text heuristics: that the gate's RESULT is actually returned
+/// and rendered. A gate call can be present in the method, before the
+/// render, and textually real — and still not be the thing the screen
+/// renders, because it was assigned to a variable nobody reads, or its
+/// early-return was deleted while the call stayed. This guard went
+/// through six rounds — line position, then control-flow (same-method),
+/// then a string/comment lexer, then a "result is used" check, each one
+/// closing the probe that found it and opening a new one. The sixth
+/// probe replaced a real `return LgPage(..., child: appsGate)` with a
+/// `debugPrint` while leaving the render below it intact, and the
+/// "result is used" heuristic credited the RENDER's own `return` as
+/// proof the gate's result was used. That is not a gap worth patching
+/// with a seventh heuristic — hand-rolled parsing of Dart control flow
+/// to prove a data-flow property does not converge this way.
+///
+/// **The real protection is a behavioural test**:
+/// `test/widgets/apps_gate_archetype_org_failure_test.dart` pumps one
+/// real screen per distinct shape the 43 screens come in (a `_buildBody`
+/// screen, a `_shell()` screen, a top-level nav screen, and the
+/// Dashboard), drives `OrganizationProvider` into a real failure, and
+/// asserts the onboarding copy does not render and the error state does.
+/// A test that renders the actual widget tree cannot be defeated by a
+/// formatter reflow, a renamed local, or a comment — which is exactly
+/// the class of thing that kept finding holes here.
 ///
 /// This is a SOURCE SCAN, not a widget test, and it DISCOVERS its own
 /// subjects rather than listing them: it walks every file under
@@ -20,10 +47,11 @@ import 'package:flutter_test/flutter_test.dart';
 /// Walking the directory instead means the 43rd screen is covered the same
 /// as the 1st.
 ///
-/// A subject passes only if the gate call and the render are in the SAME
-/// enclosing method, with the gate appearing first.
-///
-/// Getting "same enclosing method" right took two passes:
+/// A subject passes if `appsOutageOrLoadingGate(` appears anywhere, as
+/// real code (not inside a string or comment — see [structuralBraceCounts]
+/// and its `maskedLines`), in the SAME enclosing method as the render and
+/// before it. That is presence, not proof of use. Getting even "same
+/// enclosing method, as real code" right took several passes of its own:
 ///
 /// 1. Comparing by raw line number instead of by enclosing method — the
 ///    first version of this guard did exactly that — credits a gate call
@@ -41,11 +69,22 @@ import 'package:flutter_test/flutter_test.dart';
 ///    isn't even in it. [structuralBraceCounts] fixes this by lexing the
 ///    file (strings, raw strings, triple-quoted strings, line and nested
 ///    block comments, escaped quotes) and only counting `{`/`}` that are
-///    genuine code punctuation.
+///    genuine code punctuation, and by producing masked lines so every
+///    text search here — not just the brace count — is blind to comments
+///    and strings too (a gate call spelled out in a `//` comment is not
+///    a gate call).
+///
+/// A "result is used" check (returned, or assigned-and-then-checked-and-
+/// returned) lived here for one round and was removed: it was foolable by
+/// the render's own `return`, it could not be fixed by refining the
+/// heuristic further, and a heuristic that LOOKS like it verifies
+/// something it cannot is worse than one that plainly doesn't try.
 void main() {
   test(
-    'every screen gating an onboarding empty-state on AppsProvider.apps '
-    'checks the apps outage/loading gate first, in the same method',
+    'smoke check: every screen gating an onboarding empty-state on '
+    'AppsProvider.apps has an appsOutageOrLoadingGate( call in the same '
+    'method, before the render (presence only — does NOT verify the '
+    "gate's result is returned or rendered; see this file's doc comment)",
     () {
       final screensDir = Directory('lib/screens');
       expect(screensDir.existsSync(), isTrue,
@@ -159,64 +198,6 @@ void main() {
         return null;
       }
 
-      // A gate call at [callLine] "counts" only if its RESULT is actually
-      // used on the path that matters — returned directly, or assigned to
-      // a local that is then null-checked and returned. An assignment
-      // nobody reads is not a guard: `appsOutageOrLoadingGate(...);` as a
-      // bare statement, or `final x = appsOutageOrLoadingGate(...);`
-      // followed by nothing, changes nothing about what the method
-      // renders. This is the second half of the fix for the guard being
-      // fooled by a commented-out call — that half is the masked-line
-      // search above; this half is for a call that is textually real but
-      // whose result is thrown away.
-      bool gateResultIsUsed(
-          List<String> maskedLines, int callLine, int regionEnd) {
-        final returnKeyword = RegExp(r'\breturn\b');
-        final callText = 'appsOutageOrLoadingGate(';
-
-        // Case A: `return appsOutageOrLoadingGate(...)` or
-        // `return _shell(appsOutageOrLoadingGate(...))` — the call is
-        // itself part of the returned expression, on the same line.
-        final line = maskedLines[callLine];
-        final returnMatch = returnKeyword.firstMatch(line);
-        final callIdx = line.indexOf(callText);
-        if (returnMatch != null && returnMatch.start < callIdx) return true;
-
-        // Case B: assigned to a local, which must then be null-checked
-        // and returned — not merely assigned and left unused. The
-        // assignment's `<ident> =` can land on the line BEFORE the call
-        // itself (`final appsGate =\n    appsOutageOrLoadingGate(...)`,
-        // this codebase's own formatter wraps long calls exactly that
-        // way) — so the search joins the previous line onto this one
-        // rather than looking at [line] alone, which would otherwise miss
-        // every wrapped call and report each one as unused.
-        final joined =
-            (callLine > 0 ? '${maskedLines[callLine - 1]} ' : '') + line;
-        final assign =
-            RegExp(r'\b([A-Za-z_]\w*)\s*=\s*' + RegExp.escape(callText))
-                .firstMatch(joined);
-        if (assign == null) return false;
-        final ident = assign.group(1)!;
-
-        int? nullCheckLine;
-        final nullCheckPattern =
-            RegExp('\\b${RegExp.escape(ident)}\\s*!=\\s*null\\b');
-        for (var j = callLine; j <= regionEnd; j++) {
-          if (nullCheckPattern.hasMatch(maskedLines[j])) {
-            nullCheckLine = j;
-            break;
-          }
-        }
-        if (nullCheckLine == null) return false;
-
-        for (var j = nullCheckLine;
-            j <= regionEnd && j <= nullCheckLine + 5;
-            j++) {
-          if (returnKeyword.hasMatch(maskedLines[j])) return true;
-        }
-        return false;
-      }
-
       final subjects = <String, List<int>>{}; // path -> 1-based line numbers
       final offenders = <String>[];
       final unparseable = <String>[];
@@ -259,23 +240,21 @@ void main() {
           // No recognisable enclosing method for the render -> cannot prove
           // a gate runs before it. Fail closed rather than skip it.
           //
-          // The gate call must be WITHIN THE SAME REGION as the render
-          // (not merely somewhere earlier in the file — the line-number
-          // hole fixed in the previous round), must textually precede the
-          // render within that shared region, and its RESULT must be used
-          // (returned, or checked and returned) — not merely present as
-          // text, which a commented-out or assigned-and-ignored call
-          // still is.
+          // PRESENCE ONLY, deliberately, per this file's doc comment: the
+          // gate call must be WITHIN THE SAME REGION as the render (not
+          // merely somewhere earlier in the file) and must textually
+          // precede the render within that shared region, as real code
+          // (masked lines — not inside a string or comment). Whether its
+          // RESULT is what actually gets returned and rendered is NOT
+          // checked here; that is what the behavioural test in
+          // test/widgets/apps_gate_archetype_org_failure_test.dart is for.
           final gateCoversRender = renderRegion != null &&
               [
                 for (var k = renderRegion.start; k <= renderRegion.end; k++)
                   k
-              ]
-                  .where((k) =>
-                      maskedLines[k].contains('appsOutageOrLoadingGate('))
-                  .where((k) => k < renderLine)
-                  .any((k) =>
-                      gateResultIsUsed(maskedLines, k, renderRegion.end));
+              ].any((k) =>
+                  k < renderLine &&
+                  maskedLines[k].contains('appsOutageOrLoadingGate('));
 
           if (!gateCoversRender) {
             offenders.add('${entity.path}:${i + 1}');
@@ -310,14 +289,17 @@ void main() {
           reason:
               'Found $totalSubjects onboarding-empty-state site(s) across '
               '$totalFiles screen file(s) gated on AppsProvider.apps being '
-              'empty. Every one of them must call appsOutageOrLoadingGate '
-              '(lib/core/utils/apps_gate.dart) earlier in the SAME METHOD, '
-              'so an outage or an in-flight fetch is ruled out before an '
-              'empty list is read as "connect your first app". A gate '
-              'living in a different method (even one defined earlier in '
-              'the file) does not count — nothing guarantees it runs '
-              'before the method that renders. These did not:\n'
-              '${offenders.join('\n')}');
+              'empty. Every one of them must have an '
+              'appsOutageOrLoadingGate( call present, as real code (not '
+              'in a string or comment), in the SAME METHOD as the render '
+              'and before it. A gate living in a different method (even '
+              'one defined earlier in the file), or missing entirely, '
+              'fails this smoke check — these did not:\n'
+              '${offenders.join('\n')}\n\n'
+              'NOTE: passing this check is necessary but not sufficient — '
+              'it does not prove the gate\'s result is what actually '
+              'renders. See test/widgets/apps_gate_archetype_org_failure_'
+              'test.dart for that proof.');
     },
   );
 }

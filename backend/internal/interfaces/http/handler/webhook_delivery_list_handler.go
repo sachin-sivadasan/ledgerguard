@@ -77,9 +77,16 @@ type webhookDeliveriesReport struct {
 	// — a client paging through results must never see these headline
 	// figures change out from under it, and computing SuccessRate from only
 	// the returned page would be wrong the moment paging kicks in.
-	TotalInRange  int     `json:"totalInRange"`
-	FailedInRange int     `json:"failedInRange"`
-	SuccessRate   float64 `json:"successRate"`
+	TotalInRange  int  `json:"totalInRange"`
+	FailedInRange int  `json:"failedInRange"`
+	// SuccessRate is nil when TotalInRange is 0 — a rate over zero events is
+	// UNKNOWN, not a measured 100%. Review finding I1 (2027-01-02): this
+	// used to return a plain float64 of 1 for zero events, which rendered
+	// as "Success Rate 100.0%" above an empty list — the exact same
+	// fabrication-with-the-sign-flipped as the `0%` this whole feature
+	// exists to remove. Never coerce this back to 0/1 for "a valid number
+	// to always send."
+	SuccessRate *float64 `json:"successRate"`
 
 	// ReceivingEnabled is config.WebhookConfig.Enabled() — a fact read from
 	// this host's config, never inferred from whether TotalInRange is zero.
@@ -174,10 +181,23 @@ func parseWebhookDeliveryFilter(r *http.Request) (repository.WebhookDeliveryFilt
 
 	if v := strings.ToLower(q.Get("source")); v != "" {
 		switch v {
-		case "shopify", "razorpay":
+		case "shopify":
 			filter.Provider = v
 		default:
-			return filter, "invalid source, expected shopify or razorpay"
+			// "razorpay" is deliberately rejected here, not accepted and
+			// silently empty (I2, review 2027-01-02): every Razorpay
+			// delivery is recorded with AppID nil (billing.go's
+			// recordDelivery — a Razorpay billing event is about this
+			// service's own plan tier, not any one Shopify app) and
+			// FindByAppID structurally cannot match a nil app_id row, so
+			// ?source=razorpay on this APP-SCOPED endpoint could never
+			// return anything but an empty set. Accepting it as valid
+			// input would be a filter that cannot match, presented to the
+			// user as "No webhooks match your filters" forever. Razorpay
+			// deliveries are still recorded (billing.go) for an operator
+			// to query directly; they do not yet have an org-scoped reader
+			// to expose through this or any other endpoint.
+			return filter, "invalid source, expected shopify"
 		}
 	}
 
@@ -222,19 +242,22 @@ func buildWebhookDeliveriesReport(deliveries []*entity.WebhookDelivery) webhookD
 	}
 }
 
-// webhookSuccessRate returns (total-failed)/total clamped to [0,1], 1.0 when
-// total is 0 (no deliveries is not a failure — avoids a divide-by-zero that
-// would otherwise have to be rendered as some other magic value).
-func webhookSuccessRate(total, failed int) float64 {
+// webhookSuccessRate returns (total-failed)/total clamped to [0,1], or nil
+// when total is 0. A rate over zero events is unknown, not a measured 100%
+// (I1) — the old "return 1 to avoid a divide-by-zero" reasoning solved the
+// arithmetic problem by fabricating a figure the zero-deliveries case has
+// no measurement behind at all, the same defect class as the `0%` this
+// feature replaced, with the sign flipped.
+func webhookSuccessRate(total, failed int) *float64 {
 	if total <= 0 {
-		return 1
+		return nil
 	}
 	rate := float64(total-failed) / float64(total)
 	if rate < 0 {
-		return 0
+		rate = 0
 	}
 	if rate > 1 {
-		return 1
+		rate = 1
 	}
-	return rate
+	return &rate
 }

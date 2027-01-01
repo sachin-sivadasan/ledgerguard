@@ -68,6 +68,14 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	if topic == "" {
 		logging.FromContext(r.Context()).Warn("missing X-Shopify-Topic header")
+		// Recorded (Minor, review 2027-01-02): this was the feature's one
+		// remaining unrecorded exit on an already-authenticated request —
+		// the token middleware already verified this caller, so there is
+		// nothing to withhold a row over, unlike Razorpay's pre-signature
+		// exits (I3) where the request itself is untrusted. Using
+		// unknownWebhookTopic rather than inventing a topic-shaped string,
+		// same convention as recordBodyReadFailure just above.
+		h.recordDelivery(r, unknownWebhookTopic, shopID, body, http.StatusBadRequest, fmt.Errorf("missing X-Shopify-Topic header"))
 		apierror.WriteStatus(w, http.StatusBadRequest, "missing topic header")
 		return
 	}

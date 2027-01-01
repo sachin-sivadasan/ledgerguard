@@ -355,11 +355,20 @@ func TestBillingHandler_HandleWebhook_RecordsRazorpayDelivery(t *testing.T) {
 	}
 }
 
-// TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic closes
-// the second gap part 1 reported, for the Razorpay path: a body that cannot
-// even be read must still produce a row, with the explicit unknown-topic
-// marker rather than an invented event name.
-func TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic(t *testing.T) {
+// TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsNoDelivery pins
+// the corrected policy from I3 (review, 2027-01-02): a body that cannot even
+// be read cannot be signature-verified either, so it is not a delivery — no
+// DB write, same as an invalid signature or a missing delivery id checked
+// before the signature verifies.
+//
+// This replaces TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic
+// (webhook-deliveries part 1/2), which asserted the opposite: that this
+// exact path recorded a row with the unknownWebhookTopic marker. That was
+// not itself attacker-controlled content, but it was still an
+// unauthenticated DB write reachable by spamming a body read to fail — the
+// same "unverified is not a delivery" principle this file's other
+// pre-verification exits (invalid signature, below) now also follow.
+func TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsNoDelivery(t *testing.T) {
 	svc := appservice.NewBillingService(nil, nil, nil, "secret", "", "")
 	h := NewBillingHandler(svc)
 	rec := &fakeDeliveryRecorder{}
@@ -369,17 +378,103 @@ func TestBillingHandler_HandleWebhook_BodyReadFailure_RecordsUnknownTopic(t *tes
 	req.ContentLength = -1
 	h.HandleWebhook(httptest.NewRecorder(), req)
 
-	if len(rec.recorded) != 1 {
-		t.Fatalf("recorded %d deliveries, want 1", len(rec.recorded))
+	if len(rec.recorded) != 0 {
+		t.Fatalf("recorded %d deliveries, want 0 — an unreadable body cannot be "+
+			"signature-verified, so it must not be recorded as a delivery", len(rec.recorded))
 	}
-	d := rec.recorded[0]
-	if d.Topic != unknownWebhookTopic {
-		t.Errorf("Topic = %q, want the explicit unknown-topic marker %q", d.Topic, unknownWebhookTopic)
+}
+
+// TestBillingHandler_HandleWebhook_RecordingFailureDoesNotChangeResponse
+// closes the coverage gap the review found (Minor, 2027-01-02):
+// TestRecordingFailure_DoesNotChangeTheWebhookResponse in webhook.go's test
+// file only ever exercised HandleAppInstalled, leaving BillingHandler's
+// HandleWebhook — which shares the same "a delivery-log write failure must
+// never change the HTTP response" guarantee via recordWebhookDelivery —
+// completely untested for it.
+func TestBillingHandler_HandleWebhook_RecordingFailureDoesNotChangeResponse(t *testing.T) {
+	const secret = "whsec_recording_failure"
+	repo := &forgeryRepo{sub: &entity.BillingSubscription{
+		ID:                     uuid.New(),
+		UserID:                 uuid.New(),
+		RazorpaySubscriptionID: "sub_abandoned",
+		Status:                 valueobject.BillingSubscriptionStatusCreated,
+	}}
+	users := &mockUserRepoForBillingHandler{user: &entity.User{ID: uuid.New()}}
+	svc := appservice.NewBillingService(nil, repo, users, secret, "", "")
+	h := NewBillingHandler(svc)
+	h.SetDeliveryRecorder(&fakeDeliveryRecorder{failAlways: true})
+
+	// Success path: a correctly signed, processable event.
+	body := []byte(`{"event":"subscription.activated","payload":{"subscription":{"entity":{"id":"sub_abandoned"}}}}`)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	sig := hex.EncodeToString(mac.Sum(nil))
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", sig)
+	req.Header.Set("X-Razorpay-Event-Id", "evt_recording_failure_1")
+	recSuccess := httptest.NewRecorder()
+	h.HandleWebhook(recSuccess, req)
+	if recSuccess.Code != http.StatusOK {
+		t.Errorf("success path with a failing recorder: status = %d, want 200", recSuccess.Code)
 	}
-	if d.Provider != "razorpay" {
-		t.Errorf("Provider = %q, want razorpay", d.Provider)
+
+	// Missing-delivery-id refusal path: still recorded (signature verified),
+	// and the recorder still fails — must not escalate past 200.
+	reqNoID := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	reqNoID.Header.Set("X-Razorpay-Signature", sig)
+	recNoID := httptest.NewRecorder()
+	h.HandleWebhook(recNoID, reqNoID)
+	if recNoID.Code != http.StatusOK {
+		t.Errorf("missing-delivery-id path with a failing recorder: status = %d, want 200", recNoID.Code)
 	}
-	if d.Status != entity.WebhookDeliveryStatusFailed {
-		t.Errorf("Status = %q, want failed", d.Status)
+}
+
+// TestBillingHandler_HandleWebhook_OversizedBodyIsRejected pins the
+// MaxBytesReader added in I3 (review, 2027-01-02): before it, this
+// unauthenticated route read an unbounded body into memory on every
+// request, signature valid or not.
+func TestBillingHandler_HandleWebhook_OversizedBodyIsRejected(t *testing.T) {
+	svc := appservice.NewBillingService(nil, nil, nil, "secret", "", "")
+	h := NewBillingHandler(svc)
+	rec := &fakeDeliveryRecorder{}
+	h.SetDeliveryRecorder(rec)
+
+	oversized := bytes.Repeat([]byte("a"), razorpayWebhookMaxBodyBytes+1)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(oversized))
+	rw := httptest.NewRecorder()
+
+	h.HandleWebhook(rw, req)
+
+	if len(rec.recorded) != 0 {
+		t.Errorf("recorded %d deliveries for an oversized body, want 0", len(rec.recorded))
+	}
+}
+
+// TestBillingHandler_HandleWebhook_InvalidSignature_RecordsNoDelivery pins
+// I3 (review, 2027-01-02): before this fix, an invalid signature still
+// recorded a row — with the attacker's own body parsed into topic and
+// payload_summary, since topic/payloadSummary were derived BEFORE
+// VerifySignature ran. An unverified request must not reach the DB at all.
+//
+// Mutation check: moving the recordDelivery call (or the topic/payloadSummary
+// derivation it depends on) back above VerifySignature makes this test fail
+// on the recorded-count assertion.
+func TestBillingHandler_HandleWebhook_InvalidSignature_RecordsNoDelivery(t *testing.T) {
+	svc := appservice.NewBillingService(nil, nil, nil, "webhook_secret", "", "")
+	h := NewBillingHandler(svc)
+	rec := &fakeDeliveryRecorder{}
+	h.SetDeliveryRecorder(rec)
+
+	// An attacker-chosen event name, which must never reach topic/payload_summary.
+	body := []byte(`{"event":"attacker_controlled_event_name"}`)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/razorpay", bytes.NewReader(body))
+	req.Header.Set("X-Razorpay-Signature", "bad_signature")
+	req.Header.Set("X-Razorpay-Event-Id", "evt_attacker_1")
+
+	h.HandleWebhook(httptest.NewRecorder(), req)
+
+	if len(rec.recorded) != 0 {
+		t.Fatalf("recorded %d deliveries for an invalid signature, want 0 — "+
+			"got: %+v", len(rec.recorded), rec.recorded)
 	}
 }

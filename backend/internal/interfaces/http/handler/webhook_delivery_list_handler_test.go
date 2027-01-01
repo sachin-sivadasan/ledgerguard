@@ -217,8 +217,42 @@ func TestListDeliveries_SuccessRateComputedOverFilteredRangeNotPage(t *testing.T
 	if resp.FailedInRange != 1 {
 		t.Errorf("FailedInRange = %d, want 1", resp.FailedInRange)
 	}
-	if got, want := resp.SuccessRate, 0.75; got != want {
+	if resp.SuccessRate == nil {
+		t.Fatalf("SuccessRate is nil, want a value (there are 4 deliveries in range)")
+	}
+	if got, want := *resp.SuccessRate, 0.75; got != want {
 		t.Errorf("SuccessRate = %v, want %v (3/4, independent of paging)", got, want)
+	}
+}
+
+// TestListDeliveries_SuccessRateNilWhenNoDeliveries proves I1 (review,
+// 2027-01-02): a rate over zero events is UNKNOWN, not a measured 100%.
+// Before this fix, SuccessRate was a plain float64 that returned 1 for
+// zero deliveries, which the Webhooks page rendered as "Success Rate
+// 100.0%" directly above "No deliveries in this range" — the same
+// fabrication the 0% this feature replaced, with the sign flipped.
+//
+// Mutation check: reverting webhookSuccessRate to "return 1 (as a pointer)
+// when total <= 0" makes this test fail on the nil assertion.
+func TestListDeliveries_SuccessRateNilWhenNoDeliveries(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	h := NewWebhookDeliveryListHandler(&mockWebhookDeliveryRepo{}, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, true)
+
+	req := newDeliveryListRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.ListDeliveries(rec, req)
+
+	var resp webhookDeliveriesReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.TotalInRange != 0 {
+		t.Fatalf("expected an empty result set for this case, got %d", resp.TotalInRange)
+	}
+	if resp.SuccessRate != nil {
+		t.Errorf("SuccessRate = %v, want nil — zero deliveries is not a measured 100%%", *resp.SuccessRate)
 	}
 }
 
@@ -253,11 +287,11 @@ func TestListDeliveries_SourceFilter(t *testing.T) {
 
 	repo := &mockWebhookDeliveryRepo{deliveries: []*entity.WebhookDelivery{
 		entity.NewWebhookDelivery(appID, "shopify", "app/installed", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
-		entity.NewWebhookDelivery(appID, "razorpay", "subscription.charged", entity.WebhookDeliveryStatusSuccess, http.StatusOK, nil, nil, "x"),
+		entity.NewWebhookDelivery(appID, "shopify", "app/uninstalled", entity.WebhookDeliveryStatusFailed, http.StatusOK, nil, nil, "x"),
 	}}
 	h := NewWebhookDeliveryListHandler(repo, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
 
-	req := newDeliveryListRequest(t, appID, partnerAccount, "source=razorpay")
+	req := newDeliveryListRequest(t, appID, partnerAccount, "source=shopify")
 	rec := httptest.NewRecorder()
 	h.ListDeliveries(rec, req)
 
@@ -265,8 +299,31 @@ func TestListDeliveries_SourceFilter(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.TotalInRange != 1 || resp.Deliveries[0].Source != "razorpay" {
-		t.Fatalf("source=razorpay filter did not narrow the result: %+v", resp)
+	if resp.TotalInRange != 2 {
+		t.Fatalf("source=shopify filter should match every row on this endpoint (only shopify can ever be app-scoped): %+v", resp)
+	}
+}
+
+// TestListDeliveries_RazorpaySourceFilterRejected proves I2 (review,
+// 2027-01-02): ?source=razorpay on this APP-SCOPED endpoint is rejected as
+// invalid input, not silently accepted as a filter that can never match.
+// Every Razorpay delivery is recorded with AppID nil (billing.go), and
+// FindByAppID structurally cannot match a nil app_id row — so accepting
+// "razorpay" here would be a filter the UI could offer that always returns
+// an empty set, forever, with no way for the user to tell that apart from
+// "no failures."
+func TestListDeliveries_RazorpaySourceFilterRejected(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	h := NewWebhookDeliveryListHandler(&mockWebhookDeliveryRepo{}, &mockAppRepoForSub{app: app}, &mockPartnerRepoForSub{account: partnerAccount}, false)
+
+	req := newDeliveryListRequest(t, appID, partnerAccount, "source=razorpay")
+	rec := httptest.NewRecorder()
+	h.ListDeliveries(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for source=razorpay on an app-scoped endpoint, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

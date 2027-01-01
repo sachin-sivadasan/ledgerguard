@@ -1,16 +1,24 @@
-enum WebhookSource { shopify, razorpay }
+/// This page is app-scoped (`GET /api/v1/apps/{appID}/webhook-deliveries`),
+/// and every Razorpay delivery is recorded with `appId` nil — a Razorpay
+/// billing event is about this service's own plan tier, not any one
+/// Shopify app (`billing.go`'s `recordDelivery`) — so it can never match an
+/// app-scoped query. `shopify` is therefore the only value this endpoint
+/// can ever return (I2, review 2027-01-02: `razorpay` was removed rather
+/// than kept as a dead enum case /dead filter option that could never
+/// match anything on this page).
+enum WebhookSource { shopify }
 
 enum WebhookStatus { success, failed }
 
 /// Parses the server's lowercase `source` string. Returns null — never a
-/// default provider — for anything unrecognized, so an unknown value is
-/// dropped rather than rendered as a fabricated "Shopify" badge.
+/// default provider — for anything unrecognized (including `razorpay`,
+/// which this app-scoped endpoint can never actually send — see
+/// [WebhookSource]'s doc), so an unknown value is dropped rather than
+/// rendered as a fabricated "Shopify" badge.
 WebhookSource? webhookSourceFromString(String? value) {
   switch (value) {
     case 'shopify':
       return WebhookSource.shopify;
-    case 'razorpay':
-      return WebhookSource.razorpay;
     default:
       return null;
   }
@@ -66,7 +74,6 @@ class WebhookEvent {
 
   String get sourceLabel => switch (source) {
         WebhookSource.shopify => 'Shopify',
-        WebhookSource.razorpay => 'Razorpay',
       };
 
   /// Returns null — and the row must be dropped by the caller, never
@@ -123,7 +130,14 @@ class WebhookDeliveriesReport {
   final int failedInRange;
 
   /// 0..1, as the server sends it (never a client-side re-derivation).
-  final double successRate;
+  /// Null when the server sends `null` — zero deliveries in range, where a
+  /// success rate is genuinely UNKNOWN, not a measured 100%. I1 (review,
+  /// 2027-01-02): this used to default to 0 when absent and the server
+  /// used to send 1.0 for zero deliveries, together rendering "Success
+  /// Rate 100.0%" above "No deliveries in this range" — the same
+  /// fabrication the `0%` this whole feature exists to remove, with the
+  /// sign flipped. Never coerce this back to a number.
+  final double? successRate;
 
   final List<WebhookEvent> deliveries;
 
@@ -156,7 +170,10 @@ class WebhookDeliveriesReport {
     return WebhookDeliveriesReport(
       totalInRange: (json['totalInRange'] as num?)?.toInt() ?? 0,
       failedInRange: (json['failedInRange'] as num?)?.toInt() ?? 0,
-      successRate: (json['successRate'] as num?)?.toDouble() ?? 0,
+      // No `?? 0` fallback (I1): `null` here means "unknown", and 0 would
+      // render as a measured 0% success rate, which is just as fabricated
+      // as the old 100% for zero deliveries.
+      successRate: (json['successRate'] as num?)?.toDouble(),
       deliveries: rows,
       deliveriesTotal:
           (json['deliveriesTotal'] as num?)?.toInt() ?? rows.length,
@@ -178,7 +195,7 @@ class WebhookDeliveriesReport {
   static WebhookDeliveriesReport empty() => const WebhookDeliveriesReport(
         totalInRange: 0,
         failedInRange: 0,
-        successRate: 0,
+        successRate: null,
         deliveries: [],
         deliveriesTotal: 0,
         receivingEnabled: null,

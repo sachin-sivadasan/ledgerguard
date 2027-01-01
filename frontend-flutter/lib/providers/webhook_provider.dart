@@ -55,13 +55,14 @@ class WebhookProvider extends ChangeNotifier {
   int get totalInRange => _report?.totalInRange ?? 0;
   int get failedInRange => _report?.failedInRange ?? 0;
 
-  /// '—' before a report has ever loaded; otherwise the server's
-  /// `successRate` (0..1) formatted as a percentage. Never derived from
+  /// '—' before a report has ever loaded, OR when the server's
+  /// `successRate` is null — zero deliveries in range, where a rate is
+  /// genuinely unknown, not a measured 100% (I1). Never derived from
   /// [deliveries].length, which would silently go wrong under paging.
   String get successRate {
-    final r = _report;
-    if (r == null) return '—';
-    return '${(r.successRate * 100).toStringAsFixed(1)}%';
+    final rate = _report?.successRate;
+    if (rate == null) return '—';
+    return '${(rate * 100).toStringAsFixed(1)}%';
   }
 
   List<WebhookEvent> get deliveries => _report?.deliveries ?? const [];
@@ -119,16 +120,8 @@ class WebhookProvider extends ChangeNotifier {
     }
   }
 
-  (String, String) _startAndEndOfRange() {
-    final now = DateTime.now();
-    final to = _fmt(now);
-    final from = switch (_timeRange) {
-      TimeRange.today => _fmt(now),
-      TimeRange.thisWeek => _fmt(now.subtract(const Duration(days: 7))),
-      TimeRange.thisMonth => _fmt(DateTime(now.year, now.month, 1)),
-    };
-    return (from, to);
-  }
+  (String, String) _startAndEndOfRange() =>
+      startAndEndOfRange(_timeRange, DateTime.now());
 
   void setSelectedApp(String? appId) {
     _selectedAppId = appId;
@@ -170,6 +163,36 @@ class WebhookProvider extends ChangeNotifier {
 
 String _fmt(DateTime d) =>
     '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// Resolves [range] to concrete (from, to) YYYY-MM-DD bounds, given [now] —
+/// an injectable parameter (same pattern as `resolveDateRange` in
+/// `core/date_range.dart`) so this is directly testable without depending
+/// on the test runner's local timezone.
+///
+/// Uses UTC, not local time like the sibling report providers'
+/// `resolveDateRange` (Minor, review 2027-01-02). The server parses
+/// ?from/?to as YYYY-MM-DD with `time.Parse` — which defaults to UTC —
+/// against `ReceivedAt` values stored in UTC. Computing the date string
+/// from LOCAL "now" in a positive UTC offset (e.g. IST, UTC+5:30) silently
+/// drops the first few hours of "Today": a delivery at 2027-01-02T02:00
+/// IST is 2027-01-01T20:30 UTC, before the server's
+/// `from=2027-01-02T00:00:00Z` bound, so it is excluded even though it is
+/// "today" to the viewer. A multi-day window (the sibling providers'
+/// shortest preset is 7 days) hides this as a few hours of slop at one
+/// edge; "Today" has no slack to hide it in. Using UTC here means
+/// "Today"/"This Week"/"This Month" are UTC calendar periods, not the
+/// viewer's local ones — a known, documented trade-off, not a silently
+/// dropped window.
+(String, String) startAndEndOfRange(TimeRange range, DateTime now) {
+  final utcNow = now.toUtc();
+  final to = _fmt(utcNow);
+  final from = switch (range) {
+    TimeRange.today => _fmt(utcNow),
+    TimeRange.thisWeek => _fmt(utcNow.subtract(const Duration(days: 7))),
+    TimeRange.thisMonth => _fmt(DateTime.utc(utcNow.year, utcNow.month, 1)),
+  };
+  return (from, to);
+}
 
 /// Rows shown on the Webhooks page before server-side paging would be
 /// needed — matches the previous client-side `.take(50)` cutoff.

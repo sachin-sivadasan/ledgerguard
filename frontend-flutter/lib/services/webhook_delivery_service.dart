@@ -30,8 +30,12 @@ class WebhookDeliveryService {
           status == WebhookStatus.success ? 'success' : 'failed';
     }
     if (source != null) {
-      queryParameters['source'] =
-          source == WebhookSource.shopify ? 'shopify' : 'razorpay';
+      // WebhookSource has only one value on this app-scoped page (I2) —
+      // see WebhookSource's doc for why Razorpay was removed rather than
+      // kept as a filter value that could never match.
+      queryParameters['source'] = switch (source) {
+        WebhookSource.shopify => 'shopify',
+      };
     }
     if (limit != null) queryParameters['limit'] = limit;
     if (offset != null) queryParameters['offset'] = offset;

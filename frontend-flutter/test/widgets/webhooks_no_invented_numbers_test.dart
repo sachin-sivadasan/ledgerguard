@@ -185,10 +185,13 @@ void main() {
       await _pumpScreen(
         tester,
         webhookService: _StubWebhookDeliveryService(
+          // successRate is null here, matching what the server actually
+          // sends for zero deliveries (I1, review 2027-01-02) — a rate
+          // over zero events is unknown, never a measured 0% or 100%.
           result: const WebhookDeliveriesReport(
             totalInRange: 0,
             failedInRange: 0,
-            successRate: 1,
+            successRate: null,
             deliveriesTotal: 0,
             deliveries: [],
             receivingEnabled: false,
@@ -198,10 +201,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Webhook receiving is off'), findsOneWidget);
-      expect(find.text('0%'), findsNothing,
-          reason: 'this is F57c\'s exact fabricated figure — zero '
-              'deliveries under a confirmed-off host must read as "off", '
-              'never as a measured 0% success rate');
+      // Broad guard (I1): no percentage renders at all for zero deliveries
+      // — not just that '0%' specifically is absent, which a substitute
+      // fabrication ('100%') would still have passed.
+      expect(find.textContaining('%'), findsNothing,
+          reason: 'F57c\'s original defect was a fabricated 0%; this guard '
+              'must also catch the sign-flipped substitute (a fabricated '
+              '100%) this review found, not just the one literal string');
       expect(find.text('Something went wrong'), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
     },
@@ -218,7 +224,7 @@ void main() {
           result: const WebhookDeliveriesReport(
             totalInRange: 0,
             failedInRange: 0,
-            successRate: 1,
+            successRate: null,
             deliveriesTotal: 0,
             deliveries: [],
             receivingEnabled: true,
@@ -232,7 +238,13 @@ void main() {
           reason: 'receiving is confirmed ON — telling the user it is off '
               'would send them looking for a setting that is already '
               'correct');
-      expect(find.text('0%'), findsNothing);
+      // I1: zero deliveries must not render ANY percentage — neither the
+      // old 0% fabrication nor the sign-flipped 100% this review found.
+      expect(find.textContaining('%'), findsNothing);
+      expect(find.text('—'), findsWidgets,
+          reason: 'the Success Rate KPI tile still renders, with an em '
+              'dash for the genuinely unknown rate — same convention as '
+              'MrrLostText for an unknown figure, not an omitted tile');
     },
   );
 
@@ -256,6 +268,7 @@ void main() {
               'rendering "off" for it would be exactly the invented-default '
               'defect this fix removes');
       expect(find.text('No deliveries in this range'), findsOneWidget);
+      expect(find.textContaining('%'), findsNothing);
     },
   );
 

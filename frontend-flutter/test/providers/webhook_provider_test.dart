@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ledgerguard_flutter/core/network/api_client.dart';
 import 'package:ledgerguard_flutter/models/webhook_model.dart';
+import 'package:ledgerguard_flutter/providers/events_provider.dart' show TimeRange;
 import 'package:ledgerguard_flutter/providers/webhook_provider.dart';
 import 'package:ledgerguard_flutter/services/webhook_delivery_service.dart';
 
@@ -221,14 +222,61 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(service.requests.last['status'], WebhookStatus.failed);
 
-      provider.setSourceFilter(WebhookSource.razorpay);
+      provider.setSourceFilter(WebhookSource.shopify);
       await Future<void>.delayed(Duration.zero);
-      expect(service.requests.last['source'], WebhookSource.razorpay);
+      expect(service.requests.last['source'], WebhookSource.shopify);
 
       provider.clearFilters();
       await Future<void>.delayed(Duration.zero);
       expect(service.requests.last['status'], isNull);
       expect(service.requests.last['source'], isNull);
+    });
+  });
+
+  group('startAndEndOfRange — UTC, not local time (Minor, review 2027-01-02)', () {
+    // Dart's DateTime has no constructable arbitrary-offset local time
+    // without the `timezone` package (`.toUtc()` on a non-UTC instance
+    // depends on the TEST PROCESS'S OWN system timezone, which is not
+    // controllable here) — so this cannot literally construct "2am IST"
+    // and watch it misbehave under the pre-fix local-time code. What IS
+    // deterministic and worth pinning: the UTC INSTANT's calendar date is
+    // what drives the bound, not whatever local wall-clock date a caller
+    // might have computed from the same instant under a positive offset.
+    // A UTC instant of 2027-01-01T20:30Z is "2027-01-01" in UTC terms; a
+    // caller in IST (+5:30) reading its own LOCAL clock at this exact
+    // instant would see 2027-01-02T02:00, one calendar day ahead. The old
+    // code used that local date; this pins that the new code uses the UTC
+    // one instead.
+    test('"Today" resolves from the UTC calendar date of the instant, not a '
+        'later local calendar date the same instant could report under a '
+        'positive UTC offset', () {
+      final utcInstant = DateTime.utc(2027, 1, 1, 20, 30); // still "today" = Jan 1 in UTC
+      final (from, to) = startAndEndOfRange(TimeRange.today, utcInstant);
+
+      expect(from, '2027-01-01');
+      expect(to, '2027-01-01');
+      // The local date an IST viewer's wall clock would show at this same
+      // instant (Jan 2) must NOT be what "Today" resolved to.
+      expect(from, isNot('2027-01-02'));
+    });
+
+    test('thisWeek/thisMonth also compute from the UTC calendar date', () {
+      final utcInstant = DateTime.utc(2027, 1, 1, 20, 30);
+
+      final week = startAndEndOfRange(TimeRange.thisWeek, utcInstant);
+      expect(week.$1, '2026-12-25'); // 7 days back from the UTC instant
+      expect(week.$2, '2027-01-01');
+
+      final month = startAndEndOfRange(TimeRange.thisMonth, utcInstant);
+      expect(month.$1, '2027-01-01'); // 1st of the UTC month
+      expect(month.$2, '2027-01-01');
+    });
+
+    test('a DateTime already flagged UTC round-trips through toUtc() unchanged', () {
+      final utcNow = DateTime.utc(2027, 1, 2, 10);
+      final (from, to) = startAndEndOfRange(TimeRange.today, utcNow);
+      expect(from, '2027-01-02');
+      expect(to, '2027-01-02');
     });
   });
 }

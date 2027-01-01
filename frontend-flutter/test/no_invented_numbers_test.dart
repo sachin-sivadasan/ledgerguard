@@ -196,9 +196,14 @@ void main() {
       expect(e, isNull);
     });
 
-    test('a complete row survives', () {
+    test(
+        'a row with source "razorpay" is dropped — this app-scoped endpoint '
+        'can never actually send one (I2, review 2027-01-02: every Razorpay '
+        'delivery is recorded with a nil appId and so can never match an '
+        'app-scoped query), so the enum value was removed rather than kept '
+        'as a dead case', () {
       final e = WebhookEvent.fromJson({
-        'id': 'd3',
+        'id': 'd2b',
         'receivedAt': '2026-12-01T00:00:00Z',
         'source': 'razorpay',
         'topic': 'payment.captured',
@@ -206,8 +211,21 @@ void main() {
         'payloadSummary': 'topic=payment.captured bytes=40',
         'httpStatus': 200,
       });
+      expect(e, isNull);
+    });
+
+    test('a complete row survives', () {
+      final e = WebhookEvent.fromJson({
+        'id': 'd3',
+        'receivedAt': '2026-12-01T00:00:00Z',
+        'source': 'shopify',
+        'topic': 'orders/create',
+        'status': 'success',
+        'payloadSummary': 'topic=orders/create bytes=40',
+        'httpStatus': 200,
+      });
       expect(e, isNotNull);
-      expect(e!.source, WebhookSource.razorpay);
+      expect(e!.source, WebhookSource.shopify);
       expect(e.status, WebhookStatus.success);
     });
   });

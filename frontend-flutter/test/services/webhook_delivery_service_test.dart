@@ -103,13 +103,13 @@ void main() {
           {
             'id': 'd2',
             'receivedAt': '2026-12-24T10:00:00Z',
-            'source': 'razorpay',
-            'topic': 'payment.captured',
+            'source': 'shopify',
+            'topic': 'app/installed',
             // appId omitted: AppID nil -> server writes "" per
             // webhook_delivery_list_handler.go's buildWebhookDeliveriesReport.
             'appId': '',
             'status': 'success',
-            'payloadSummary': 'topic=payment.captured bytes=40',
+            'payloadSummary': 'topic=app/installed bytes=40',
             'httpStatus': 200,
           },
         ],
@@ -177,9 +177,26 @@ void main() {
       final report = WebhookDeliveriesReport.fromJson({'deliveries': []});
       expect(report.totalInRange, 0);
       expect(report.failedInRange, 0);
-      expect(report.successRate, 0);
+      // successRate has no `?? 0` fallback (I1, review 2027-01-02): absent
+      // is UNKNOWN, and 0 would render as a measured 0% just as wrongly as
+      // the old server-side default of 1 rendered as a measured 100%.
+      expect(report.successRate, isNull);
       expect(report.deliveriesTotal, 0);
       expect(report.deliveries, isEmpty);
+    });
+
+    test('successRate null (the server\'s answer for zero deliveries) decodes as null, never 0',
+        () {
+      final report = WebhookDeliveriesReport.fromJson({
+        'totalInRange': 0,
+        'failedInRange': 0,
+        'successRate': null,
+        'deliveriesTotal': 0,
+        'deliveries': [],
+      });
+      expect(report.successRate, isNull,
+          reason: 'a rate over zero events is unknown, not a measured 0% '
+              'or 100%');
     });
   });
 

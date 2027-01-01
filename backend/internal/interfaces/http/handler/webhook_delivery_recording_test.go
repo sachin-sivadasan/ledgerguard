@@ -160,6 +160,45 @@ func TestRecordingFailure_DoesNotChangeTheWebhookResponse(t *testing.T) {
 	}
 }
 
+// TestRecordingFailure_DoesNotChangeTheWebhookResponse_OtherHandlers closes
+// the coverage gap the review found (Minor, 2027-01-02): the test above only
+// ever exercised HandleAppInstalled. The other four handlers in this file
+// call recordDelivery/recordBodyReadFailure from the same recordWebhookDelivery
+// helper and share the "return 200 on a processing failure" policy, but
+// nothing proved a failing RECORDER does not change THEIR response either —
+// a per-handler regression (e.g. one handler checking the recorder's error
+// and escalating) would not have been caught by testing only one of five.
+func TestRecordingFailure_DoesNotChangeTheWebhookResponse_OtherHandlers(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(h *WebhookHandler, w http.ResponseWriter, r *http.Request)
+	}{
+		{"HandleWebhook", func(h *WebhookHandler, w http.ResponseWriter, r *http.Request) { h.HandleWebhook(w, r) }},
+		{"HandleSubscriptionUpdate", func(h *WebhookHandler, w http.ResponseWriter, r *http.Request) { h.HandleSubscriptionUpdate(w, r) }},
+		{"HandleAppUninstalled", func(h *WebhookHandler, w http.ResponseWriter, r *http.Request) { h.HandleAppUninstalled(w, r) }},
+		{"HandleBillingFailure", func(h *WebhookHandler, w http.ResponseWriter, r *http.Request) { h.HandleBillingFailure(w, r) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := service.NewWebhookService(&mockSubscriptionRepo{}, &mockAppRepo{})
+			h := NewWebhookHandler(svc)
+			h.SetDeliveryRecorder(&fakeDeliveryRecorder{failAlways: true})
+
+			// Malformed body fails processing in every one of these
+			// handlers (json.Unmarshal fails first — see malformedBody's
+			// doc). Recording ALSO fails (failAlways). Neither failure may
+			// escalate the response past the handler's own 200 policy.
+			rec := httptest.NewRecorder()
+			tc.call(h, rec, newWebhookPost(malformedBody, "app_subscriptions/update"))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s: status = %d, want 200 — a delivery-log write failure must "+
+					"never turn into a retry storm", tc.name, rec.Code)
+			}
+		})
+	}
+}
+
 // The tenancy guarantee, end to end through the handler and the real
 // repository port: a delivery recorded with no verified app (AppID nil) must
 // never come back from an app-scoped query, while one recorded for a real
@@ -244,6 +283,25 @@ func TestHandleAppInstalled_BodyReadFailure_RecordsUnknownTopic(t *testing.T) {
 	h, rec := newRecordingWebhookHandler()
 	h.HandleAppInstalled(httptest.NewRecorder(), newWebhookPostWithUnreadableBody())
 	assertUnknownTopicFailedDelivery(t, rec, "HandleAppInstalled")
+}
+
+// TestHandleWebhook_MissingTopic_RecordsUnknownTopic pins the fix for the
+// Minor the review found (2027-01-02): a request missing X-Shopify-Topic
+// used to return 400 with no row recorded at all — the feature's one
+// remaining unrecorded exit on an already-authenticated request (the
+// webhook-identity middleware already verified this caller; unlike
+// Razorpay's pre-signature exits, I3, there is no untrusted content to
+// withhold a row over here).
+func TestHandleWebhook_MissingTopic_RecordsUnknownTopic(t *testing.T) {
+	h, rec := newRecordingWebhookHandler()
+	req := newWebhookPost([]byte(`{}`), "") // no X-Shopify-Topic header
+	w := httptest.NewRecorder()
+	h.HandleWebhook(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	assertUnknownTopicFailedDelivery(t, rec, "HandleWebhook (missing topic)")
 }
 
 func assertUnknownTopicFailedDelivery(t *testing.T, rec *fakeDeliveryRecorder, handlerName string) {

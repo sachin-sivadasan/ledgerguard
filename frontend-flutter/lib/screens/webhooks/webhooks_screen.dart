@@ -202,10 +202,11 @@ class _WebhooksScreenState extends State<WebhooksScreen> with DataLoadingMixin {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // WebhookSource only ever has one value on this
+                    // app-scoped page (I2 — see WebhookSource's doc), so
+                    // there is no second icon to branch to.
                     Icon(
-                      wh.source == WebhookSource.shopify
-                          ? Icons.shopping_cart
-                          : Icons.payment,
+                      Icons.shopping_cart,
                       size: 20,
                       color: isFailed ? LgColors.critical : LgColors.info,
                     ),
@@ -290,6 +291,10 @@ String _rangeLabel(TimeRange range) => switch (range) {
       TimeRange.thisMonth => 'This Month',
     };
 
+// _SourceFilter offers "All Sources" / "Shopify" only (I2, review
+// 2027-01-02): Razorpay was removed — this app-scoped endpoint can never
+// return a Razorpay row (see WebhookSource's doc) — rather than kept as a
+// filter option that could never match anything.
 class _SourceFilter extends StatelessWidget {
   final WebhookSource? value;
   final ValueChanged<WebhookSource?> onChanged;
@@ -303,13 +308,9 @@ class _SourceFilter extends StatelessWidget {
         const PopupMenuItem(value: null, child: Text('All Sources')),
         const PopupMenuItem(
             value: WebhookSource.shopify, child: Text('Shopify')),
-        const PopupMenuItem(
-            value: WebhookSource.razorpay, child: Text('Razorpay')),
       ],
       child: Chip(
-        label: Text(value != null
-            ? (value == WebhookSource.shopify ? 'Shopify' : 'Razorpay')
-            : 'Source'),
+        label: Text(value != null ? 'Shopify' : 'Source'),
         deleteIcon: value != null ? const Icon(Icons.close, size: 14) : null,
         onDeleted: value != null ? () => onChanged(null) : null,
       ),

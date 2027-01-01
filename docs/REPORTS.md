@@ -203,7 +203,7 @@ Index page: `docs/wireframes/19-reports.svg`.
 | Report | Status |
 |---|---|
 | **Revenue at Risk** | ✅ **Shipped** — `backend/.../revenue_at_risk_handler.go` + `frontend-flutter/.../revenue_at_risk_screen.dart`; live on app.ledgerspear.com |
-| **Churn** | ✅ **Shipped** — `backend/.../churn_handler.go` (12 tests) + `frontend-flutter/.../churn_screen.dart`; churn %, MRR lost, ranked churned stores, trend, CSV. Merged to main (PR #4). |
+| **Churn** | ✅ **Shipped** — `backend/.../churn_handler.go` + `frontend-flutter/.../churn_screen.dart`; churn %, MRR lost, ranked churned stores, trend, CSV. **MRR lost is the last price actually in force** (the store's most recent positive recurring charge), not `MRRCents()`/`BasePriceCents` — those stay the modal price and the two deliberately differ for a churned store (F16b, 2027-01-01). Merged to main (PR #4). |
 | **Retention / Renewal** | ✅ **Shipped** — `backend/.../retention_handler.go` (15 tests) + `frontend-flutter/.../retention_screen.dart`; renewal rate + trend, retained MRR, reactivations, Retention-by-Plan table, CSV. Merged to main (PR #5). |
 | **Retention Cohorts** | ✅ **Shipped** — hardened `backend/.../cohort_handler.go` (13 tests, was 0; M0 baseline fix, deterministic churn date, 500→503, CSV, /reports/cohorts alias) + `frontend-flutter/.../cohorts_screen.dart` + reusable `CohortHeatmap` widget. Merged to main (PR #6). |
 | **Reviews** | ✅ **Shipped** — `backend/.../review_report.go` (16 tests, was 0; new `FindAllByAppID` repo method, avg/distribution/sentiment/recent, out-of-range guard, 503, CSV) + `frontend-flutter/.../reviews_screen.dart`, reusing the `AppReview` model. Merged to main (PR #7). |

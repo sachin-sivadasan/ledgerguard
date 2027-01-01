@@ -83,6 +83,36 @@ half false, in the direction that makes the product better.**
 > Both are defensible answers to different questions — what was not defensible was one
 > number silently trying to answer both. See F16b in `docs/DERIVATION_FINDINGS.md` and
 > `churn_handler.go`'s `churnedMRRLostCents`/`lastRecurringChargeMRRCents`.
+>
+> **Corrected the same day (review round 1): the fallback itself could emit the very
+> thing it was supposed to prevent.** The first cut of `churnedMRRLostCents` fell back to
+> `MRRCents()` and documented that fallback as never 0 or negative. That is false for a
+> refund-only churned store: when every RECURRING transaction on record is non-positive,
+> `modalRecurringPriceCents`'s OWN fallback (above) writes the LAST such row's raw amount
+> into `BasePriceCents` — which can be negative — so `MRRCents()` is exactly that negative
+> number in precisely the one case the claim was written to cover. A refund-only churned
+> store was rendering "MRR lost -$5.00" and SUBTRACTING from the headline total. Caught by
+> review, not by the test written for it — that test paired the refund-only transaction
+> set with an unrelated, realistic-looking positive `BasePriceCents` no real rebuild would
+> produce from those rows, which is exactly the shape that hides a bug rather than proving
+> its absence. Fixed by adding `MRRLostUnknown bool` to the churn-store row: when the
+> fallback is `<= 0`, `MRRLostCents` reports 0 (never negative) and `MRRLostUnknown` is
+> true, and `buildChurnReport` excludes that row from the summed `ChurnedMrrLostCents`
+> rather than letting a 0 it cannot vouch for blend in with a 0 it can. A floor at zero
+> with no flag was considered and rejected: "this store lost nothing" is its own small lie
+> for a store that churned, and the gap deserves to be visible rather than rounded away.
+>
+> **Also corrected: "most recent RECURRING transaction" was not a total order.**
+> `lastRecurringChargeMRRCents` picked the winner with `TransactionDate.After` alone. Two
+> RECURRING transactions can share the exact same `TransactionDate` — this chain's own
+> rebuild already treats that as real and total-orders it with a ShopifyGID/ID tiebreak
+> (`buildSubscriptionFromTransactions`) — and `FindByAppID` orders only by
+> `transaction_date DESC`, so on a tie, whichever row Postgres happened to return first
+> won. A store whose final downgrade day posted both the old and new price at the same
+> timestamp could show a different "MRR lost" and a different rank on every refresh with
+> no data change. `recurringTxIsLater` now breaks the tie on ShopifyGID/ID the same way
+> `buildSubscriptionFromTransactions` does, so the figure is stable regardless of
+> repository return order.
 
 > **Where "what MRR means" is answered, 2026-12-21.** `docs/MUST_FIX_FINDINGS.md` item 3 —
 > *"What MRR means — the system disagrees with itself"* — resolves across this chain and

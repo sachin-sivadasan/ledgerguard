@@ -1,6 +1,8 @@
 # Open work — the standing inventory
 
-**Generated:** 2026-12-30. **How to regenerate:** this file is a snapshot, not a live
+**Generated:** 2026-12-30. **Partially revised 2027-01-01** (F45, F52, F53, F55, F57 and
+the webhooks-provider addition below — every one re-read against the code at `df4d1ad`).
+**How to regenerate:** this file is a snapshot, not a live
 query — it rots the moment code changes underneath it. To refresh it:
 1. Re-walk every 🔴 OPEN / 🟡 PARTIAL row in `docs/DERIVATION_FINDINGS.md` (see that
    file's "Status convention" section) and re-verify each against the current code —
@@ -11,6 +13,16 @@ query — it rots the moment code changes underneath it. To refresh it:
    new ones, and re-check SECURITY_CHECKLIST.md for newly-blocked items.
 4. Update the counts in this file's own headings and the date above.
 
+> **A row's TRIGGER can be wrong even when its defect is real, and that is the expensive
+> kind of error.** Two implementation plans were written and withdrawn on 2027-01-01
+> because F52's row here said `/health` "panics into a bare 500 when Postgres is
+> unreachable". The panic was real; the trigger was not (see F52 below). A plan built on
+> a row's one-line summary inherits whatever is wrong in it, and neither draft read
+> `docs/derivations/degradation-policy.md` ①, which had carried the correction since
+> 2026-12-17. **When regenerating, re-verify the CAUSE in each row, not only that the
+> symptom still exists** — and prefer the derivation's cited line to this file's prose
+> where they disagree.
+
 This file answers one question: **what is unfinished, and what should I do next?**
 It does not replace `docs/DERIVATION_FINDINGS.md` (the full evidence trail for every
 finding ever logged, fixed or not) or `future.md` (the backlog of unbuilt features) —
@@ -19,7 +31,7 @@ well: work that is built but not wired up.
 
 ---
 
-## 1. Findings still open or partially fixed (30: 16 OPEN, 14 PARTIAL)
+## 1. Findings still open or partially fixed (30 at 2026-12-30: 16 OPEN, 14 PARTIAL — three closed and three rows added 2027-01-01; the counts below were not otherwise re-derived)
 
 Source: a 2026-12-30 audit of the 64 `docs/DERIVATION_FINDINGS.md` rows that had no
 resolution marker, recorded in `.superpowers/sdd/findings-audit-batch{1,2,3}.md` and
@@ -75,12 +87,13 @@ reports (the two endpoints `money-and-currency.md` had already diagnosed as the 
 native/converted asymmetry), not the ~14 other report handlers that sum+mislabel a mixed
 set with no check at all; F35's `as_of` field reaches the MRR/Earnings/Metrics endpoints
 but nothing in `frontend-flutter` renders it yet, and the other ~20 report endpoints carry
-no freshness field. F57 is unchanged by this task's scope decision: the message is now
+no freshness field. F57 was unchanged by that task's scope decision, and has since been
+advanced — see its row plus F57b/F57c: the message is now
 honest (only the Dashboard's real timer gets to claim automatic retry), but building real
 timers for the other 24 screens, and the separate "`!hasApps` checked before
 `isServiceUnavailable`" masking defect, were both out of scope — see the task report.
 
-### 1a. User-visible — a developer using the product sees this (7)
+### 1a. User-visible — a developer using the product sees this (7 at 2026-12-30; F57b and F57c added 2027-01-01)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -90,9 +103,11 @@ timers for the other 24 screens, and the separate "`!hasApps` checked before
 | F31 | 🟡 PARTIAL | Payout History still ships permanently empty — `EarningsStatusPaidOut` has no writer anywhere. (`nextPayoutDate` itself is fixed, see F69.) Fix requires altering earnings/rebuild logic (a time-derived PAID_OUT state) — `future.md` flags this as needing owner confirmation per CLAUDE.md §6; not attempted 2026-12-30 (Task 3). |
 | F35 | 🟡 PARTIAL | Backend KPI endpoints (`/metrics`, `/metrics/latest`) now carry an `as_of` freshness date (fixed 2026-12-30, Task 4), sourced from the snapshot's own date, not "now". Not yet rendered anywhere in `frontend-flutter`, and the ~20 other report endpoints still carry no freshness field. |
 | F16b | 🔴 OPEN | **Churn report overstates "MRR Lost" permanently for a downgrade-then-cancel store.** F16's fix makes `BasePriceCents` the modal positive recurring amount, breaking a frequency tie toward the HIGHER amount. A store that billed its new lower price exactly once after a downgrade and then cancelled ties 1-vs-1 forever (the rebuild replays its full history every sync, and no third charge is coming), so the stale pre-downgrade price is frozen. `MRRCents()` returns it (`entity/subscription.go:281`) and the Churn report publishes it as MRR Lost per store, sorted by it (`handler/churn_handler.go:181`, `:214`). Not fixable by a better tiebreak — the Partner API exposes no proration field, so the downgrade and the prorated-charge cases are indistinguishable by amount. Fix = decide whether a CHURNED store's price should be the last one in force rather than the modal one (a reporting-semantics change). Found by re-review of `6e0ee61`, 2026-12-31. |
-| F57 | 🟡 PARTIAL | `LgServiceUnavailable`'s message is now honest (fixed 2026-12-30, Task 4): only the Dashboard — the one screen with a real retry `Timer` — claims "Retrying automatically…"; the other 24 report screens say "Tap Retry to try again." Still open: those 24 screens have no real auto-retry timer (a 503 just sits until the user taps), and all 25 screens still check "no apps" before the 503 state, so an outage can render as an empty state instead of this widget. |
+| F57 | 🟡 PARTIAL — **two halves fixed, one precise hole left** | **Message half, fixed 2026-12-30 (Task 4):** `LgServiceUnavailable` takes an `autoRetrying` bool defaulting to false; only the Dashboard — the one screen with a real retry `Timer` — claims "Retrying automatically…". **Ordering half, fixed 2026-12-31 (`91d35c8`, `cbb01c3`):** a shared `appsOutageOrLoadingGate` (`core/utils/apps_gate.dart:29-44`) consults `AppsProvider.isServiceUnavailable` / `.error` / `.isLoading` *before* the `apps.isEmpty` onboarding check, on **43** screens — 20 more than the 23 a hand-count had found, because the guard discovers its subjects. `dashboard_screen.dart` now tests `isServiceUnavailable` (`:119`) before `error` (`:130`). **Still open, and ordering alone CANNOT close it:** `apps_screen.dart:25-27` schedules its load with `WidgetsBinding.addPostFrameCallback`, so on frame 1 `apps` is empty, `error` is null and `isLoading` is false. All three gate conditions are legitimately falsy, the gate correctly returns null, and the onboarding state renders — briefly, to an existing customer whose backend is down. See F57b below; reordering more checks will not help, because the state that is missing is "not asked yet", distinct from "asked and empty". The 24 report screens also still have no real auto-retry timer (a 503 sits until the user taps), which the honest message now admits rather than hides. |
+| F57b | 🔴 OPEN | **An empty collection has three meanings and the client models two.** Every screen taking the apps gate treats `apps == []` with no error and no loading flag as "this account has no apps" — which is also the state *before the first request is even scheduled*. `apps_screen.dart:25-27` makes that window a real rendered frame via `addPostFrameCallback`, and `AppsProvider._isLoading` stays false until `loadApps()` actually runs (`apps_provider.dart:16`, `:124`). Fix is a distinct "not yet attempted" state on the provider (or setting `isLoading` at schedule time rather than at call time), not more reordering. Found during Task 1 of the 2027-01-01 plan and recorded rather than fixed, because it is a provider-state change and not a render-order one. |
+| F57c | 🔴 OPEN | **`WebhookProvider` has no error concept at all, and its data source is a hardcoded empty list.** `webhook_provider.dart:17-18` is `List<WebhookEvent> get _allWebhooks => <WebhookEvent>[];` — no fetch, no `error`, no `isLoading`, no `isServiceUnavailable` field anywhere in the file. Every figure the Webhooks screen shows is therefore computed over `[]` and presented as measurement: `totalInRange` 0 (`:53`), `failedInRange` 0 (`:55`), `successRate` the literal `'0%'` (`:58-64`). It cannot be brought under F57's apps gate, because that gate reads `AppsProvider` and there is nothing on `WebhookProvider` for an equivalent gate to read. Correctly left alone by Task 1 (2026-12-31) rather than given an invented error value — recorded here so it is found deliberately rather than rediscovered. |
 
-### 1b. Operator-visible — operability, observability, silent outages (16)
+### 1b. Operator-visible — operability, observability, silent outages (16 at 2026-12-30; F45, F52 and F55 closed 2027-01-01, and F53-R added as a rejected direction)
 
 | ID | Status | What's wrong right now |
 |---|---|---|
@@ -102,11 +117,12 @@ timers for the other 24 screens, and the separate "`!hasApps` checked before
 | F40 | 🟡 PARTIAL | Sync waves 2/3 still have no empty-wave guard and no unique index against duplicate active jobs — only Wave 1 is guarded. |
 | F42 | 🔴 OPEN | `POST /api/v1/auth/logout` is never called by the client — server-side token revocation guarantees nothing in practice. |
 | F43 | 🟡 PARTIAL | Panics still bypass the structured logger (`Recoverer` registered before `RequestID`); two plaintext-email log sites remain. |
-| F45 | 🔴 OPEN | No `max-size`/`max-file` on any container log in the shared Hetzner compose file — logs can fill the box's disk. |
-| F52 | 🔴 OPEN | **`/health` panics into a bare 500 when Postgres is unreachable** — a typed-nil `*PostgresDB` makes the "not configured" branch unreachable, and the test that should catch it passes an untyped nil. |
-| F53 | 🔴 OPEN | **A missing `ENCRYPTION_MASTER_KEY` silently removes 56 routes** (the whole `/apps` subtree) with no log line; the client renders the resulting 404s as "Connect Your First App." |
-| F54 | 🔴 OPEN | A nil push provider is dereferenced every tick; the panic is recovered silently (Error-level log only) — push notifications stop entirely with `/health` staying green. |
-| F55 | 🔴 OPEN | `Config.Validate()`/`HasCriticalWarnings()` are never called outside tests — an operator boots with a critical misconfiguration and sees no warning. (`future.md` corrected, see below.) |
+| F45 | ✅ FIXED 2026-12-31 (`c9a414a`) | Every service in all three compose files now carries a `json-file` logging block (`max-size: 10m`, `max-file: 3`), with two discovering guards that name any service missing one. **Residual, and it is the operator's:** this bounds *our* containers only. `/etc/docker/daemon.json` sets the host-wide default for the co-tenant's containers too, and this repo has no host access to read it — unverified, recorded in the compose headers, to be confirmed on the box. The sizes are an admitted guess, marked as such in all three files. |
+| F52 | ✅ FIXED 2026-12-31/2027-01-01 (`3bfefe2`, `31672ca`, `7dbd5d0`, `df4d1ad`) | **The old trigger in this row was WRONG and cost two withdrawn plans.** It said `/health` "panics into a bare 500 when Postgres is unreachable". `NewPostgresDB` (`postgres.go:21-37`) never pings, and `pgxpool.NewWithConfig` does not dial — `ParseConfig` is the only call in it that can fail — so `db = nil` requires an **unparseable DSN**. A Postgres that is merely *down* leaves `db` non-nil and `/health` already returned the correct 503 from `Ping`. The panic itself was real: a typed-nil `*PostgresDB` boxed into `DBChecker` made `h.db != nil` true and `Ping` dereferenced a nil receiver. Fixed by `WithDatabaseConfigured(db != nil)` (`main.go:394`), consulted before `h.db` is touched, plus an exhaustive switch that never falls through to a zero-value 200 and an `isNilChecker` backstop for the typed-nil form. **Known scope, not a defect:** `isNilChecker` (`health.go:87-93`) covers nil interfaces and nil pointers only — a DBChecker backed by a nil map/slice/func/chan is not detected. `*persistence.PostgresDB` is the only implementation in the tree; the helper's comment now states this limit explicitly (2027-01-01). |
+| F53 | 🔴 OPEN — **counts corrected 2027-01-01** | A missing `ENCRYPTION_MASTER_KEY` still removes the whole `/api/v1/apps` subtree with no log line *at the guard that removes it*, and the client renders the resulting 404s as an onboarding prompt. Three corrections to the old row, all re-verified at `df4d1ad`: **(1)** the subtree is **60** route registrations (`router.go:305-538`), not 56 — and of those, exactly **8** name `cfg.AppHandler` (`:311`, `:312`, `:313`, `:316`, `:329`, `:330`, `:526`, `:529`); the other 52 belong to ~34 further handlers, each *already individually nil-checked* inside the block, so the "they would nil-deref if ungated" worry that drove two plan drafts does not exist. **(2)** The gate is `cfg.AppHandler != nil && cfg.AuthMW != nil` (`:305`), so three independent causes delete the same 60 routes — no master key, no database, no Firebase — but **the no-Firebase cause no longer 404s**: `router.go:121-134` answers 503 with a body naming the credentials file (F88). **(3)** It is no longer true that the operator is told nothing: since F55, `cfg.Validate()` logs `encryption.master_key` at Error on every boot. What remains open is the customer-facing half — a 404 the client can only describe as "not found" — and `/health` answering 200 throughout. |
+| F53-R | ⛔ REJECTED 2027-01-01 — do not propose again | **Ungating the 52 non-`AppHandler` routes from `cfg.AppHandler != nil`.** Proposed twice (both withdrawn plan drafts) and wrong both times, for a reason that is in the code and not in the finding: `router.go:307` calls `r.Use(cfg.AuthMW)` **inside** the gated block. chi's `chain()` invokes middleware unconditionally, so registering those routes with the `AuthMW` condition dropped panics when the mux is built — and "fixing" that by skipping the nil `r.Use` would register 52 tenant-data routes with **no authentication at all**. Separately, the second draft's version excluded `GET /apps` (`:313`) itself, i.e. the one route that populates the list the onboarding screen is about, so it could not have fixed the symptom even if it had built. Any future proposal here must start from `:307`, not from the route counts. |
+| F54 | 🔴 OPEN | A nil push provider is dereferenced every tick (`notification_service.go:233`); the panic is recovered silently (Error-level log only, `scheduler/notification_scheduler.go:117-118`) — push notifications stop entirely with `/health` staying green. Re-verified 2027-01-01: unchanged. |
+| F55 | ✅ FIXED 2026-12-31 (`cddfd88`, `cb58b31`) | `cfg.Validate()` is now called in `run()` (`main.go:137-139`), after `logging.Init` and before the database connect, with an AST guard pinning the call. Severity tracks `ValidationWarning.IsCritical()` rather than a blanket Error: `database.password`, `firebase.credentials_file` and `encryption.master_key` log at Error, everything else at Warn — a uniform Error would have fired on every healthy dev box with no Shopify OAuth creds and taught operators to scroll past Error, recreating the silence the finding is about. The criticality list is one package-level var (`config.go:535-539`) so `main.go` cannot drift from it. **Noted, not a defect:** `HasCriticalWarnings()` still has **zero production callers** — only its own definition and a test comment reference it. Nothing refuses to boot, by ADR-068's design; the function that would let something do so remains unused. |
 | F56 | 🔴 OPEN | 29 handler files answer an internal error with 503, 25 with 500, 5 with both — chronological, not principled; an outage's HTTP code depends on which line hit the error. |
 | F60 | 🔴 OPEN | Report paging is in-memory: every page fetches and KPI-recomputes the full result set — page 40 costs the same as page 1, on 7 report handlers. |
 | F82 | 🟡 PARTIAL | Transaction tenancy now has a server-side filter on the payload's own app GID (fixed), but still no `partner_app_gid` column — a bug in that filter would leave no stored column to audit or detect it. |

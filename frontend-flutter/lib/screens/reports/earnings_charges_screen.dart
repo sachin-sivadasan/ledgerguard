@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/earnings_report_provider.dart';
 import '../../services/earnings_report_service.dart';
 import '../../theme/app_colors.dart';
@@ -97,7 +98,8 @@ class _EarningsChargesScreenState extends State<EarningsChargesScreen>
     // Cold deep-link: apps may still be loading (DataLoadingMixin fires loadData
     // once one is available). Show a spinner until then; a genuine no-apps account
     // gets a clear pointer back to the report.
-    final appsGate = appsOutageOrLoadingGate(apps, onRetry: apps.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(apps, orgProvider, onRetry: apps.loadApps);
     if (appsGate != null) return appsGate;
 
     if (apps.apps.isEmpty) {

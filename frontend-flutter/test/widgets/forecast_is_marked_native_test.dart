@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
+import 'package:ledgerguard_flutter/providers/organization_provider.dart';
+import 'package:ledgerguard_flutter/services/organization_service.dart';
+
 import 'package:ledgerguard_flutter/core/navigation/navigation_refresh_notifier.dart';
 import 'package:ledgerguard_flutter/core/network/api_client.dart';
 import 'package:ledgerguard_flutter/models/analytics_model.dart';
@@ -133,6 +136,10 @@ Future<void> _pump(WidgetTester tester, MetricsService service) async {
   await tester.pumpWidget(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider<OrganizationProvider>(
+          create: (_) => OrganizationProvider(
+              OrganizationService(ApiClient(baseUrl: 'http://localhost'))),
+        ),
         ChangeNotifierProvider<AppsProvider>.value(value: apps),
         ChangeNotifierProvider<NavigationRefreshNotifier>(
           create: (_) => NavigationRefreshNotifier(),

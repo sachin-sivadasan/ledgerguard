@@ -8,6 +8,7 @@ import '../../core/format/money.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/earnings_report_provider.dart';
 import '../../services/earnings_report_service.dart';
 import '../../theme/app_breakpoints.dart';
@@ -83,7 +84,8 @@ class _EarningsReportScreenState extends State<EarningsReportScreen>
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
-    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
       return LgPage(
         title: 'Earnings',

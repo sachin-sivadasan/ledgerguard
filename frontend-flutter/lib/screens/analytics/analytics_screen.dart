@@ -37,7 +37,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
-    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
       return LgPage(title: 'Analytics', child: appsGate);
     }

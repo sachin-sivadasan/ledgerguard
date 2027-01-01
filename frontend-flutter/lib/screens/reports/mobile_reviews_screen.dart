@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/mobile_reviews_provider.dart';
 import '../../services/mobile_reviews_service.dart';
 import '../../theme/app_breakpoints.dart';
@@ -74,7 +75,8 @@ class _MobileReviewsScreenState extends State<MobileReviewsScreen>
   @override
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
-    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) return _shell(appsGate);
 
     if (appsProvider.apps.isEmpty) {

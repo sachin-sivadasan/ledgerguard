@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/net_new_subs_provider.dart';
 import '../../services/net_new_subs_service.dart';
 import '../../theme/app_colors.dart';
@@ -98,7 +99,8 @@ class _NetNewSubsSubscriptionsScreenState
   }
 
   Widget _buildBody(AppsProvider apps) {
-    final appsGate = appsOutageOrLoadingGate(apps, onRetry: apps.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(apps, orgProvider, onRetry: apps.loadApps);
     if (appsGate != null) return appsGate;
 
     if (apps.apps.isEmpty) {

@@ -21,19 +21,27 @@ class OrganizationService {
     }
   }
 
+  /// Deliberately has no catch of its own (matching `AppService.fetchApps`):
+  /// any failure — 503, 404, or otherwise — must reach
+  /// [OrganizationProvider.loadOrganizations], which is the one place that
+  /// already distinguishes them (`isServiceUnavailable` for 503, `error`
+  /// for everything else).
+  ///
+  /// This used to swallow every non-503 `DioException` into an empty list,
+  /// which read identically to a genuinely org-less account. On a
+  /// no-database boot the org routes are never registered at all (see
+  /// `router.go`'s `OrgHandler != nil` gate) and `/api/v1/orgs` answers
+  /// 404 — so that swallow turned a total backend outage into "this
+  /// account has zero organizations", the one `appsOutageOrLoadingGate`
+  /// input this file cannot fix from the client side once the signal is
+  /// already lost here (C1's worst case: a supported boot configuration,
+  /// not an exotic failure).
   Future<List<OrgMembership>> listOrganizations() async {
-    try {
-      final response = await _client.get('/api/v1/orgs');
-      final list =
-          response.data['organizations'] as List<dynamic>? ?? [];
-      return list
-          .map((json) => OrgMembership.fromJson(json as Map<String, dynamic>))
-          .toList();
-    } on DioException catch (e) {
-      debugPrint('[OrgService] listOrgs error: ${e.response?.statusCode}');
-      if (e.response?.statusCode == 503) rethrow;
-      return [];
-    }
+    final response = await _client.get('/api/v1/orgs');
+    final list = response.data['organizations'] as List<dynamic>? ?? [];
+    return list
+        .map((json) => OrgMembership.fromJson(json as Map<String, dynamic>))
+        .toList();
   }
 
   Future<Organization?> getOrganization(String orgId) async {

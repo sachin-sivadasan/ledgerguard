@@ -68,8 +68,9 @@ class _DashboardScreenState extends State<DashboardScreen>
     final showAppFilter = appsList.length > 1;
     final activeWidgets = dp.secondaryWidgets;
 
+    final orgProvider = context.watch<OrganizationProvider>();
     final appsGate =
-        appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+        appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
       return LgPage(
         title: 'Dashboard',

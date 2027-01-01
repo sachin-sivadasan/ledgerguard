@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/file_download.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/activation_provider.dart';
 import '../../services/activation_service.dart';
 import '../../theme/app_breakpoints.dart';
@@ -80,7 +81,8 @@ class _ActivationScreenState extends State<ActivationScreen>
   Widget build(BuildContext context) {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
-    final appsGate = appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+    final orgProvider = context.watch<OrganizationProvider>();
+    final appsGate = appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
       return LgPage(
         title: 'Activation',

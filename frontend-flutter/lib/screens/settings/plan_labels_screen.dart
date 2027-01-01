@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/mixins/data_loading_mixin.dart';
 import '../../core/utils/apps_gate.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/plan_label_provider.dart';
 import '../../services/plan_label_service.dart';
 import '../../theme/app_colors.dart';
@@ -89,8 +90,9 @@ class _PlanLabelsScreenState extends State<PlanLabelsScreen>
     final appsProvider = context.watch<AppsProvider>();
     final apps = appsProvider.apps;
 
+    final orgProvider = context.watch<OrganizationProvider>();
     final appsGate =
-        appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+        appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) return _shell(appsGate);
 
     if (apps.isEmpty) {

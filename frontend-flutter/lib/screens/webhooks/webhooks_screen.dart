@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/utils/apps_gate.dart';
 import '../../models/webhook_model.dart';
 import '../../providers/apps_provider.dart';
+import '../../providers/organization_provider.dart';
 import '../../providers/events_provider.dart' show TimeRange;
 import '../../providers/webhook_provider.dart';
 import '../../theme/app_colors.dart';
@@ -24,8 +25,9 @@ class WebhooksScreen extends StatelessWidget {
     final appsProvider = context.watch<AppsProvider>();
     final hasApps = appsProvider.apps.isNotEmpty;
 
+    final orgProvider = context.watch<OrganizationProvider>();
     final appsGate =
-        appsOutageOrLoadingGate(appsProvider, onRetry: appsProvider.loadApps);
+        appsOutageOrLoadingGate(appsProvider, orgProvider, onRetry: appsProvider.loadApps);
     if (appsGate != null) {
       return LgPage(title: 'Webhooks', child: appsGate);
     }

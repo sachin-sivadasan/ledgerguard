@@ -144,15 +144,77 @@ void main() {
       // apps", as opposed to using the apps list for something else (a
       // filter, a count, a sync-watch trigger). Returns the absolute index
       // of the render line, or null if this isn't one of those sites.
-      int? onboardingRenderLine(List<String> lines, int fromIndex) {
-        final end = (fromIndex + lookaheadLines).clamp(0, lines.length);
+      //
+      // Runs against MASKED lines (see [structuralBraceCounts]) like every
+      // other text search below — a render call spelled out in a comment
+      // or a string is not a render.
+      int? onboardingRenderLine(List<String> maskedLines, int fromIndex) {
+        final end = (fromIndex + lookaheadLines).clamp(0, maskedLines.length);
         for (var j = fromIndex; j < end; j++) {
-          if (lines[j].contains('LgEmptyState(') ||
-              lines[j].contains('LgOnboardingChecklist(')) {
+          if (maskedLines[j].contains('LgEmptyState(') ||
+              maskedLines[j].contains('LgOnboardingChecklist(')) {
             return j;
           }
         }
         return null;
+      }
+
+      // A gate call at [callLine] "counts" only if its RESULT is actually
+      // used on the path that matters — returned directly, or assigned to
+      // a local that is then null-checked and returned. An assignment
+      // nobody reads is not a guard: `appsOutageOrLoadingGate(...);` as a
+      // bare statement, or `final x = appsOutageOrLoadingGate(...);`
+      // followed by nothing, changes nothing about what the method
+      // renders. This is the second half of the fix for the guard being
+      // fooled by a commented-out call — that half is the masked-line
+      // search above; this half is for a call that is textually real but
+      // whose result is thrown away.
+      bool gateResultIsUsed(
+          List<String> maskedLines, int callLine, int regionEnd) {
+        final returnKeyword = RegExp(r'\breturn\b');
+        final callText = 'appsOutageOrLoadingGate(';
+
+        // Case A: `return appsOutageOrLoadingGate(...)` or
+        // `return _shell(appsOutageOrLoadingGate(...))` — the call is
+        // itself part of the returned expression, on the same line.
+        final line = maskedLines[callLine];
+        final returnMatch = returnKeyword.firstMatch(line);
+        final callIdx = line.indexOf(callText);
+        if (returnMatch != null && returnMatch.start < callIdx) return true;
+
+        // Case B: assigned to a local, which must then be null-checked
+        // and returned — not merely assigned and left unused. The
+        // assignment's `<ident> =` can land on the line BEFORE the call
+        // itself (`final appsGate =\n    appsOutageOrLoadingGate(...)`,
+        // this codebase's own formatter wraps long calls exactly that
+        // way) — so the search joins the previous line onto this one
+        // rather than looking at [line] alone, which would otherwise miss
+        // every wrapped call and report each one as unused.
+        final joined =
+            (callLine > 0 ? '${maskedLines[callLine - 1]} ' : '') + line;
+        final assign =
+            RegExp(r'\b([A-Za-z_]\w*)\s*=\s*' + RegExp.escape(callText))
+                .firstMatch(joined);
+        if (assign == null) return false;
+        final ident = assign.group(1)!;
+
+        int? nullCheckLine;
+        final nullCheckPattern =
+            RegExp('\\b${RegExp.escape(ident)}\\s*!=\\s*null\\b');
+        for (var j = callLine; j <= regionEnd; j++) {
+          if (nullCheckPattern.hasMatch(maskedLines[j])) {
+            nullCheckLine = j;
+            break;
+          }
+        }
+        if (nullCheckLine == null) return false;
+
+        for (var j = nullCheckLine;
+            j <= regionEnd && j <= nullCheckLine + 5;
+            j++) {
+          if (returnKeyword.hasMatch(maskedLines[j])) return true;
+        }
+        return false;
       }
 
       final subjects = <String, List<int>>{}; // path -> 1-based line numbers
@@ -162,12 +224,11 @@ void main() {
       for (final entity in screensDir.listSync(recursive: true)) {
         if (entity is! File || !entity.path.endsWith('.dart')) continue;
         final source = entity.readAsStringSync();
-        final lines = source.split('\n');
 
-        // Only files that actually read AppsProvider can have this defect
-        // shape — this also keeps the scan from matching on an unrelated
-        // "apps" identifier in a file that never touches the provider.
-        if (!lines.any((l) => l.contains('apps_provider.dart'))) continue;
+        // Cheap pre-filter on the raw file (an import line is never inside
+        // a string or comment in practice, and this only decides whether
+        // to bother lexing the file at all).
+        if (!source.contains('apps_provider.dart')) continue;
 
         final braces = structuralBraceCounts(source);
         if (braces == null) {
@@ -177,18 +238,19 @@ void main() {
               'computed over it');
           continue;
         }
+        final maskedLines = braces.maskedLines;
 
         final regionResult =
-            methodRegions(lines, braces.opens, braces.closes);
+            methodRegions(maskedLines, braces.opens, braces.closes);
         if (regionResult.unparseableReason != null) {
           unparseable.add('${entity.path}: ${regionResult.unparseableReason}');
           continue;
         }
         final regions = regionResult.regions;
 
-        for (var i = 0; i < lines.length; i++) {
-          if (!gateCondition.hasMatch(lines[i])) continue;
-          final renderLine = onboardingRenderLine(lines, i);
+        for (var i = 0; i < maskedLines.length; i++) {
+          if (!gateCondition.hasMatch(maskedLines[i])) continue;
+          final renderLine = onboardingRenderLine(maskedLines, i);
           if (renderLine == null) continue;
 
           subjects.putIfAbsent(entity.path, () => []).add(i + 1);
@@ -198,18 +260,22 @@ void main() {
           // a gate runs before it. Fail closed rather than skip it.
           //
           // The gate call must be WITHIN THE SAME REGION as the render
-          // (not merely somewhere earlier in the file — that was the
-          // line-number hole) AND must textually precede the render within
-          // that shared region.
+          // (not merely somewhere earlier in the file — the line-number
+          // hole fixed in the previous round), must textually precede the
+          // render within that shared region, and its RESULT must be used
+          // (returned, or checked and returned) — not merely present as
+          // text, which a commented-out or assigned-and-ignored call
+          // still is.
           final gateCoversRender = renderRegion != null &&
-              lines
-                  .asMap()
-                  .entries
-                  .where((e) =>
-                      e.key >= renderRegion.start &&
-                      e.key <= renderRegion.end &&
-                      e.value.contains('appsOutageOrLoadingGate('))
-                  .any((e) => e.key < renderLine);
+              [
+                for (var k = renderRegion.start; k <= renderRegion.end; k++)
+                  k
+              ]
+                  .where((k) =>
+                      maskedLines[k].contains('appsOutageOrLoadingGate('))
+                  .where((k) => k < renderLine)
+                  .any((k) =>
+                      gateResultIsUsed(maskedLines, k, renderRegion.end));
 
           if (!gateCoversRender) {
             offenders.add('${entity.path}:${i + 1}');
@@ -278,14 +344,27 @@ void main() {
 /// grammar, counting them can never merge two unrelated method regions —
 /// it only ever nets to zero within whichever region it lives in.
 ///
+/// Also returns [maskedLines]: the same file, line for line, with every
+/// string-literal and comment character — including their delimiters —
+/// replaced by a space, and every genuine code character (including an
+/// interpolation's own `{`/`}`) left as itself. Every text-based check this
+/// guard runs (the gate-call search, the onboarding-render search, the
+/// empty/non-empty condition search, the method-signature search) runs
+/// against [maskedLines] rather than the raw source, for the same reason
+/// the brace count does: a gate call spelled out inside a `//` comment is
+/// not a gate call, and raw-text search cannot tell the difference.
+///
 /// Returns null if the file ends with any string/comment/interpolation
 /// still open (an unterminated string, typically) — the caller must treat
 /// that as "this file could not be read reliably", not trust whatever
 /// partial counts were produced.
-({List<int> opens, List<int> closes})? structuralBraceCounts(String source) {
+({List<int> opens, List<int> closes, List<String> maskedLines})?
+    structuralBraceCounts(String source) {
   final newlineCount = '\n'.allMatches(source).length;
   final opens = List<int>.filled(newlineCount + 1, 0);
   final closes = List<int>.filled(newlineCount + 1, 0);
+  final maskBuffers =
+      List<StringBuffer>.generate(newlineCount + 1, (_) => StringBuffer());
 
   bool isIdentChar(String c) => RegExp(r'[A-Za-z0-9_]').hasMatch(c);
 
@@ -317,6 +396,11 @@ void main() {
   final n = source.length;
   var i = 0;
 
+  // Appends [count] spaces to the current line's masked buffer — used for
+  // every character that is part of a string or comment (including their
+  // delimiters), never for genuine code.
+  void maskChars(int count) => maskBuffers[line].write(' ' * count);
+
   while (i < n) {
     final c = source[i];
     final kind = kinds.last;
@@ -337,11 +421,13 @@ void main() {
     if (kind == 'code') {
       if (c == '/' && i + 1 < n && source[i + 1] == '/') {
         push('linecomment');
+        maskChars(2);
         i += 2;
         continue;
       }
       if (c == '/' && i + 1 < n && source[i + 1] == '*') {
         push('blockcomment', commentNest: 1);
+        maskChars(2);
         i += 2;
         continue;
       }
@@ -355,24 +441,30 @@ void main() {
         final triple =
             i + 3 < n && source[i + 2] == q && source[i + 3] == q;
         push('$q${triple ? '3' : ''}', raw: true);
-        i += triple ? 4 : 2;
+        final consumed = triple ? 4 : 2;
+        maskChars(consumed);
+        i += consumed;
         continue;
       }
       if (c == "'" || c == '"') {
         final triple = i + 2 < n && source[i + 1] == c && source[i + 2] == c;
         push('$c${triple ? '3' : ''}');
-        i += triple ? 3 : 1;
+        final consumed = triple ? 3 : 1;
+        maskChars(consumed);
+        i += consumed;
         continue;
       }
       if (c == '{') {
         opens[line]++;
         depths[depths.length - 1]++;
+        maskBuffers[line].write('{');
         i++;
         continue;
       }
       if (c == '}') {
         closes[line]++;
         depths[depths.length - 1]--;
+        maskBuffers[line].write('}');
         if (depths.length > 1 && depths.last <= 0) {
           // An interpolation's own opening brace is now balanced — its
           // expression is over, return to the string beneath it.
@@ -381,6 +473,7 @@ void main() {
         i++;
         continue;
       }
+      maskBuffers[line].write(c);
       i++;
       continue;
     }
@@ -392,6 +485,7 @@ void main() {
       // without this, kinds would never return to just ['code'] and a
       // perfectly ordinary file would be reported as unparseable.
       if (i + 1 >= n) pop();
+      maskChars(1);
       i++;
       continue;
     }
@@ -399,15 +493,18 @@ void main() {
     if (kind == 'blockcomment') {
       if (c == '/' && i + 1 < n && source[i + 1] == '*') {
         commentNests[commentNests.length - 1]++;
+        maskChars(2);
         i += 2;
         continue;
       }
       if (c == '*' && i + 1 < n && source[i + 1] == '/') {
         commentNests[commentNests.length - 1]--;
+        maskChars(2);
         i += 2;
         if (commentNests.last <= 0) pop();
         continue;
       }
+      maskChars(1);
       i++;
       continue;
     }
@@ -418,7 +515,9 @@ void main() {
     final delim = kind[0];
 
     if (!raw && c == r'\') {
-      i += (i + 1 < n) ? 2 : 1;
+      final consumed = (i + 1 < n) ? 2 : 1;
+      maskChars(consumed);
+      i += consumed;
       continue;
     }
 
@@ -426,10 +525,12 @@ void main() {
       if (i + 1 < n && source[i + 1] == '{') {
         opens[line]++;
         push('code', depth: 1);
+        maskBuffers[line].write(' {'); // '$' masked, '{' is genuine code
         i += 2;
         continue;
       }
       // Bare `$identifier` interpolation: no braces to track.
+      maskChars(1);
       i++;
       continue;
     }
@@ -442,10 +543,13 @@ void main() {
         : c == delim;
     if (atDelim) {
       pop();
-      i += isTriple ? 3 : 1;
+      final consumed = isTriple ? 3 : 1;
+      maskChars(consumed);
+      i += consumed;
       continue;
     }
 
+    maskChars(1);
     i++;
   }
 
@@ -455,5 +559,9 @@ void main() {
     return null;
   }
 
-  return (opens: opens, closes: closes);
+  return (
+    opens: opens,
+    closes: closes,
+    maskedLines: maskBuffers.map((b) => b.toString()).toList(),
+  );
 }

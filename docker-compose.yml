@@ -50,6 +50,15 @@
 #   Headroom: 97 - 34 = 63 connections — enough room to scale worker
 #   further (or add a second api) before this arithmetic needs re-deriving.
 #
+# Log rotation (Task 2, F45, mirrors cohost's own Log rotation comment).
+# This laptop isn't shared with another tenant, but the cap is still
+# cheap insurance against a crash-restart loop or a chatty sync filling
+# local disk unnoticed, and keeping every service in this file bounded
+# the same way cohost's are means TestEveryComposeServiceBoundsItsLogs
+# (backend/internal/infrastructure/config/deploy_guard_test.go) covers
+# both files with one assertion instead of two different policies.
+# Same numbers as cohost: max-size 10m, max-file 3 (30MB/service).
+#
 # profiles: [full] gate. Kept, and now covers all four app services
 # (migrate, api, worker, scheduler), not just the old single `backend`
 # service. Rationale for keeping it instead of dropping it now that there
@@ -63,6 +72,11 @@
 # the backend in Docker as opt-in.
 services:
   postgres:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
@@ -79,6 +93,11 @@ services:
       retries: 5
 
   redis:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: redis:7-alpine
     ports:
       - "6379:6379"
@@ -96,6 +115,11 @@ services:
   # migrator.Up() at boot. restart: "no" is deliberate: a one-shot job that
   # restarted forever on a migration failure would never surface as failed.
   migrate:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -127,6 +151,11 @@ services:
   # (QUEUE_OWNS_SYNC=true), does not drain the queue itself
   # (QUEUE_RUNS_WORKERS=false).
   api:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -178,6 +207,11 @@ services:
   # `docker compose ps` to see the per-replica container names Compose
   # generates) instead.
   worker:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: ledgerguard-backend:local
     environment:
       ROLE: "worker"
@@ -220,6 +254,11 @@ services:
   # healthy, pass its health probe, and acquire the lease, while the
   # nightly catch-up silently never runs.
   scheduler:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     image: ledgerguard-backend:local
     environment:
       ROLE: "scheduler"

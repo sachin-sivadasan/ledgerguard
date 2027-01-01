@@ -19,6 +19,27 @@
 #   a pool) = 56.
 #   Headroom: 97 - 56 = 41 connections before another replica or a role's
 #   DB_MAX_CONNS needs re-deriving against this comment.
+#
+# Log rotation (Task 2, F45). This box is SHARED with checkoutmate
+# production — the same disk-budget reasoning as the mem_limit note above,
+# but for logs instead of RAM. Docker's default json-file driver has NO
+# size cap at all: a chatty container, or one wedged in a crash-restart
+# loop, can grow logs until the shared disk fills, which takes checkoutmate
+# down too, not just us. Every service below sets
+#   logging:
+#     driver: json-file
+#     options: {max-size: "10m", max-file: "3"}
+# — 10m x 3 = 30MB per service, 6 services x 30MB = 180MB worst case for
+# this file. That is a guess at "enough to debug a recent incident without
+# being a meaningful fraction of a shared box's disk" rather than a number
+# derived from measured log volume (none has been measured yet) — revisit
+# once real Hetzner log volume is known.
+# This bounds only the containers this file defines. It does NOT bound
+# checkoutmate's own containers, and does not touch any host-level
+# /etc/docker/daemon.json default (which would). This repo has no
+# daemon.json and no host access to check whether one is already set —
+# UNVERIFIED, and confirming or setting it is the operator's action, not
+# this compose file's.
 services:
   # Renamed from "postgres" (service name, not just container_name): api
   # (and now worker/scheduler) also join checkoutmate_default, where a
@@ -52,6 +73,11 @@ services:
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
     # cuts off a shutdown step before it has a chance to finish on its own.
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       POSTGRES_USER: ${DB_USER:-ledgerguard}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
@@ -99,6 +125,11 @@ services:
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
     # cuts off a shutdown step before it has a chance to finish on its own.
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # One-shot migration job: applies migrations to completion and exits.
   # Every service built from this app's source (api, worker, scheduler)
@@ -174,6 +205,11 @@ services:
     # where a short grace period is actively dangerous (a killed Up() can
     # leave the schema_migrations table dirty).
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Renamed from "api" for the same DNS reason as ledgerguard-db/
   # ledgerguard-redis: with container_name removed, the compose service key
@@ -301,6 +337,11 @@ services:
     # derived number — chosen so Docker's SIGTERM/SIGKILL grace window never
     # cuts off a shutdown step before it has a chance to finish on its own.
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Drains the Redis-backed sync queue (role.RunsWorkers() == true). Runs
   # the same binary/image as api via `image:` alone (no build: of its own)
@@ -370,6 +411,11 @@ services:
       timeout: 5s
       retries: 3
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Runs the background schedulers (sync, notifications, etc.) with exactly
   # one instance active at a time via a Redis lease (role.RunsSchedulers()
@@ -440,6 +486,11 @@ services:
       timeout: 5s
       retries: 3
     stop_grace_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 networks:
   lg-internal:

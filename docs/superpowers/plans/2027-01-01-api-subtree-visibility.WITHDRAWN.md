@@ -1,3 +1,48 @@
+> **WITHDRAWN 2027-01-01, before any code was written.** Second draft; replaced by
+> `2027-01-01-outage-visible-to-the-customer.md`. Kept for the reasoning.
+>
+> A second adversarial review rejected Task 1 — the task this draft was rewritten
+> *around*. Four findings, all verified in the code:
+>
+> 1. **Task 1 could not fix the screen it existed to fix.** `apps_screen.dart:44` is
+>    `if (provider.apps.isEmpty)` as the FIRST statement in `build`, and it never reads
+>    `provider.error` — which exists (`apps_provider.dart:67`) and even has a 503 branch
+>    (`:148`). The screen renders "Connect Your First App" for 404, 503, timeout and
+>    loading alike. And `GET /apps` (`router.go:313`) is one of the 8 routes this draft
+>    deliberately LEFT gated on `AppHandler` — so Task 1 excluded the one route that
+>    populates the list. The onboarding screen would have been unchanged in all three
+>    causes. This draft's own Review Focus predicted this failure and then shipped it.
+> 2. **Task 1 Step 3 would have panicked at boot or served tenant data
+>    unauthenticated.** `router.go:307` calls `r.Use(cfg.AuthMW)` INSIDE the gated block.
+>    Step 3 said the 51 register "whenever their own handler is non-nil", never
+>    mentioning `AuthMW`. chi's `chain()` invokes middleware unconditionally, so a nil
+>    `AuthMW` panics when the mux builds — and an implementer "fixing" that by skipping
+>    the nil `Use` would expose 51 tenant-data routes with no auth.
+> 3. **One of the three causes already behaves correctly.** `router.go:120-134` already
+>    answers 503, with an explanatory body, for any `/api/v1/*` path when
+>    `cfg.AuthMW == nil`. This draft's "in every case the client receives 404s" is false
+>    for the no-Firebase cause.
+> 4. **The nil-deref worry Task 1 was built on does not exist.** Every nested group
+>    inside the block is already individually nil-checked (`:333`, `:340`, … `:528`).
+>    The real counts are 8 `AppHandler` registrations out of 59, not 9 of 60.
+>
+> Also corrected: **F52's trigger is wrong in `OPEN_WORK.md` and in this draft.**
+> `NewPostgresDB` (`postgres.go:21-37`) never pings and `pgxpool.NewWithConfig` does not
+> dial, so `db = nil` is reachable only via an **unparseable DSN**. A Postgres that is
+> merely DOWN leaves `db` non-nil and `/health` already returns the right 503.
+> `docs/derivations/degradation-policy.md` ① said so on 2026-12-17; neither draft read it.
+>
+> And Task 4's premise was wrong in the cheap direction: `deploy_guard_test.go:30,36`
+> already defines `composeFilePath` for `deploy/cohost/` plus a `loadComposeServices`
+> helper and a discovering guard of the exact required shape. It is one new test
+> function, not a new file.
+>
+> **The through-line:** both drafts argued in their own opening paragraph that the
+> customer-visible symptom is what matters, and then built a server-side change that
+> could not reach it.
+
+---
+
 # API Subtree Visibility Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

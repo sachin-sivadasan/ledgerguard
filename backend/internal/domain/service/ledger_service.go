@@ -293,14 +293,27 @@ func (s *LedgerService) rebuildSubscriptions(appID uuid.UUID, byDomain map[strin
 // new price bills a SECOND time and wins outright on frequency. A store that
 // downgraded, billed once, and then CANCELLED never gets that third charge:
 // the rebuild replays its entire history on every sync (deterministically),
-// the tie never resolves, and the stale higher price is permanent. That
-// matters because BasePriceCents is what MRRCents() returns
-// (entity/subscription.go:281) and the Churn report publishes MRRCents() as
-// "MRR Lost" per churned store (handler/churn_handler.go:181 and :214, sorted
-// by it) — so those stores' MRR-lost figure is overstated for good, not for
-// a cycle. Tracked in docs/OPEN_WORK.md; fixing it properly means deciding
-// whether a churned store's "price" should be the last one in force rather
-// than the modal one, which is a reporting-semantics change, not a tiebreak.
+// the tie never resolves, and the stale higher price is permanent in
+// BasePriceCents/MRRCents() (entity/subscription.go:281) — by design, for
+// every consumer of those two (F16b, fixed 2027-01-01, left this function and
+// MRRCents() untouched; see below).
+//
+// The Churn report no longer reads MRRCents() for its per-store "MRR Lost"
+// figure (handler/churn_handler.go's churnedMRRLostCents /
+// lastRecurringChargeMRRCents): for a CHURNED subscription it derives the
+// amount of the most recent positive RECURRING transaction on record for
+// that domain instead — the last price actually in force, not the modal
+// plan price — falling back to MRRCents() only when no such transaction
+// exists. Every OTHER consumer of MRRCents()/BasePriceCents (subscription
+// detail, CSV/JSON export, the chat GraphQL helpers, the Subscriptions and
+// Revenue-at-Risk reports) is unaffected and keeps reading the modal price,
+// unchanged — deliberately: "what plan was this store on" and "what did we
+// stop receiving from it" are different questions, and only the Churn
+// report needs the second one. See docs/derivations/plan-and-price.md (F16b)
+// and docs/DERIVATION_FINDINGS.md (F16b) for the full argument; this is a
+// permanent, documented split between the two figures for a churned store
+// that downgraded-then-cancelled within one billing cycle, not a bug to
+// reconcile later.
 //
 // A non-positive resulting amount (a recurring row that nets to zero or
 // negative — i.e. an adjustment/credit) is never a candidate: it is still a

@@ -66,6 +66,7 @@ func TestChurn_MrrLostAndCount(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -122,6 +123,7 @@ func TestChurn_ChurnRateFromSnapshot(t *testing.T) {
 		&mockSnapshotRepoForForecast{snapshots: snapshots},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	// ≤31-day window → daily granularity, so each snapshot is its own trend point.
@@ -171,6 +173,7 @@ func TestChurn_AdaptiveGranularityDownsamples(t *testing.T) {
 		&mockSnapshotRepoForForecast{snapshots: snapshots},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: pa},
+		&mockTxRepo{},
 	)
 	req := newChurnRequest(t, appID, pa, "from=2026-03-01&to=2026-06-30")
 	rec := httptest.NewRecorder()
@@ -210,6 +213,7 @@ func TestChurn_ChurnRateZeroWhenNoSnapshot(t *testing.T) {
 		&mockSnapshotRepoForForecast{}, // no snapshots
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -246,6 +250,7 @@ func TestChurn_ChurnRateGuardsZeroTotal(t *testing.T) {
 		&mockSnapshotRepoForForecast{snapshots: snapshots},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -280,6 +285,7 @@ func TestChurn_StoresSortedByMrrLostDesc(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -320,6 +326,7 @@ func TestChurn_Empty(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -361,6 +368,7 @@ func TestChurn_RepoErrorReturns503(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -395,6 +403,7 @@ func TestChurn_ChurnedDateFallback(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -440,6 +449,32 @@ func TestChurn_SnapshotRepoErrorReturns503(t *testing.T) {
 		&mockSnapshotRepoForForecast{rangeErr: errors.New("snapshot db down")},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestChurn_TransactionRepoErrorReturns503 verifies the transaction-repo error branch
+// (added for F16b's per-store last-charge recomputation) also surfaces as 503.
+func TestChurn_TransactionRepoErrorReturns503(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{
+			churnedSub(appID, "a.myshopify.com", "Pro", 5000),
+		}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{findErr: errors.New("tx db down")},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -472,6 +507,7 @@ func TestChurn_ChurnRateClampedToOne(t *testing.T) {
 		&mockSnapshotRepoForForecast{snapshots: snapshots},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "")
@@ -501,6 +537,7 @@ func TestChurn_CSVEscaping(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "format=csv")
@@ -541,6 +578,7 @@ func TestChurn_CSVFormat(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{},
 	)
 
 	req := newChurnRequest(t, appID, partnerAccount, "format=csv")
@@ -600,6 +638,7 @@ func TestChurn_Paging(t *testing.T) {
 		&mockSnapshotRepoForForecast{},
 		&mockAppRepoForSub{app: app},
 		&mockPartnerRepoForSub{account: pa},
+		&mockTxRepo{},
 	)
 
 	decode := func(query string) churnReport {
@@ -645,5 +684,200 @@ func TestChurn_Paging(t *testing.T) {
 	beyond := decode("limit=2&offset=99")
 	if len(beyond.Stores) != 0 || beyond.StoresTotal != n {
 		t.Errorf("beyond-end: got %d rows / total %d, want 0 / %d", len(beyond.Stores), beyond.StoresTotal, n)
+	}
+}
+
+// churnRecurringTx builds a RECURRING transaction for a domain, gross amount and date
+// (F16b test helper).
+func churnRecurringTx(domain string, grossCents int64, date time.Time) *entity.Transaction {
+	return &entity.Transaction{
+		ID:               uuid.New(),
+		MyshopifyDomain:  domain,
+		ChargeType:       valueobject.ChargeTypeRecurring,
+		GrossAmountCents: grossCents,
+		Currency:         "USD",
+		TransactionDate:  date,
+	}
+}
+
+// TestChurn_MRRLostUsesLastChargeInForce_NotModalPrice is the canonical F16b case:
+// a store billed 2900 once, downgrades, billed 980 once, then CHURNS. The modal/
+// tiebreak rule (correctly, for a LIVE store) would report 2900 — see
+// TestModalRecurringPriceCents_OneVsOne_Prorated and
+// TestModalRecurringPriceCents_OneVsOne_Downgrade_StaleForOneCycle in
+// internal/domain/service, which pin that the modal rule itself is UNCHANGED. But this
+// store is CHURNED: there is no next charge to ever resolve the tie, so the Churn
+// report must derive "MRR lost" from the last price actually in force (980), not from
+// BasePriceCents/MRRCents() (which still reports the stale 2900 — by design, see
+// MRRCents()'s ~10 other consumers).
+func TestChurn_MRRLostUsesLastChargeInForce_NotModalPrice(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+
+	now := time.Now().UTC()
+	sub := churnedSub(appID, "downgraded.myshopify.com", "Pro", 2900) // BasePriceCents stuck at 2900 (modal tie)
+
+	txs := []*entity.Transaction{
+		churnRecurringTx("downgraded.myshopify.com", 2900, now.AddDate(0, -2, 0)), // old plan, older, higher
+		churnRecurringTx("downgraded.myshopify.com", 980, now.AddDate(0, -1, 0)),  // downgrade, more recent — last price in force
+	}
+
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{sub}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{transactions: txs},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp churnReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Stores) != 1 {
+		t.Fatalf("expected 1 store, got %d", len(resp.Stores))
+	}
+	if resp.Stores[0].MRRLostCents != 980 {
+		t.Errorf("MRRLostCents: expected 980 (last price in force), got %d — reverted to the stale modal/base price?", resp.Stores[0].MRRLostCents)
+	}
+	if resp.ChurnedMrrLostCents != 980 {
+		t.Errorf("ChurnedMrrLostCents: expected 980, got %d", resp.ChurnedMrrLostCents)
+	}
+}
+
+// TestChurn_MRRLostOrderingUsesRecomputedFigure verifies the stores list is sorted by
+// the SAME recomputed "last price in force" value it displays, not by the stale
+// BasePriceCents. Store A has a high stale BasePriceCents (2900) but its last actual
+// charge was low (980, a downgrade then churn). Store B has a low stale BasePriceCents
+// (500) but its last actual charge was high (1500). If sorting used BasePriceCents, A
+// would lead; the correct order (by the displayed 980/1500 figures) puts B first.
+func TestChurn_MRRLostOrderingUsesRecomputedFigure(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	now := time.Now().UTC()
+
+	storeA := churnedSub(appID, "a.myshopify.com", "Pro", 2900)
+	storeB := churnedSub(appID, "b.myshopify.com", "Pro", 500)
+
+	txs := []*entity.Transaction{
+		churnRecurringTx("a.myshopify.com", 2900, now.AddDate(0, -2, 0)),
+		churnRecurringTx("a.myshopify.com", 980, now.AddDate(0, -1, 0)), // A's last charge: 980
+		churnRecurringTx("b.myshopify.com", 500, now.AddDate(0, -2, 0)),
+		churnRecurringTx("b.myshopify.com", 1500, now.AddDate(0, -1, 0)), // B's last charge: 1500
+	}
+
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{storeA, storeB}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{transactions: txs},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	var resp churnReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Stores) != 2 {
+		t.Fatalf("expected 2 stores, got %d", len(resp.Stores))
+	}
+	if resp.Stores[0].Domain != "b.myshopify.com" || resp.Stores[0].MRRLostCents != 1500 {
+		t.Errorf("stores[0]: expected b.myshopify.com/1500, got %s/%d", resp.Stores[0].Domain, resp.Stores[0].MRRLostCents)
+	}
+	if resp.Stores[1].Domain != "a.myshopify.com" || resp.Stores[1].MRRLostCents != 980 {
+		t.Errorf("stores[1]: expected a.myshopify.com/980, got %s/%d", resp.Stores[1].Domain, resp.Stores[1].MRRLostCents)
+	}
+}
+
+// TestChurn_MRRLostLiveStoreStillUsesModalPrice is the LIVE-store control for F16b: an
+// identical 1-vs-1 tie (2900 old/higher, 980 new/lower/more-recent), but the
+// subscription is SAFE, not CHURNED, so it never reaches the Churn report's
+// recomputation at all — it is exactly what FindByRiskState(CHURNED) excludes. This
+// guards against widening the F16b fix to live stores (which must keep reporting the
+// modal price unchanged, per CLAUDE.md and the task brief) by proving a live store
+// with the same transaction shape is simply absent from the Churn report.
+func TestChurn_MRRLostLiveStoreStillUsesModalPrice(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	now := time.Now().UTC()
+
+	live := atRiskSub(appID, "live.myshopify.com", "Pro", 2900, valueobject.RiskStateSafe)
+	txs := []*entity.Transaction{
+		churnRecurringTx("live.myshopify.com", 2900, now.AddDate(0, -2, 0)),
+		churnRecurringTx("live.myshopify.com", 980, now.AddDate(0, -1, 0)),
+	}
+
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{live}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{transactions: txs},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	var resp churnReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Stores) != 0 || resp.ChurnedCount != 0 {
+		t.Errorf("expected the live store to be absent from the Churn report entirely, got %d stores / churnedCount %d", len(resp.Stores), resp.ChurnedCount)
+	}
+}
+
+// TestChurn_MRRLostFallsBackWhenNoPositiveRecurringCharge verifies a churned store
+// whose only RECURRING transactions are non-positive (refunds/adjustments) falls back
+// to MRRCents() rather than reporting 0 or a negative figure.
+func TestChurn_MRRLostFallsBackWhenNoPositiveRecurringCharge(t *testing.T) {
+	appID := uuid.New()
+	partnerAccount := &entity.PartnerAccount{ID: uuid.New(), UserID: uuid.New()}
+	app := &entity.App{ID: appID, PartnerAccountID: partnerAccount.ID, Name: "Test App"}
+	now := time.Now().UTC()
+
+	sub := churnedSub(appID, "refundonly.myshopify.com", "Pro", 700) // fallback value: MRRCents() == 700
+	txs := []*entity.Transaction{
+		churnRecurringTx("refundonly.myshopify.com", -500, now.AddDate(0, -1, 0)), // refund, non-positive
+		churnRecurringTx("refundonly.myshopify.com", 0, now.AddDate(0, -2, 0)),    // adjustment, non-positive
+	}
+
+	h := NewChurnHandler(
+		&mockSubscriptionRepo{subscriptions: []*entity.Subscription{sub}},
+		&mockSnapshotRepoForForecast{},
+		&mockAppRepoForSub{app: app},
+		&mockPartnerRepoForSub{account: partnerAccount},
+		&mockTxRepo{transactions: txs},
+	)
+
+	req := newChurnRequest(t, appID, partnerAccount, "")
+	rec := httptest.NewRecorder()
+	h.GetChurn(rec, req)
+
+	var resp churnReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Stores) != 1 {
+		t.Fatalf("expected 1 store, got %d", len(resp.Stores))
+	}
+	if resp.Stores[0].MRRLostCents != 700 {
+		t.Errorf("MRRLostCents: expected 700 (fallback to MRRCents()), got %d", resp.Stores[0].MRRLostCents)
 	}
 }

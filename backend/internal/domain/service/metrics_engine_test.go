@@ -63,6 +63,34 @@ func TestMetricsEngine_CalculateRevenueAtRisk(t *testing.T) {
 	}
 }
 
+// TestMetricsEngine_ActiveMRRAndRevenueAtRisk_UnaffectedByChurnFix is the F16b
+// regression guard: the Churn report now derives its own "MRR lost" figure from
+// transactions for CHURNED stores (churn_handler.go), but CalculateActiveMRR and
+// CalculateRevenueAtRisk must not move at all — they already exclude CHURNED and must
+// keep reading plain MRRCents()/BasePriceCents, unchanged, on a fixture that includes
+// a churned store shaped exactly like the canonical F16b case (2900 stale base price
+// after a downgrade-then-cancel).
+func TestMetricsEngine_ActiveMRRAndRevenueAtRisk_UnaffectedByChurnFix(t *testing.T) {
+	engine := NewMetricsEngine()
+
+	subscriptions := []*entity.Subscription{
+		{ID: uuid.New(), RiskState: valueobject.RiskStateSafe, BasePriceCents: 1000, BillingInterval: valueobject.BillingIntervalMonthly},
+		{ID: uuid.New(), RiskState: valueobject.RiskStateOneCycleMissed, BasePriceCents: 2000, BillingInterval: valueobject.BillingIntervalMonthly},
+		{ID: uuid.New(), RiskState: valueobject.RiskStateTwoCyclesMissed, BasePriceCents: 3000, BillingInterval: valueobject.BillingIntervalMonthly},
+		// Canonical F16b shape: churned, stale modal price 2900 (actual last charge
+		// in force was 980 — irrelevant here; these two functions never look at
+		// transactions, only at BasePriceCents via MRRCents()).
+		{ID: uuid.New(), RiskState: valueobject.RiskStateChurned, BasePriceCents: 2900, BillingInterval: valueobject.BillingIntervalMonthly},
+	}
+
+	if got := engine.CalculateActiveMRR(subscriptions); got != 1000 {
+		t.Errorf("CalculateActiveMRR: expected 1000 (SAFE only), got %d — CHURNED leaked in or MRRCents() changed", got)
+	}
+	if got := engine.CalculateRevenueAtRisk(subscriptions); got != 5000 {
+		t.Errorf("CalculateRevenueAtRisk: expected 5000 (2000+3000, CHURNED excluded), got %d", got)
+	}
+}
+
 func TestMetricsEngine_CalculateUsageRevenue(t *testing.T) {
 	engine := NewMetricsEngine()
 

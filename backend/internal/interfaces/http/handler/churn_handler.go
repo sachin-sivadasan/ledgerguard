@@ -14,6 +14,7 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	domainservice "github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/valueobject"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
@@ -27,6 +28,7 @@ type ChurnHandler struct {
 	snapshotRepo repository.DailyMetricsSnapshotRepository
 	appRepo      repository.AppRepository
 	partnerRepo  repository.PartnerAccountRepository
+	txRepo       repository.TransactionRepository
 }
 
 // NewChurnHandler constructs a ChurnHandler.
@@ -35,12 +37,14 @@ func NewChurnHandler(
 	snapshotRepo repository.DailyMetricsSnapshotRepository,
 	appRepo repository.AppRepository,
 	partnerRepo repository.PartnerAccountRepository,
+	txRepo repository.TransactionRepository,
 ) *ChurnHandler {
 	return &ChurnHandler{
 		subRepo:      subRepo,
 		snapshotRepo: snapshotRepo,
 		appRepo:      appRepo,
 		partnerRepo:  partnerRepo,
+		txRepo:       txRepo,
 	}
 }
 
@@ -105,9 +109,23 @@ func (h *ChurnHandler) GetChurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Full transaction history (not bounded to from/to — a churned store's last
+	// charge in force may be well outside the report's trend window), grouped by
+	// domain in ONE query (store_handler.go:114's pattern), so buildChurnStores can
+	// derive each churned store's actual last price without a per-store query.
+	txs, err := h.txRepo.FindByAppID(r.Context(), app.ID, domainservice.SyncHistoryStart, now)
+	if err != nil {
+		writeChurnRepoError(r.Context(), w, "FindByAppID(transactions)", err)
+		return
+	}
+	txsByDomain := make(map[string][]*entity.Transaction, len(txs))
+	for _, tx := range txs {
+		txsByDomain[tx.MyshopifyDomain] = append(txsByDomain[tx.MyshopifyDomain], tx)
+	}
+
 	interval := resolveTrendInterval(from, to)
-	stores := buildChurnStores(churned, now)
-	report := buildChurnReport(r.Context(), churned, stores, latestSnapshot(snapshots))
+	stores := buildChurnStores(churned, txsByDomain, now)
+	report := buildChurnReport(r.Context(), churned, txsByDomain, stores, latestSnapshot(snapshots))
 	report.Interval = string(interval)
 	report.Trend = buildChurnTrend(downsampleSnapshots(snapshots, interval))
 	report.StoresTotal = int64(len(stores))
@@ -168,7 +186,7 @@ func tenureDays(createdAt time.Time, churnedDate *time.Time, now time.Time) int 
 }
 
 // buildChurnStores converts churned subscriptions to sorted report rows (MRR lost desc).
-func buildChurnStores(subs []*entity.Subscription, now time.Time) []churnStore {
+func buildChurnStores(subs []*entity.Subscription, txsByDomain map[string][]*entity.Transaction, now time.Time) []churnStore {
 	stores := make([]churnStore, 0, len(subs))
 	for _, s := range subs {
 		churned := churnedDateOf(s)
@@ -179,7 +197,7 @@ func buildChurnStores(subs []*entity.Subscription, now time.Time) []churnStore {
 		stores = append(stores, churnStore{
 			Domain:       s.MyshopifyDomain,
 			ShopName:     s.ShopName,
-			MRRLostCents: s.MRRCents(),
+			MRRLostCents: churnedMRRLostCents(s, txsByDomain),
 			ChurnedDate:  churnedStr,
 			TenureDays:   tenureDays(s.CreatedAt, churned, now),
 			PlanName:     s.PlanName,
@@ -189,6 +207,70 @@ func buildChurnStores(subs []*entity.Subscription, now time.Time) []churnStore {
 		return stores[i].MRRLostCents > stores[j].MRRLostCents
 	})
 	return stores
+}
+
+// churnedMRRLostCents is the Churn report's "MRR lost" figure for one churned store
+// (F16b). It answers a different question from MRRCents()/BasePriceCents: not "what
+// plan was this store on" but "what did we actually stop receiving."
+//
+// For a LIVE store, BasePriceCents is deliberately the MODAL recurring-charge amount
+// (modalRecurringPriceCents, ledger_service.go), tie-broken toward the higher amount
+// so a one-off mid-cycle proration can't masquerade as a price change — an error that
+// self-corrects once the real price bills again. A CHURNED store never gets that next
+// charge, so on a 1-vs-1 tie (one charge at the old price, one at a new, lower price,
+// then cancel) the stale higher price is permanent: MRRCents() keeps reporting it
+// forever, not just for one cycle.
+//
+// The Churn report derives its own figure instead: the amount of the most recent
+// RECURRING transaction actually on record for this domain (same GrossAmountCents,
+// falling back to NetAmountCents, selection as modalRecurringPriceCents; non-positive
+// amounts — refunds/adjustments — are never candidates), normalized to monthly the
+// same way MRRCents() is (annual ÷ 12). If this store has no positive RECURRING
+// transaction at all, this falls back to MRRCents() rather than reporting 0 or a
+// negative "MRR lost."
+//
+// This is a deliberate, permanent split, not a bug: MRRCents() and this function will
+// keep disagreeing for any churned store that downgraded-then-cancelled within one
+// billing cycle of the downgrade. "What plan were they on" (MRRCents()) and "what did
+// we stop receiving" (this) are different questions, and only the Churn report needs
+// the second one — see docs/derivations/plan-and-price.md.
+func churnedMRRLostCents(s *entity.Subscription, txsByDomain map[string][]*entity.Transaction) int64 {
+	if amount, ok := lastRecurringChargeMRRCents(s, txsByDomain[s.MyshopifyDomain]); ok {
+		return amount
+	}
+	return s.MRRCents()
+}
+
+// lastRecurringChargeMRRCents returns the monthly-normalized amount of the most
+// recent (by TransactionDate) positive RECURRING transaction for a subscription's
+// domain, or ok=false when there is no such transaction (every RECURRING row for this
+// domain is non-positive, or there are none).
+func lastRecurringChargeMRRCents(s *entity.Subscription, txs []*entity.Transaction) (int64, bool) {
+	var best *entity.Transaction
+	var bestAmount int64
+	for _, tx := range txs {
+		if tx.ChargeType != valueobject.ChargeTypeRecurring {
+			continue
+		}
+		amount := tx.GrossAmountCents
+		if amount == 0 {
+			amount = tx.NetAmountCents
+		}
+		if amount <= 0 {
+			continue
+		}
+		if best == nil || tx.TransactionDate.After(best.TransactionDate) {
+			best = tx
+			bestAmount = amount
+		}
+	}
+	if best == nil {
+		return 0, false
+	}
+	if s.BillingInterval == valueobject.BillingIntervalAnnual {
+		bestAmount /= 12
+	}
+	return bestAmount, true
 }
 
 // churnRate returns churnedCount ÷ totalSubscriptions clamped to [0,1], guarding
@@ -211,11 +293,11 @@ func churnRate(churnedCount, totalSubscriptions int) float64 {
 }
 
 // buildChurnReport aggregates churned count, MRR lost, churn rate and currency.
-func buildChurnReport(ctx context.Context, subs []*entity.Subscription, stores []churnStore, latest *entity.DailyMetricsSnapshot) churnReport {
+func buildChurnReport(ctx context.Context, subs []*entity.Subscription, txsByDomain map[string][]*entity.Transaction, stores []churnStore, latest *entity.DailyMetricsSnapshot) churnReport {
 	var mrrLostCents int64
 	currency := reportCurrencyFromSubs(subs)
 	for _, s := range subs {
-		mrrLostCents += s.MRRCents()
+		mrrLostCents += churnedMRRLostCents(s, txsByDomain)
 	}
 
 	total := 0

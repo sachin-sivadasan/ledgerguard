@@ -107,6 +107,55 @@ void main() {
     });
   });
 
+  group('Churn report MRR-lost figure', () {
+    // The same class as the "fee estimate" and "Fee Guard verdict" groups
+    // below, found in review of F16b: `mrrLostCents: (json['mrrLostCents']
+    // as num?)?.toInt() ?? 0` turned the backend's explicit "we cannot tell"
+    // (a refund-only churned store's MRR lost is not a believable number)
+    // into a measured zero loss — F67's class, hardcoded zeros presented as
+    // measurements, on a field this file had no case for at all.
+    test('is null — not zero — when the backend flags it unknown', () {
+      final s = ChurnStore.fromJson({
+        'domain': 'refund-only.myshopify.com',
+        'shopName': 'Refund Only',
+        'mrrLostUnknown': true,
+        // no mrrLostCents: the backend sends the field blank/absent for an
+        // unknown row, not a literal 0.
+        'churnedDate': '2026-11-01',
+        'tenureDays': 40,
+        'planName': 'Pro',
+      });
+
+      expect(s.mrrLostUnknown, isTrue);
+      expect(s.mrrLostCents, isNull,
+          reason: '`?? 0` rendered this as "-\$0.00", presented as a '
+              'measurement rather than the absence of one');
+    });
+
+    test('a known figure survives, and is not flagged unknown', () {
+      final s = ChurnStore.fromJson({
+        'domain': 'known.myshopify.com',
+        'mrrLostCents': 980,
+        'mrrLostUnknown': false,
+      });
+      expect(s.mrrLostUnknown, isFalse);
+      expect(s.mrrLostCents, 980);
+    });
+
+    test('an older payload with no mrrLostUnknown field is treated as known',
+        () {
+      final s = ChurnStore.fromJson({
+        'domain': 'x.myshopify.com',
+        'mrrLostCents': 500,
+      });
+      expect(s.mrrLostUnknown, isFalse,
+          reason: 'backward compatibility: a payload predating F16b has no '
+              'such field at all, and absence of the flag must not be read '
+              'as unknown');
+      expect(s.mrrLostCents, 500);
+    });
+  });
+
   group('fee estimate', () {
     test('is withheld when the tier is unknown', () {
       final p = EarningsProvider(

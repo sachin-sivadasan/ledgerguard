@@ -7,7 +7,17 @@ import '../core/network/api_client.dart';
 class ChurnStore {
   final String domain;
   final String shopName;
-  final int mrrLostCents;
+
+  /// Null when [mrrLostUnknown] is true (F16b) — the backend has no believable
+  /// "MRR lost" figure for this store (a churned store whose entire recurring
+  /// transaction history is refunds/adjustments). Genuinely absent, not
+  /// defaulted to 0: `?? 0` here would render "we cannot tell" as a measured
+  /// zero loss.
+  final int? mrrLostCents;
+
+  /// True when the backend could not determine a believable MRR-lost figure
+  /// for this store. [mrrLostCents] is null whenever this is true.
+  final bool mrrLostUnknown;
   final DateTime? churnedDate;
   final int tenureDays;
   final String planName;
@@ -16,16 +26,23 @@ class ChurnStore {
     required this.domain,
     required this.shopName,
     required this.mrrLostCents,
+    required this.mrrLostUnknown,
     required this.churnedDate,
     required this.tenureDays,
     required this.planName,
   });
 
   factory ChurnStore.fromJson(Map<String, dynamic> json) {
+    final unknown = json['mrrLostUnknown'] as bool? ?? false;
     return ChurnStore(
       domain: json['domain'] as String? ?? '',
       shopName: json['shopName'] as String? ?? '',
-      mrrLostCents: (json['mrrLostCents'] as num?)?.toInt() ?? 0,
+      // Unknown rows have no believable figure at all; known rows parse
+      // whatever the server sent with no numeric fallback — a missing value
+      // on a row the server did NOT flag unknown is a malformed payload, and
+      // should render as absent (—), not as an invented 0.
+      mrrLostCents: unknown ? null : (json['mrrLostCents'] as num?)?.toInt(),
+      mrrLostUnknown: unknown,
       churnedDate: _parseDate(json['churnedDate'] as String?),
       tenureDays: (json['tenureDays'] as num?)?.toInt() ?? 0,
       planName: json['planName'] as String? ?? '',

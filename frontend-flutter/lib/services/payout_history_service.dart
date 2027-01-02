@@ -5,9 +5,10 @@ import 'package:intl/intl.dart';
 import '../core/network/api_client.dart';
 
 /// A single historical payout period — a Shopify payout WINDOW of paid earnings
-/// (F150), not a calendar month. A month splits into up to three windows (1st-10th,
-/// 11th-to-5th-last-day, last-few-days-rolled-into-next-month), each with its own
-/// pay date, so `period` never spans more than one calendar month.
+/// (F150, corrected 2027-01-02), not a calendar month. A month splits into exactly two
+/// windows (1st-15th, 16th-to-end), each with its own pay date (the window's end
+/// boundary plus one day — no business-day lag), so `period` never spans more than one
+/// calendar month.
 class PayoutHistoryRow {
   /// Payout window as raw "YYYY-MM-DD to YYYY-MM-DD" (PayoutWindow.Label() on the
   /// backend). Older payloads could carry a bare "YYYY-MM" month; [periodRange] and
@@ -16,10 +17,11 @@ class PayoutHistoryRow {
   final int amountCents;
   final int chargeCount;
 
-  /// The payout window's ESTIMATED pay date, as raw YYYY-MM-DD, or "". This is a
-  /// floor, not a guarantee — no bank-holiday calendar and the $25-per-activity-type
-  /// minimum isn't modeled, so the real payout can land later than this date, never
-  /// earlier. Never present it as certain.
+  /// The payout window's pay date, as raw YYYY-MM-DD, or "" — Shopify's real payout
+  /// date for the window (observed in four real payout exports, 2027-01-02), not a
+  /// guess. Still a floor, not an unconditional guarantee: the $25-per-activity-type
+  /// minimum isn't modeled, so the real payout can land later than this date for a
+  /// store that hasn't cleared $25, never earlier.
   final String availableDate;
 
   PayoutHistoryRow({

@@ -63,11 +63,13 @@ type payoutHistoryRow struct {
 	Period      string `json:"period"`
 	AmountCents int64  `json:"amountCents"` // Σ net paid in the window
 	ChargeCount int    `json:"chargeCount"`
-	// AvailableDate is the window's service.PayoutWindow.EstimatedPayDate ("YYYY-MM-DD").
-	// Shopify's documented payout calendar (F150), run through business-day math with
-	// NO bank-holiday calendar and NO $25-per-activity-type minimum modeled. It is an
-	// ESTIMATE and a lower bound: the true pay date can be later (a holiday, or the
-	// window's activity-type balance didn't clear $25), never earlier. Always populated
+	// AvailableDate is the window's service.PayoutWindow.PayDate ("YYYY-MM-DD") —
+	// Shopify's real payout calendar, observed in four real payout exports (F150,
+	// corrected 2027-01-02): two windows a month, 1st-15th and 16th-end, each paid on
+	// its end boundary plus one day, no business-day lag. It is still a LOWER BOUND,
+	// not a guarantee: the $25-per-activity-type minimum isn't modeled here (see
+	// service.PayoutCalculator doc), so the true pay date can be later than this if the
+	// window's activity-type balance didn't clear $25, never earlier. Always populated
 	// for a real row — a row only exists when at least one charge mapped to this
 	// window, and WindowFor always returns a concrete date, even (nonsensically) for a
 	// missing charge date; see the noChargeDate anomaly log in buildPayoutHistoryReport.
@@ -156,7 +158,7 @@ func chargeDate(tx *entity.Transaction) time.Time {
 // NetAmountCents). PayoutCalculator.WindowFor is a pure function of the charge date, so
 // every charge date that maps to the same period key (window.Label()) necessarily
 // produces the exact same window — there is no "latest among them" to reconcile; the
-// window is stored once per period and its EstimatedPayDate read straight off it. Rows
+// window is stored once per period and its PayDate read straight off it. Rows
 // are sorted by window start descending (most recent first). TotalPaid is the sum of
 // all windows; PayoutCount is the number of windows; AvgPayout = TotalPaid ÷ PayoutCount
 // (0 when none).
@@ -207,7 +209,7 @@ func buildPayoutHistoryReport(ctx context.Context, txs []*entity.Transaction) pa
 			Period:        period,
 			AmountCents:   a.amount,
 			ChargeCount:   a.count,
-			AvailableDate: a.window.EstimatedPayDate.Format(dateLayout),
+			AvailableDate: a.window.PayDate.Format(dateLayout),
 		})
 	}
 	// Most recent window first, by window start date (captured per-row in byPeriod so we

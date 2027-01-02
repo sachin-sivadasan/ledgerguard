@@ -55,21 +55,21 @@ func servePayoutSchedule(t *testing.T, txs []*entity.Transaction, query string) 
 }
 
 // Three charge dates chosen to land in three distinct Shopify payout windows
-// (service.PayoutCalculator, F150), each with a distinct, hand-verified estimated pay
-// date — see internal/domain/service/payout_calculator_test.go for the underlying
-// boundary proof. Ordered here so pay dates are strictly increasing:
+// (service.PayoutCalculator, F150, corrected 2027-01-02), each with a distinct,
+// hand-verified pay date — see internal/domain/service/payout_calculator_test.go for
+// the underlying boundary proof. Ordered here so pay dates are strictly increasing:
 //
-//	psChargeApr30 (window C, April) -> pay 2026-05-22
-//	psChargeJun1  (window A, June)  -> pay 2026-06-22
-//	psChargeJun11 (window B, June)  -> pay 2026-07-07
+//	psChargeApr30 (window B, April) -> pay 2026-05-01
+//	psChargeJun1  (window A, June)  -> pay 2026-06-16
+//	psChargeJun20 (window B, June)  -> pay 2026-07-01
 var (
 	psChargeApr30 = time.Date(2026, time.April, 30, 0, 0, 0, 0, time.UTC)
 	psChargeJun1  = time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
-	psChargeJun11 = time.Date(2026, time.June, 11, 0, 0, 0, 0, time.UTC)
+	psChargeJun20 = time.Date(2026, time.June, 20, 0, 0, 0, 0, time.UTC)
 
-	psPayApr30 = "2026-05-22"
-	psPayJun1  = "2026-06-22"
-	psPayJun11 = "2026-07-07"
+	psPayApr30 = "2026-05-01"
+	psPayJun1  = "2026-06-16"
+	psPayJun20 = "2026-07-01"
 )
 
 // psTx builds a transaction carrying the fields the payout schedule reads: net amount,
@@ -97,7 +97,7 @@ func TestPayoutSchedule_KPIsAndGrouping(t *testing.T) {
 		psTx(2000, entity.EarningsStatusAvailable, psChargeApr30),
 		psTx(980, entity.EarningsStatusAvailable, psChargeApr30), // same window+status → one row
 		psTx(1240, entity.EarningsStatusPending, psChargeJun1),
-		psTx(610, entity.EarningsStatusPending, psChargeJun11),
+		psTx(610, entity.EarningsStatusPending, psChargeJun20),
 		psTx(5000, entity.EarningsStatusPaidOut, psChargeApr30), // excluded (Payout History)
 	}
 	_, report := servePayoutSchedule(t, txs, "")
@@ -119,7 +119,7 @@ func TestPayoutSchedule_KPIsAndGrouping(t *testing.T) {
 		t.Errorf("row[0] = %+v, want {%s, 2980, 2, Available}", first, psPayApr30)
 	}
 	// Rows are ordered by pay date ascending across the whole timeline.
-	wantDates := []string{psPayApr30, psPayJun1, psPayJun11}
+	wantDates := []string{psPayApr30, psPayJun1, psPayJun20}
 	for i, want := range wantDates {
 		if report.Rows[i].AvailableDate != want {
 			t.Errorf("row[%d].availableDate = %q, want %q (ascending order)", i, report.Rows[i].AvailableDate, want)
@@ -129,12 +129,12 @@ func TestPayoutSchedule_KPIsAndGrouping(t *testing.T) {
 
 // TestPayoutSchedule_SameCalendarMonthDifferentWindowsDoNotCollapse pins the F150 fix
 // directly: two charges in the same calendar month (June) but different Shopify payout
-// windows (A: 1st-10th pays 2026-06-22; B: 11th-26th pays 2026-07-07) must produce two
+// windows (A: 1st-15th pays 2026-06-16; B: 16th-end pays 2026-07-01) must produce two
 // separate rows with two different pay dates, not a single June bucket.
 func TestPayoutSchedule_SameCalendarMonthDifferentWindowsDoNotCollapse(t *testing.T) {
 	txs := []*entity.Transaction{
 		psTx(1000, entity.EarningsStatusAvailable, psChargeJun1),  // window A
-		psTx(2000, entity.EarningsStatusAvailable, psChargeJun11), // window B
+		psTx(2000, entity.EarningsStatusAvailable, psChargeJun20), // window B
 	}
 	_, report := servePayoutSchedule(t, txs, "")
 	if len(report.Rows) != 2 {
@@ -143,8 +143,8 @@ func TestPayoutSchedule_SameCalendarMonthDifferentWindowsDoNotCollapse(t *testin
 	if report.Rows[0].AvailableDate == report.Rows[1].AvailableDate {
 		t.Errorf("windows A and B collapsed onto the same pay date %q", report.Rows[0].AvailableDate)
 	}
-	if report.Rows[0].AvailableDate != psPayJun1 || report.Rows[1].AvailableDate != psPayJun11 {
-		t.Errorf("dates = %q, %q; want %q, %q", report.Rows[0].AvailableDate, report.Rows[1].AvailableDate, psPayJun1, psPayJun11)
+	if report.Rows[0].AvailableDate != psPayJun1 || report.Rows[1].AvailableDate != psPayJun20 {
+		t.Errorf("dates = %q, %q; want %q, %q", report.Rows[0].AvailableDate, report.Rows[1].AvailableDate, psPayJun1, psPayJun20)
 	}
 }
 
@@ -156,9 +156,9 @@ func TestPayoutSchedule_SameCalendarMonthDifferentWindowsDoNotCollapse(t *testin
 // payout-window pay date for this charge.
 func TestPayoutSchedule_UsesRealPayoutCalculator(t *testing.T) {
 	calc := service.NewPayoutCalculator()
-	want := calc.WindowFor(psChargeJun11).EstimatedPayDate.Format(dateLayout)
+	want := calc.WindowFor(psChargeJun20).PayDate.Format(dateLayout)
 
-	tx := psTx(4000, entity.EarningsStatusAvailable, psChargeJun11)
+	tx := psTx(4000, entity.EarningsStatusAvailable, psChargeJun20)
 	_, report := servePayoutSchedule(t, []*entity.Transaction{tx}, "")
 
 	if len(report.Rows) != 1 {
@@ -168,8 +168,8 @@ func TestPayoutSchedule_UsesRealPayoutCalculator(t *testing.T) {
 		t.Errorf("availableDate = %q, want calculator's estimated pay date %q", report.Rows[0].AvailableDate, want)
 	}
 	// Sanity: the old ~7-day guess from EarningsCalculator would have been
-	// 2026-06-18 (psChargeJun11 + 7 days), nowhere near the real window B pay date.
-	naiveOldGuess := psChargeJun11.AddDate(0, 0, service.DefaultEarningsDelayDays).Format(dateLayout)
+	// 2026-06-27 (psChargeJun20 + 7 days), nowhere near the real window B pay date.
+	naiveOldGuess := psChargeJun20.AddDate(0, 0, service.DefaultEarningsDelayDays).Format(dateLayout)
 	if report.Rows[0].AvailableDate == naiveOldGuess {
 		t.Errorf("availableDate matches the old ~7-day earnings-delay guess %q instead of the real payout calendar", naiveOldGuess)
 	}
@@ -200,7 +200,7 @@ func TestPayoutSchedule_Reconciles(t *testing.T) {
 	txs := []*entity.Transaction{
 		psTx(2000, entity.EarningsStatusAvailable, psChargeApr30),
 		psTx(1240, entity.EarningsStatusPending, psChargeJun1),
-		psTx(610, entity.EarningsStatusPending, psChargeJun11),
+		psTx(610, entity.EarningsStatusPending, psChargeJun20),
 		psTx(5000, entity.EarningsStatusPaidOut, psChargeApr30),
 	}
 	_, report := servePayoutSchedule(t, txs, "")
@@ -219,8 +219,8 @@ func TestPayoutSchedule_UnknownStatusExcludedAndReconciles(t *testing.T) {
 	txs := []*entity.Transaction{
 		psTx(2000, entity.EarningsStatusAvailable, psChargeApr30),
 		psTx(1240, entity.EarningsStatusPending, psChargeJun1),
-		psTx(9999, entity.EarningsStatus("DISPUTED"), psChargeJun11),
-		psTx(8888, entity.EarningsStatus(""), psChargeJun11),
+		psTx(9999, entity.EarningsStatus("DISPUTED"), psChargeJun20),
+		psTx(8888, entity.EarningsStatus(""), psChargeJun20),
 	}
 	_, report := servePayoutSchedule(t, txs, "")
 	if report.UpcomingPayoutCents != 2000 || report.PendingCents != 1240 {
@@ -386,7 +386,7 @@ func TestPayoutSchedule_CSVFormat(t *testing.T) {
 // just that slice (ascending-date order preserved); KPIs ignore paging; and an offset
 // past the end yields an empty window with total unchanged.
 func TestPayoutSchedule_Paging(t *testing.T) {
-	// 6 distinct charge days, each in its own window A (1st-10th) of a distinct month
+	// 6 distinct charge days, each in its own window A (1st-15th) of a distinct month
 	// → 6 distinct pay dates, sorted ascending.
 	const n = 6
 	txs := make([]*entity.Transaction, 0, n)

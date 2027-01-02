@@ -55,25 +55,25 @@ func servePayoutHistory(t *testing.T, txs []*entity.Transaction, query string) (
 }
 
 // Three charge dates chosen to land in three distinct Shopify payout windows
-// (service.PayoutCalculator, F150), each with a distinct, hand-verified estimated pay
-// date — see internal/domain/service/payout_calculator_test.go for the underlying
-// boundary proof. Ordered here so pay dates are strictly increasing:
+// (service.PayoutCalculator, F150, corrected 2027-01-02), each with a distinct,
+// hand-verified pay date — see internal/domain/service/payout_calculator_test.go for
+// the underlying boundary proof. Ordered here so pay dates are strictly increasing:
 //
-//	phChargeApr30 (window C, April) -> pay 2026-05-22
-//	phChargeJun1  (window A, June)  -> pay 2026-06-22
-//	phChargeJun11 (window B, June)  -> pay 2026-07-07
+//	phChargeApr30 (window B, April) -> pay 2026-05-01
+//	phChargeJun1  (window A, June)  -> pay 2026-06-16
+//	phChargeJun20 (window B, June)  -> pay 2026-07-01
 var (
 	phChargeApr30 = time.Date(2026, time.April, 30, 0, 0, 0, 0, time.UTC)
 	phChargeJun1  = time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
-	phChargeJun11 = time.Date(2026, time.June, 11, 0, 0, 0, 0, time.UTC)
+	phChargeJun20 = time.Date(2026, time.June, 20, 0, 0, 0, 0, time.UTC)
 
-	phPayApr30 = "2026-05-22"
-	phPayJun1  = "2026-06-22"
-	phPayJun11 = "2026-07-07"
+	phPayApr30 = "2026-05-01"
+	phPayJun1  = "2026-06-16"
+	phPayJun20 = "2026-07-01"
 
-	phLabelApr30 = "2026-04-27 to 2026-04-30"
-	phLabelJun1  = "2026-06-01 to 2026-06-10"
-	phLabelJun11 = "2026-06-11 to 2026-06-26"
+	phLabelApr30 = "2026-04-16 to 2026-04-30"
+	phLabelJun1  = "2026-06-01 to 2026-06-15"
+	phLabelJun20 = "2026-06-16 to 2026-06-30"
 
 	phIngestJul = time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC) // sync/ingestion time (CreatedAt)
 )
@@ -89,7 +89,7 @@ func phTx(net int64, status entity.EarningsStatus, charge time.Time) *entity.Tra
 
 // TestPayoutHistory_KPIsAndWindowGrouping verifies Total/Count/Avg and per-payout-window
 // grouping with summed amounts + counts, and that the row's pay date is the window's
-// EstimatedPayDate from the real Shopify payout calendar (service.PayoutCalculator).
+// PayDate from the real Shopify payout calendar (service.PayoutCalculator).
 func TestPayoutHistory_KPIsAndWindowGrouping(t *testing.T) {
 	txs := []*entity.Transaction{
 		phTx(2000, entity.EarningsStatusPaidOut, phChargeJun1),
@@ -99,7 +99,7 @@ func TestPayoutHistory_KPIsAndWindowGrouping(t *testing.T) {
 	}
 	_, report := servePayoutHistory(t, txs, "")
 
-	if report.TotalPaidCents != 5900 { // 3120 (window A, June) + 2780 (window C, April)
+	if report.TotalPaidCents != 5900 { // 3120 (window A, June) + 2780 (window B, April)
 		t.Errorf("totalPaidCents = %d, want 5900", report.TotalPaidCents)
 	}
 	if report.PayoutCount != 2 {
@@ -123,11 +123,11 @@ func TestPayoutHistory_KPIsAndWindowGrouping(t *testing.T) {
 // TestPayoutHistory_PeriodIsWindowLabelNotCalendarMonth pins that the period string is
 // the payout window's "YYYY-MM-DD to YYYY-MM-DD" label, NOT a bare "YYYY-MM" calendar
 // month (the F150 defect). Two charges in the same calendar month (June) but different
-// payout windows (A: 1st-10th, B: 11th-26th) must NOT collapse into one "2026-06" row.
+// payout windows (A: 1st-15th, B: 16th-end) must NOT collapse into one "2026-06" row.
 func TestPayoutHistory_PeriodIsWindowLabelNotCalendarMonth(t *testing.T) {
 	txs := []*entity.Transaction{
 		phTx(1000, entity.EarningsStatusPaidOut, phChargeJun1),  // window A
-		phTx(2000, entity.EarningsStatusPaidOut, phChargeJun11), // window B — same month, different window
+		phTx(2000, entity.EarningsStatusPaidOut, phChargeJun20), // window B — same month, different window
 	}
 	_, report := servePayoutHistory(t, txs, "")
 	if len(report.Rows) != 2 {
@@ -153,7 +153,7 @@ func TestPayoutHistory_PeriodIsWindowLabelNotCalendarMonth(t *testing.T) {
 // output matches it exactly. Reverting buildPayoutHistoryReport to calendar-month
 // bucketing (the old `periodLayout = "2006-01"`) would produce "2026-04" instead of the
 // window label, and a pay date of EarningsCalculator's 7-day guess instead of the real
-// Shopify calendar's 2026-05-22 — both would fail this test.
+// Shopify calendar's 2026-05-01 — both would fail this test.
 func TestPayoutHistory_UsesRealPayoutCalculator(t *testing.T) {
 	calc := service.NewPayoutCalculator()
 	want := calc.WindowFor(phChargeApr30)
@@ -168,8 +168,8 @@ func TestPayoutHistory_UsesRealPayoutCalculator(t *testing.T) {
 	if row.Period != want.Label() {
 		t.Errorf("period = %q, want calculator's label %q", row.Period, want.Label())
 	}
-	if row.AvailableDate != want.EstimatedPayDate.Format(dateLayout) {
-		t.Errorf("availableDate = %q, want calculator's estimated pay date %q", row.AvailableDate, want.EstimatedPayDate.Format(dateLayout))
+	if row.AvailableDate != want.PayDate.Format(dateLayout) {
+		t.Errorf("availableDate = %q, want calculator's estimated pay date %q", row.AvailableDate, want.PayDate.Format(dateLayout))
 	}
 }
 
@@ -204,11 +204,11 @@ func TestPayoutHistory_ChargeDateFallsBackToTransactionDate(t *testing.T) {
 func TestPayoutHistory_SortWindowStartDescending(t *testing.T) {
 	txs := []*entity.Transaction{
 		phTx(100, entity.EarningsStatusPaidOut, phChargeApr30),
-		phTx(200, entity.EarningsStatusPaidOut, phChargeJun11),
+		phTx(200, entity.EarningsStatusPaidOut, phChargeJun20),
 		phTx(300, entity.EarningsStatusPaidOut, phChargeJun1),
 	}
 	_, report := servePayoutHistory(t, txs, "")
-	wantOrder := []string{phLabelJun11, phLabelJun1, phLabelApr30}
+	wantOrder := []string{phLabelJun20, phLabelJun1, phLabelApr30}
 	if len(report.Rows) != len(wantOrder) {
 		t.Fatalf("expected %d rows, got %d", len(wantOrder), len(report.Rows))
 	}
@@ -258,7 +258,7 @@ func TestPayoutHistory_AvgPayoutFloored(t *testing.T) {
 	txs := []*entity.Transaction{
 		phTx(1000, entity.EarningsStatusPaidOut, phChargeJun1),
 		phTx(1000, entity.EarningsStatusPaidOut, phChargeApr30),
-		phTx(1001, entity.EarningsStatusPaidOut, phChargeJun11),
+		phTx(1001, entity.EarningsStatusPaidOut, phChargeJun20),
 	}
 	_, report := servePayoutHistory(t, txs, "")
 	// Total 3001 / 3 windows = 1000.33 → floored to 1000.
@@ -387,7 +387,7 @@ func TestPayoutHistory_CSVFormat(t *testing.T) {
 // returns just that slice (descending window-start order preserved); KPIs ignore
 // paging; and an offset past the end yields an empty window with total unchanged.
 func TestPayoutHistory_Paging(t *testing.T) {
-	// 6 distinct charge months (each its own window A, 1st-10th) → 6 distinct rows,
+	// 6 distinct charge months (each its own window A, 1st-15th) → 6 distinct rows,
 	// sorted window-start descending.
 	const n = 6
 	txs := make([]*entity.Transaction, 0, n)

@@ -4,78 +4,73 @@ import "time"
 
 // Shopify's partner payout calendar (F150).
 //
-// Confirmed 2027-01-02 against the official Shopify Help Center — not a secondhand
-// summary — quoting both pages verbatim:
+// Observed in four real payout exports from the owner's own Partner account,
+// 2027-01-02 — not a secondhand summary, and not the Shopify Help Center either. This
+// calculator previously implemented the calendar described on
+// https://help.shopify.com/en/partners/partner-program/getting-paid (1st-10th /
+// 11th-to-5th-last-day windows, each paid 5 business days after a reference date). That
+// description is wrong. The four exports (`october-1-2026` … `november-16-2026`, 4,183
+// rows, 1,155 shops — see
+// docs/superpowers/specs/2027-01-02-payout-reconciliation-design.md, Finding 1) show:
 //
-//   - "For earnings accrued between the 1st to and including the 10th of the month,
-//     payment occurs 5 business days after the 15th day of the month."
-//   - "For earnings accrued between the 11th to and including the 5th last day of the
-//     month, payment occurs 5 business days after the last day of the month."
-//   - "For earnings accrued during the last 5 days of the month, payment occurs 5
-//     business days after the 15th day of the following month."
-//     (https://help.shopify.com/en/partners/partner-program/getting-paid)
-//   - "Your account balance must reach $25 USD before Shopify issues a payout. Balances
-//     under $25 USD carry forward." / "Referral and sales earnings are calculated
-//     separately. If you meet the threshold for referral earnings but not for sales
-//     earnings, then you still receive your referral earnings, while sales earnings
-//     continue to accumulate until they meet the threshold."
-//     (https://help.shopify.com/en/partners/help-support/faq/earnings)
+//   - Exactly two payout periods per month: the 1st to the 15th, and the 16th to the
+//     last day of the month.
+//   - `Payout Date` is exactly the period's end boundary, at 00:00:00 UTC, with NO lag:
+//     observed values are 2026-10-16, 2026-11-01, 2026-11-16, 2026-12-01, each matching
+//     its period's end with zero business days added.
+//   - Charge creation times form clean half-open ranges, `[16th 00:00 UTC, 1st 00:00
+//     UTC)` and `[1st 00:00 UTC, 16th 00:00 UTC)` — non-overlapping and exhaustive.
 //
-// That confirms all five specifics the research spike claimed, including the one that
-// read like a guess: the "last 5 days" window does not get its own pay date — it is
-// folded into the FOLLOWING month's 1st-10th window and paid on that window's date (5
-// business days after the 15th of the following month). This calculator implements the
-// boundary the docs actually state — "11th to the 5th-last-day" / "remaining days" — not
-// a literal "last 5 days" count, because those two can disagree by a day depending on
-// the month length, and the docs' own boundary wording is the one both halves agree on.
+// So there is no business-day math here, no bank-holiday calendar to not-have, and no
+// "5th last day of the month" boundary that shifts with month length. The pay date IS
+// the window's end boundary, one calendar day later.
 //
-// Two things the docs do NOT say, decided here without a source:
+// One thing the exports do NOT resolve, decided here without a source:
 //
-//   - Timezone of the day boundaries: unstated by Shopify. This calculator truncates to
-//     UTC calendar days, matching every other date boundary already in this codebase
-//     (valueobject.DateRange / truncateToDay, report date-range parsing). This repo has
-//     already been bitten once by a client-local-time vs. server-UTC mismatch on a date
-//     range, so this choice is explicit rather than incidental — but it remains a
-//     documented assumption, not a confirmed fact about Shopify's payout system.
-//   - Which country's bank holidays make a day not a "business day": unstated. See
-//     addBusinessDays below — this calculator only skips Saturday/Sunday.
+//   - Timezone of the day boundaries: the exports are consistent with UTC, matching
+//     every other date boundary already in this codebase (valueobject.DateRange /
+//     truncateToDay, report date-range parsing), so this calculator keeps truncating to
+//     UTC calendar days.
 //
-// PayoutWindow is the Shopify payout period a charge date falls into, and this
-// calculator's ESTIMATE of when that period's earnings are disbursed.
+// PayoutWindow is the Shopify payout period a charge date falls into, and that period's
+// pay date.
 type PayoutWindow struct {
 	// Start and End bound the window (UTC, inclusive, truncated to the day).
 	Start time.Time
 	End   time.Time
 
-	// EstimatedPayDate is when the window's earnings are expected to be paid out.
-	// Deliberately named "Estimated", not "PayDate": it is a lower bound, not a
-	// guarantee, for two reasons documented on PayoutCalculator —
-	//   1. no bank-holiday calendar (see package doc above): a holiday between the
-	//      window's anchor date and the 5th business day pushes the true date later;
-	//   2. no $25-per-activity-type minimum modeling: if the window's actual earnings
-	//      for that activity type don't clear $25, Shopify holds the money into the
-	//      NEXT window and the true pay date is later still.
-	// The true pay date is therefore never earlier than EstimatedPayDate, but can be
-	// later. Callers must present it as an estimate, not a fact.
-	EstimatedPayDate time.Time
+	// PayDate is the date Shopify pays out this window's earnings: the window's end
+	// boundary plus one day (observed in four real payout exports, 2027-01-02 — see
+	// package doc). It is not named "Estimated" anymore — there is no lag or
+	// bank-holiday uncertainty left to hedge against, and this is Shopify's actual
+	// payout date for the window, not a guess at it.
+	//
+	// It is still not an unconditional guarantee: Shopify's $25-per-activity-type
+	// minimum can defer a payout into a later window if that window's earnings for an
+	// activity type don't clear the threshold (see PayoutCalculator doc). This
+	// calculator does not model that carry-forward — it is a pure function of a single
+	// charge date, with no running-balance state — so PayDate can be later than this
+	// for a store whose balance hasn't cleared $25, but it is never earlier, and for
+	// any store that has cleared $25 in a window, this is the exact date.
+	PayDate time.Time
 }
 
 // Label renders the window as "YYYY-MM-DD to YYYY-MM-DD" — deliberately not a bare
 // "YYYY-MM" month, because a payout window does not align with a calendar month: every
-// month splits into up to three separate windows with three different pay dates (F150).
+// month splits into two separate windows with two different pay dates (F150).
 func (w PayoutWindow) Label() string {
 	return w.Start.Format("2006-01-02") + " to " + w.End.Format("2006-01-02")
 }
 
 // PayoutCalculator maps a charge date to the Shopify payout window it falls into (see
-// package doc for the confirmed calendar) and that window's estimated pay date.
+// package doc for the confirmed calendar) and that window's pay date.
 //
 // It does NOT model the $25-per-activity-type minimum. Modeling it correctly needs a
 // running per-app, per-activity-type balance carried across periods — a different kind
 // of input than "one charge date" — and this calculator is deliberately a pure function
 // of a date, with no repository or running-state dependency. Report handlers calling
 // this get an OPTIMISTIC pay date: real if the window clears $25 for that activity
-// type, too early by one window if it doesn't. See PayoutWindow.EstimatedPayDate.
+// type, deferred to a later window if it doesn't. See PayoutWindow.PayDate.
 type PayoutCalculator struct{}
 
 // NewPayoutCalculator constructs a PayoutCalculator.
@@ -90,43 +85,24 @@ func (c *PayoutCalculator) WindowFor(date time.Time) PayoutWindow {
 	date = truncateToDayUTC(date)
 	year, month, day := date.Date()
 
-	firstOfMonth := time.Date(year, month, 1, 0, 0, 0, 0, time.UTC)
+	firstOfMonth := dateInMonth(year, month, 1)
 	lastOfMonth := firstOfMonth.AddDate(0, 1, -1)
-	// "5th last day": e.g. a 30-day month's 5th-last-day is the 26th (30, 29, 28, 27, 26).
-	fifthLastDay := lastOfMonth.Day() - 4
 
-	switch {
-	case day <= 10:
-		start := firstOfMonth
-		end := dateInMonth(year, month, 10)
-		fifteenth := dateInMonth(year, month, 15)
-		return PayoutWindow{Start: start, End: end, EstimatedPayDate: addBusinessDays(fifteenth, 5)}
-
-	case day <= fifthLastDay:
-		start := dateInMonth(year, month, 11)
-		end := dateInMonth(year, month, fifthLastDay)
-		return PayoutWindow{Start: start, End: end, EstimatedPayDate: addBusinessDays(lastOfMonth, 5)}
-
-	default:
-		// Rolls into next month's 1st-10th window and pays on that window's date.
-		start := dateInMonth(year, month, fifthLastDay+1)
-		end := lastOfMonth
-		nextMonthFifteenth := dateInMonth(year, month, 15).AddDate(0, 1, 0)
-		return PayoutWindow{Start: start, End: end, EstimatedPayDate: addBusinessDays(nextMonthFifteenth, 5)}
-	}
-}
-
-// addBusinessDays steps forward n business days (Mon-Fri) from start, not counting
-// start itself, skipping Saturday/Sunday. No bank-holiday calendar — see package doc.
-func addBusinessDays(start time.Time, n int) time.Time {
-	d := start
-	for added := 0; added < n; {
-		d = d.AddDate(0, 0, 1)
-		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
-			added++
+	if day < 16 {
+		// [1st, 16th) — pays on the 16th.
+		return PayoutWindow{
+			Start:   firstOfMonth,
+			End:     dateInMonth(year, month, 15),
+			PayDate: dateInMonth(year, month, 16),
 		}
 	}
-	return d
+
+	// [16th, next 1st) — pays on the 1st of the following month.
+	return PayoutWindow{
+		Start:   dateInMonth(year, month, 16),
+		End:     lastOfMonth,
+		PayDate: firstOfMonth.AddDate(0, 1, 0),
+	}
 }
 
 // dateInMonth builds a UTC day-truncated date for the given year/month/day.

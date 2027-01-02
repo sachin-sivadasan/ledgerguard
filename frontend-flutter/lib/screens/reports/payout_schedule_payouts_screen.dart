@@ -139,7 +139,7 @@ class _PayoutSchedulePayoutsScreenState
           [
             Text(
               row.date != null
-                  ? DateFormat('MMM d, yyyy').format(row.date!)
+                  ? '~${DateFormat('MMM d, yyyy').format(row.date!)}'
                   : '—',
               style: theme.textTheme.titleSmall,
             ),

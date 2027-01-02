@@ -5,7 +5,10 @@ import '../core/network/api_client.dart';
 
 /// A single upcoming-payout group in the schedule timeline.
 class PayoutScheduleRow {
-  /// Available date as raw YYYY-MM-DD, or "" when the charge is unscheduled.
+  /// The charge's Shopify payout window's ESTIMATED pay date (F150), as raw
+  /// YYYY-MM-DD, or "" when the charge is unscheduled. This is a floor, not a
+  /// guarantee — no bank-holiday calendar and the $25-per-activity-type minimum
+  /// isn't modeled, so the real payout can land later, never earlier.
   final String availableDate;
   final int amountCents;
   final int chargeCount;
@@ -37,7 +40,8 @@ class PayoutScheduleReport {
   final int upcomingPayoutCents;
   final int pendingCents;
 
-  /// Earliest scheduled payout date as raw YYYY-MM-DD, or "" when none.
+  /// Earliest scheduled payout window's estimated pay date, as raw YYYY-MM-DD, or
+  /// "" when none. Estimated, not guaranteed — see [PayoutScheduleRow.availableDate].
   final String nextPayoutDate;
   final List<PayoutScheduleRow> rows;
 

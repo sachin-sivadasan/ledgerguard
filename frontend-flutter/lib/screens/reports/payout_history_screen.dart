@@ -148,7 +148,7 @@ class _PayoutHistoryScreenState extends State<PayoutHistoryScreen>
     return LgPage(
       title: 'Payout History',
       breadcrumb: 'Reports › Revenue & Billing',
-      subtitle: 'Earnings marked paid out, grouped by charge month',
+      subtitle: 'Earnings marked paid out, grouped by Shopify payout window',
       backAction: () => context.go('/reports'),
       onRefresh: refreshData,
       dateRange: provider.dateRange,
@@ -188,7 +188,7 @@ class _PayoutHistoryScreenState extends State<PayoutHistoryScreen>
               icon: Icons.history_outlined,
               heading: 'No completed payouts yet',
               description:
-                  'Once earnings are marked paid out, a monthly summary appears here. Upcoming (not-yet-paid) earnings live in Payout Schedule.',
+                  'Once earnings are marked paid out, a summary by payout window appears here. Upcoming (not-yet-paid) earnings live in Payout Schedule.',
             )
           else ...[
             _HeroRow(report: report, currency: currency),
@@ -207,7 +207,7 @@ class _PayoutHistoryScreenState extends State<PayoutHistoryScreen>
             ],
             const SizedBox(height: LgSpacing.s400),
             Text(
-              'Each row is one calendar month of paid earnings; amounts are net of Shopify\'s revenue share. Upcoming earnings live in Payout Schedule.',
+              'Each row is one Shopify payout window (not a calendar month); amounts are net of Shopify\'s revenue share. Available Date is an estimate — it can land later, never earlier. Upcoming earnings live in Payout Schedule.',
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
@@ -349,9 +349,7 @@ class _PayoutLogTable extends StatelessWidget {
             for (final row in report.rows)
               [
                 Text(
-                  row.periodDate != null
-                      ? DateFormat('MMM yyyy').format(row.periodDate!)
-                      : row.period,
+                  row.periodLabel,
                   style: theme.textTheme.titleSmall,
                 ),
                 Text('${row.chargeCount}', style: secondary),
@@ -363,7 +361,7 @@ class _PayoutLogTable extends StatelessWidget {
                 ),
                 Text(
                   row.availableDateTime != null
-                      ? DateFormat('MMM d, yyyy').format(row.availableDateTime!)
+                      ? '~${DateFormat('MMM d, yyyy').format(row.availableDateTime!)}'
                       : '—',
                   style: secondary,
                 ),

@@ -1,17 +1,25 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 
 import '../core/network/api_client.dart';
 
-/// A single historical payout period (a calendar month of paid earnings).
+/// A single historical payout period — a Shopify payout WINDOW of paid earnings
+/// (F150), not a calendar month. A month splits into up to three windows (1st-10th,
+/// 11th-to-5th-last-day, last-few-days-rolled-into-next-month), each with its own
+/// pay date, so `period` never spans more than one calendar month.
 class PayoutHistoryRow {
-  /// Charge month as raw YYYY-MM.
+  /// Payout window as raw "YYYY-MM-DD to YYYY-MM-DD" (PayoutWindow.Label() on the
+  /// backend). Older payloads could carry a bare "YYYY-MM" month; [periodRange] and
+  /// [periodLabel] fall back to the raw string when neither shape parses.
   final String period;
   final int amountCents;
   final int chargeCount;
 
-  /// Latest availability date in the period as raw YYYY-MM-DD, or "". This is the
-  /// estimated earnings-available date, not Shopify's authoritative disbursement date.
+  /// The payout window's ESTIMATED pay date, as raw YYYY-MM-DD, or "". This is a
+  /// floor, not a guarantee — no bank-holiday calendar and the $25-per-activity-type
+  /// minimum isn't modeled, so the real payout can land later than this date, never
+  /// earlier. Never present it as certain.
   final String availableDate;
 
   PayoutHistoryRow({
@@ -21,8 +29,20 @@ class PayoutHistoryRow {
     required this.availableDate,
   });
 
-  /// Parsed period (first of the month), or null when unparseable.
-  DateTime? get periodDate => _parseMonth(period);
+  /// Parsed payout window [start, end], or null when [period] doesn't match the
+  /// "YYYY-MM-DD to YYYY-MM-DD" shape.
+  ({DateTime start, DateTime end})? get periodRange => _parseWindow(period);
+
+  /// Readable label for the payout window, e.g. "Jun 1–10, 2026". Falls back to the
+  /// raw [period] string when it can't be parsed as a window (and, for
+  /// backward-compatibility with pre-F150 payloads, as a bare "YYYY-MM" month).
+  String get periodLabel {
+    final range = periodRange;
+    if (range != null) return _formatWindow(range.start, range.end);
+    final month = _parseMonth(period);
+    if (month != null) return DateFormat('MMM yyyy').format(month);
+    return period;
+  }
 
   /// Parsed availability date, or null when unset/unparseable (UI renders "—").
   DateTime? get availableDateTime => _parseDate(availableDate);
@@ -153,7 +173,36 @@ DateTime? _parseMonth(String? value) {
     // "YYYY-MM" → first of the month.
     return DateTime.parse('$value-01');
   } catch (e) {
-    debugPrint('[PayoutHistoryService] bad period: $value');
     return null;
   }
+}
+
+/// Parses the backend's `PayoutWindow.Label()` shape, "YYYY-MM-DD to YYYY-MM-DD".
+({DateTime start, DateTime end})? _parseWindow(String? value) {
+  if (value == null || value.isEmpty) return null;
+  final parts = value.split(' to ');
+  if (parts.length != 2) return null;
+  try {
+    return (start: DateTime.parse(parts[0]), end: DateTime.parse(parts[1]));
+  } catch (e) {
+    debugPrint('[PayoutHistoryService] bad period window: $value');
+    return null;
+  }
+}
+
+/// Formats a payout window readably. A window never crosses a calendar month
+/// (PayoutCalculator.WindowFor keeps every window within one month), so same
+/// month+year is the common case: "Jun 1–10, 2026". Cross-month/year is handled
+/// defensively in case that invariant ever changes server-side.
+String _formatWindow(DateTime start, DateTime end) {
+  if (start.year == end.year && start.month == end.month) {
+    return '${DateFormat('MMM d').format(start)}'
+        '–${DateFormat('d, yyyy').format(end)}';
+  }
+  if (start.year == end.year) {
+    return '${DateFormat('MMM d').format(start)}'
+        '–${DateFormat('MMM d, yyyy').format(end)}';
+  }
+  return '${DateFormat('MMM d, yyyy').format(start)}'
+      '–${DateFormat('MMM d, yyyy').format(end)}';
 }

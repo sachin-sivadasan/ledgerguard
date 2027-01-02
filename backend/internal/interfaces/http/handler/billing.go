@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	appservice "github.com/sachin-sivadasan/ledgerguard/internal/application/service"
@@ -33,8 +34,9 @@ type DeliveryClaimer interface {
 
 // BillingHandler handles billing-related HTTP endpoints.
 type BillingHandler struct {
-	billingService *appservice.BillingService
-	claimer        DeliveryClaimer
+	billingService   *appservice.BillingService
+	claimer          DeliveryClaimer
+	deliveryRecorder DeliveryRecorder
 }
 
 // NewBillingHandler creates a new BillingHandler.
@@ -47,6 +49,40 @@ func NewBillingHandler(billingService *appservice.BillingService) *BillingHandle
 // calling this.
 func (h *BillingHandler) SetDeliveryClaimer(c DeliveryClaimer) {
 	h.claimer = c
+}
+
+// SetDeliveryRecorder wires delivery logging for the Webhooks page (part
+// 2/3 closing the gap part 1 left open — Razorpay was not instrumented at
+// all). Optional and nil-checked, same as WebhookHandler.SetDeliveryRecorder.
+func (h *BillingHandler) SetDeliveryRecorder(r DeliveryRecorder) {
+	h.deliveryRecorder = r
+}
+
+// razorpayDeliveryTopic is this delivery's best-effort topic: the Razorpay
+// event type, when the body parses far enough to find one. Called AFTER
+// signature verification (I3: an unverified request is not a delivery, so
+// nothing parsed from the body is trusted enough to label a row — or be
+// written at all — until the signature checks out), falling back to
+// unknownWebhookTopic — never a topic-shaped string invented for a body that
+// didn't actually contain a parseable one.
+func razorpayDeliveryTopic(body []byte) string {
+	var payload struct {
+		Event string `json:"event"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Event == "" {
+		return unknownWebhookTopic
+	}
+	return payload.Event
+}
+
+// recordDelivery stores one Razorpay delivery for the Webhooks page, via the
+// same shared recordWebhookDelivery helper webhook.go's Shopify handlers
+// use. appID is always uuid.Nil: a Razorpay billing event is about this
+// service's own plan tier for a partner account, not about any one Shopify
+// app, so there is no app to attribute it to — the NULL app_id column
+// already exists for exactly "never attributable", not only "unverified".
+func (h *BillingHandler) recordDelivery(r *http.Request, topic string, httpStatus int, procErr error, payloadSummary string) {
+	recordWebhookDelivery(r.Context(), h.deliveryRecorder, uuid.Nil, "razorpay", topic, httpStatus, nil, procErr, payloadSummary)
 }
 
 // CreateCheckout handles POST /api/v1/billing/checkout
@@ -101,10 +137,29 @@ func (h *BillingHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(status)
 }
 
+// razorpayWebhookMaxBodyBytes bounds the request body this unauthenticated
+// route will read at all, before a signature has been checked — same
+// precedent as plan_label_handler.go's 64*1024 (mobile_reviews_handler.go
+// uses a tighter 8<<10 for a smaller payload shape). Without this, an
+// unbounded body is read into memory, and into payload_summary/topic once a
+// signature verifies, for every caller who can reach this route (I3).
+const razorpayWebhookMaxBodyBytes = 64 * 1024
+
 // HandleWebhook handles POST /webhooks/razorpay
 func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, razorpayWebhookMaxBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		// An unreadable body cannot be signature-verified — there is
+		// nothing to check a signature against — so it gets the same
+		// answer as every other pre-verification exit below: logged, no
+		// DB write. Before this fix this path recorded a row with the
+		// literal unknownWebhookTopic/"body read failed" strings, which is
+		// not attacker-controlled content, but it is still an
+		// unauthenticated write on every failed read of an unbounded body
+		// (I3) — removed for the same "unverified is not a delivery" rule
+		// as the checks below, not because this specific exit ever leaked
+		// attacker content.
 		logging.FromContext(r.Context()).Error("webhook failed to read body", zap.Error(err))
 		w.WriteHeader(http.StatusOK)
 		return
@@ -113,23 +168,16 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	signature := r.Header.Get("X-Razorpay-Signature")
 	deliveryID := r.Header.Get("X-Razorpay-Event-Id")
 
-	// Fail closed: an unidentifiable delivery cannot be deduped, and
-	// processing it anyway is exactly the replay this guards against.
-	// Still 200 — Razorpay must not retry something we deliberately refused.
-	if deliveryID == "" {
-		logging.FromContext(r.Context()).Error("razorpay webhook has no X-Razorpay-Event-Id; refusing to process")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
-	// Signature MUST be verified before the delivery is claimed. This
-	// endpoint is unauthenticated and unrate-limited, so without this
-	// ordering any caller who learns (or guesses) a real delivery id could
-	// insert that (provider, delivery_id) row themselves — pre-claiming it
-	// and suppressing the genuine delivery when it arrives, on top of being
-	// an unbounded unauthenticated write to the table. A rejected signature
-	// writes nothing and is still reported as 200 — it says nothing about
-	// what actually happened, same as every other refusal on this path.
+	// Signature MUST be verified before ANYTHING from this request is
+	// recorded, claimed, or processed — not just the claim (the original
+	// reasoning below about pre-claiming still holds), but the delivery
+	// row's very existence. topic/payloadSummary are parsed from
+	// attacker-controlled bytes below; verifying first means an invalid
+	// signature can never get its own content written to
+	// webhook_deliveries, where it would be visible on the Webhooks page
+	// (I3: an unverified request is not a delivery). Still 200 — Razorpay
+	// must not retry something we deliberately refused — and still no DB
+	// write either way.
 	if h.billingService == nil || !h.billingService.VerifySignature(body, signature) {
 		logging.FromContext(r.Context()).Error("razorpay webhook signature invalid; refusing to claim or process",
 			zap.String("delivery_id", deliveryID))
@@ -137,6 +185,29 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	topic := razorpayDeliveryTopic(body)
+	payloadSummary := summarizeWebhookPayload(topic, body)
+
+	// Fail closed: an unidentifiable delivery cannot be deduped, and
+	// processing it anyway is exactly the replay this guards against.
+	// Still 200 — Razorpay must not retry something we deliberately
+	// refused. This IS recorded (unlike the two exits above) because the
+	// signature already verified by this point: the content is trusted,
+	// just not attributable to a delivery id.
+	if deliveryID == "" {
+		err := fmt.Errorf("missing X-Razorpay-Event-Id header")
+		logging.FromContext(r.Context()).Error("razorpay webhook has no X-Razorpay-Event-Id; refusing to process")
+		h.recordDelivery(r, topic, http.StatusOK, err, payloadSummary)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	// Signature already verified above, before the delivery id was even
+	// read for use here — see that check's comment for why the ordering
+	// matters: without it, any caller who learns (or guesses) a real
+	// delivery id could insert that (provider, delivery_id) row
+	// themselves, pre-claiming it and suppressing the genuine delivery
+	// when it arrives.
 	if h.claimer != nil {
 		claimed, err := h.claimer.ClaimDelivery(r.Context(), "razorpay", deliveryID)
 		if err != nil {
@@ -147,11 +218,16 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 			// missing delivery id — are both cases where we KNOW what
 			// happened; this is not one of them.
 			logging.FromContext(r.Context()).Error("failed to claim webhook delivery", zap.String("delivery_id", deliveryID), zap.Error(err))
+			h.recordDelivery(r, topic, http.StatusInternalServerError, err, payloadSummary)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		if !claimed {
 			logging.FromContext(r.Context()).Info("duplicate razorpay webhook delivery ignored", zap.String("delivery_id", deliveryID))
+			// A deduped duplicate is not a failure — we successfully
+			// recognized and ignored a replay, same as the other providers'
+			// "processed to completion, nothing to do" paths.
+			h.recordDelivery(r, topic, http.StatusOK, nil, payloadSummary)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -174,9 +250,11 @@ func (h *BillingHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 					zap.String("delivery_id", deliveryID), zap.Error(rerr))
 			}
 		}
+		h.recordDelivery(r, topic, http.StatusInternalServerError, err, payloadSummary)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
+	h.recordDelivery(r, topic, http.StatusOK, nil, payloadSummary)
 	w.WriteHeader(http.StatusOK)
 }

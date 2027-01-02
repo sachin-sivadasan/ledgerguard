@@ -566,6 +566,7 @@ CREATE TRIGGER notification_preferences_updated_at
 | 000061_create_processed_webhooks | Create `processed_webhooks` — one row per `(provider, delivery_id)`, via `ClaimDelivery`'s `INSERT ... ON CONFLICT (provider, delivery_id) DO NOTHING`. A duplicate Razorpay delivery (at-least-once) could otherwise run `updateUserPlanTier` twice; wired into `BillingHandler.HandleWebhook` ahead of `HandleWebhookEvent`, and a missing `X-Razorpay-Event-Id` fails closed (not processed, still HTTP 200). `UpdatePlanTier` on `users` also changed from `FindByID`-then-`Update` (which rewrites email/role/plan_tier/onboarding_completed_at together) to a single targeted `UPDATE users SET plan_tier = $2 WHERE id = $1`. Has a retention pruner (`NamedAuditPruner{Name: "processed_webhooks"}`) despite having no "audit" in its name (multi-instance phase 1, Task 9) | ✓ Implemented |
 | 000062_create_sent_notifications | Create `sent_notifications` — one row per `(user_id, app_id, sent_date, hour, kind)`, via `ClaimSend`'s `INSERT ... ON CONFLICT (user_id, app_id, sent_date, hour, kind) DO NOTHING`. `NotificationScheduler` used to track "already sent this hour" in an in-memory `lastCheckedHour`, true only for the process that set it — a redeploy mid-hour started a new process with `lastCheckedHour == -1`, resending every daily summary the dead process had already sent (multi-instance phase 2, Task 5). Hour-grained, not day-grained, because `RunForHour(hour)` is the scheduler's own unit of work. Has a retention pruner (`NamedAuditPruner{Name: "sent_notifications"}`) | ✓ Implemented |
 | 000063_allow_starter_user_plan_tier | Widen `users.plan_tier`'s CHECK from `('FREE', 'PRO')` to `('FREE', 'STARTER', 'PRO')` (F47, user-visible-defects Task 3). `organizations.plan_tier` (migration 000036) already allowed STARTER; `users.plan_tier` never did, so every STARTER Razorpay delivery hit the constraint and retried forever (loudly, since the F102/F47-partial fix, but never successfully). Forward-only; existing rows unaffected | ✓ Implemented |
+| 000064_create_webhook_deliveries | Create `webhook_deliveries` — one row per inbound webhook, success and failure, across every provider (`provider` column: `shopify`, `razorpay`). Backs the Webhooks page, which previously computed "0 delivered, 0 failed, 0% success rate" from a hardcoded empty list. `app_id` is NULLABLE, `ON DELETE SET NULL` — unverified Shopify deliveries and every Razorpay billing event (not scoped to any Shopify app) are recorded unattributed, never with the zero UUID; `FindByAppID` refuses `uuid.Nil` and its `WHERE app_id = $1` plain equality can never match `NULL`, so an app-scoped read can never surface one. No raw payload or header is ever stored — `payload_summary` is `topic=... bytes=...` (derived), `error_message` goes through `pkg/redact.Error`. Retention: registered as a `NamedAuditPruner{Name: "webhook_deliveries"}` sharing the single `AUDIT_RETENTION_DAYS` config value every other pruner uses (default 0 = keep forever; see `config.go`'s `Audit.RetentionDays` doc) | ✓ Implemented |
 
 ---
 
@@ -1100,3 +1101,69 @@ record's `details.force` is what distinguishes that from a routine, deduped trig
 
 Has a pruner (`DeleteOlderThan`, same signature as `processed_webhooks_repository.go`'s),
 registered as a `NamedAuditPruner{Name: "sent_notifications"}` in `main.go`.
+
+## webhook_deliveries (Migration 000064, 2026-12-31 part 1; list endpoint + Razorpay/body-read-failure recording, 2027-01-01 part 2)
+
+Storage for the Webhooks page, one row per inbound webhook, success or failure, across
+every provider. Serves `GET /api/v1/apps/{appID}/webhook-deliveries`
+(`WebhookDeliveryListHandler`), auth + ownership-checked exactly like the other
+app-scoped report routes (`resolveAppFromRequest`).
+
+| Column | Type | Constraints | Description |
+|--------|------|-------------|-------------|
+| id | UUID | PK | |
+| app_id | UUID | NULL, REFERENCES apps(id) ON DELETE SET NULL | NULL for an unverified Shopify delivery (webhook token did not resolve) or any Razorpay billing event (not scoped to a Shopify app at all) — never the zero UUID |
+| provider | TEXT | NOT NULL | `"shopify"` or `"razorpay"`. Passed in by each handler (webhook.go, billing.go) via the shared `recordWebhookDelivery` helper — never hardcoded in that helper itself |
+| topic | TEXT | NOT NULL | Shopify's webhook topic, the Razorpay `event` field, or the literal `"unknown"` when a request's body could not even be read (see below) |
+| status | TEXT | NOT NULL, CHECK IN ('success','failed') | |
+| http_status | INTEGER | NOT NULL | |
+| store_domain | TEXT | NULL | |
+| received_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
+| error_message | TEXT | NULL | `pkg/redact.Error(err.Error())` — never the raw error |
+| payload_summary | TEXT | NOT NULL | `topic=... bytes=...` (derived) — never the raw body or a header |
+| created_at | TIMESTAMPTZ | NOT NULL DEFAULT now() | |
+
+Indexes: `(app_id, received_at DESC)` for the list endpoint's read pattern; `(received_at)`
+for the retention pruner's `DELETE ... WHERE received_at < $1`.
+
+### Tenancy
+
+`FindByAppID(ctx, appID, filter)` refuses `uuid.Nil` before querying and its `WHERE
+app_id = $1` plain equality can never match a `NULL` row — two independent guarantees
+that an unattributed delivery can never be served through the app-scoped endpoint.
+Pinned end-to-end by `TestListDeliveries_NilAppDeliveryNeverReturned` (handler package)
+and `TestFindByAppIDRefusesNilAppID`/`TestFindByAppIDFiltersByExactAppID`
+(persistence package, text-shape — this repository has no DB test harness).
+
+### Filtering and the list endpoint's headline figures
+
+`WebhookDeliveryFilter` (From/To/Status/Provider) narrows `FindByAppID` with plain `AND`
+predicates — never `OR`, so a filter can never loosen the `app_id` match. The handler
+fetches every delivery matching the filter (no DB-side limit), computes
+`totalInRange`/`failedInRange`/`successRate` over that FULL set, and only then pages the
+JSON rows (`?limit&offset`) — same shape as `ChurnHandler`/`RevenueAtRiskHandler`, so the
+headline figures can never drift from whichever page a client happens to be viewing.
+
+### Razorpay and body-read-failure recording (part 2)
+
+Part 1 wired in only the five `webhook.go` (Shopify) handlers and hardcoded
+`provider = "shopify"` directly in the recording path. Part 2:
+- Extracted that path into a provider-agnostic `recordWebhookDelivery` helper
+  (`webhook.go`), shared by `WebhookHandler` and `BillingHandler` (`billing.go`), so
+  `BillingHandler.HandleWebhook` (`/webhooks/razorpay`) now records every Razorpay
+  delivery — success, invalid signature, missing delivery id, claim error, processing
+  failure — with `provider = "razorpay"` and `topic` parsed from the event body's
+  `event` field (best-effort; the signature check only gates whether the event is
+  PROCESSED, not whether it is worth a row).
+- A request whose body cannot even be read (`io.ReadAll` fails, before any topic or
+  event is reached) is now recorded too, on both providers, with the explicit
+  `unknownWebhookTopic = "unknown"` marker rather than a handler's own topic constant
+  or an invented event name.
+
+### Retention
+
+Registered as a `NamedAuditPruner{Name: "webhook_deliveries"}` in `main.go`, sharing the
+process-wide `AUDIT_RETENTION_DAYS` config value every other pruner uses (`cfg.Audit.
+RetentionDays`, default `0` = keep forever — see `config.go`'s doc comment and
+`TestLoad_AuditRetentionDays`). `DeleteOlderThan` deletes `WHERE received_at < $1`;
+covered by `TestEveryTableIsEitherPrunedOrExemptWithAReason`.

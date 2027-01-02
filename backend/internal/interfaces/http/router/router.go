@@ -74,6 +74,7 @@ type Config struct {
 	ActivationReportHandler       *handler.ActivationReportHandler
 	NetNewSubsReportHandler       *handler.NetNewSubsReportHandler
 	RiskHandler                   *handler.RiskHandler
+	WebhookDeliveryListHandler    *handler.WebhookDeliveryListHandler
 	OrgHandler                    *handler.OrgHandler
 	OrgAuditHandler               *handler.OrgAuditHandler
 	OrgContextMW                  func(next http.Handler) http.Handler // Org resolution + membership check
@@ -406,6 +407,11 @@ func New(cfg Config) *chi.Mux {
 				// Retention/Renewal report route
 				if cfg.RetentionHandler != nil {
 					r.Get("/{appID}/reports/retention", cfg.RetentionHandler.GetRetention)
+				}
+
+				// Webhooks page: list deliveries for one app (webhook-deliveries part 2/3).
+				if cfg.WebhookDeliveryListHandler != nil {
+					r.Get("/{appID}/webhook-deliveries", cfg.WebhookDeliveryListHandler.ListDeliveries)
 				}
 
 				// MRR report route

@@ -18,6 +18,44 @@
 
 ## Log
 
+### [2027-01-01] Webhook Deliveries — Part 2/3: list endpoint, Razorpay + body-read-failure recording
+**Original:**
+> Build part 2 of 3 of a feature in the LedgerGuard repo... [list endpoint
+> `GET /api/v1/apps/{appID}/webhook-deliveries` with from/to/status/source filters and
+> paging, matching the existing report handlers' shape; close two recording gaps part 1
+> reported (Razorpay not instrumented, hardcoded provider; body-read failures not
+> recorded); confirm retention covers the table]
+
+**Improved:**
+> (as given — already specified the tenancy requirement for the list endpoint, the
+> server-side success-rate computation over the full filtered range rather than the
+> returned page, the exact two mutations, and the test/doc requirements.)
+
+**Result:**
+- Added `WebhookDeliveryListHandler` (`GET /api/v1/apps/{appID}/webhook-deliveries`),
+  mounted in `router.go` beside the other app-scoped report routes, ownership-checked
+  via `resolveAppFromRequest` like every sibling handler.
+- Changed `WebhookDeliveryRepository.FindByAppID`'s signature from a `limit int` to a
+  `WebhookDeliveryFilter` (From/To/Status/Provider), built as additional `AND`
+  predicates on the Postgres adapter's existing `app_id = $1` equality — never `OR`.
+- Extracted `webhook.go`'s hardcoded-`"shopify"` recording path into a
+  provider-agnostic `recordWebhookDelivery` helper, wired into `BillingHandler.
+  HandleWebhook` (Razorpay) — part 1's first reported gap — with the topic parsed
+  from the event body.
+- Added body-read-failure recording (part 1's second reported gap) on both
+  providers, using an explicit `unknownWebhookTopic = "unknown"` marker rather than a
+  handler's own topic constant or an invented event name.
+- Confirmed `webhook_deliveries`' retention pruner (already registered in part 1)
+  shares the process-wide `AUDIT_RETENTION_DAYS` config value; documented that in
+  `DATABASE_SCHEMA.md`'s new `webhook_deliveries` section (part 1 had not added one).
+- Mutations run and reverted: removing the ownership check failed the cross-org
+  tests by name; re-hardcoding the provider failed the Razorpay test by name.
+  `git status --porcelain` clean after each revert.
+- `go build ./... && go vet ./... && go test ./... -count=1` from `backend/` —
+  green.
+- `DATABASE_SCHEMA.md`, `IMPLEMENTATION_LOG.md`, `prompts.md` updated.
+- Report: `.superpowers/sdd/webhook-deliveries-2-report.md`.
+
 ### [2026-05-18] Fix Silent $0 Dashboard When Postgres Is Down
 **Original:**
 > Implement the following plan: Fix: Silent $0 Dashboard When Postgres Is Down — distinguish DB errors from not-found in backend, add service-unavailable dashboard state with auto-retry in frontend.

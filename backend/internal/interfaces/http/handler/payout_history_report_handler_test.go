@@ -67,7 +67,6 @@ var (
 	phChargeJun1  = time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
 	phChargeJun20 = time.Date(2026, time.June, 20, 0, 0, 0, 0, time.UTC)
 
-	phPayApr30 = "2026-05-01"
 	phPayJun1  = "2026-06-16"
 	phPayJun20 = "2026-07-01"
 

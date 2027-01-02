@@ -14,19 +14,27 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
 // PayoutScheduleReportHandler serves the "Payout Schedule" report (REPORTS.md —
-// Archetype D, Schedule/Timeline): the UPCOMING (not-yet-paid) earnings grouped by
-// their available date into a forward-looking payout timeline. That date is
-// LedgerGuard-computed (charge date + the earnings-delay estimate from
-// EarningsCalculator, ~7 days in MVP), NOT Shopify's authoritative payout date. Only PENDING
-// and AVAILABLE earnings are shown — PAID_OUT belongs to the Payout History report.
-// Amounts are net (what the developer receives). Mirrors the EarningsReportHandler
-// structure (transactions + stored EarningsStatus, no snapshot repo).
+// Archetype D, Schedule/Timeline): the UPCOMING (not-yet-paid) earnings grouped by their
+// Shopify payout window's pay date (service.PayoutCalculator, F150) into a
+// forward-looking payout timeline. That date comes from Shopify's real payout calendar —
+// two windows a month, 1st-15th and 16th-end, paid on the window's end boundary plus one
+// day, observed in four real payout exports (F150, corrected 2027-01-02; no business-day
+// math, no bank-holiday calendar). It is still a lower bound, not Shopify's unconditional
+// guaranteed date — the $25-per-activity-type minimum isn't modeled (see
+// service.PayoutWindow.PayDate) — but it is derived from Shopify's actual calendar rather
+// than LedgerGuard's old ~7-day earnings-delay guess
+// (EarningsCalculator.DefaultEarningsDelayDays), which this report used to display here
+// and which agreed with neither Shopify nor Payout History. Only PENDING and AVAILABLE
+// earnings are shown — PAID_OUT belongs to the Payout History report. Amounts are net
+// (what the developer receives). Mirrors the EarningsReportHandler structure
+// (transactions + stored EarningsStatus, no snapshot repo).
 type PayoutScheduleReportHandler struct {
 	txRepo      repository.TransactionRepository
 	appRepo     repository.AppRepository
@@ -47,10 +55,15 @@ func NewPayoutScheduleReportHandler(
 }
 
 // payoutScheduleRow is a single upcoming-payout group in the timeline: all not-yet-paid
-// earnings sharing an available date and status.
+// earnings sharing a payout window's pay date and status.
 type payoutScheduleRow struct {
-	AvailableDate string `json:"availableDate"` // YYYY-MM-DD, or "" when unscheduled
-	AmountCents   int64  `json:"amountCents"`   // Σ net earnings in the group
+	// AvailableDate is the charge's payout window's PayDate ("YYYY-MM-DD", or "" when
+	// the charge date is unset). The JSON key is unchanged from before F150 for
+	// backward compatibility with existing clients; what it represents changed from
+	// LedgerGuard's ~7-day earnings-delay guess to Shopify's real payout-window pay
+	// date (still a lower bound on the $25 minimum — see service.PayoutWindow.PayDate).
+	AvailableDate string `json:"availableDate"`
+	AmountCents   int64  `json:"amountCents"` // Σ net earnings in the group
 	ChargeCount   int    `json:"chargeCount"`
 	Status        string `json:"status"` // "Available" or "Pending"
 }
@@ -120,13 +133,19 @@ func writePayoutScheduleRepoError(ctx context.Context, w http.ResponseWriter, op
 }
 
 // buildPayoutScheduleReport groups the upcoming (PENDING + AVAILABLE) earnings by
-// (available date, status) into timeline rows and computes the KPIs. PAID_OUT is
-// excluded by design (it belongs to Payout History) and is NOT logged; any other,
-// unrecognized status IS logged and dropped so the rows always reconcile with the
-// KPIs (upcomingPayoutCents + pendingCents == Σ row amounts). Amounts are net
-// (AmountCents = NetAmountCents). NextPayoutDate is the earliest scheduled date across
-// the rows (rows are sorted so scheduled dates come first, ascending).
+// (estimated payout-window pay date, status) into timeline rows and computes the KPIs.
+// The grouping date comes from service.PayoutCalculator applied to the charge date (see
+// chargeDate), NOT tx.AvailableDate (EarningsCalculator's ~7-day earnings-delay guess,
+// which is what this report showed before F150 and which agreed with neither Shopify
+// nor Payout History's bucketing). PAID_OUT is excluded by design (it belongs to Payout
+// History) and is NOT logged; any other, unrecognized status IS logged and dropped so
+// the rows always reconcile with the KPIs (upcomingPayoutCents + pendingCents == Σ row
+// amounts). Amounts are net (AmountCents = NetAmountCents). NextPayoutDate is the
+// earliest scheduled date across the rows (rows are sorted so scheduled dates come
+// first, ascending).
 func buildPayoutScheduleReport(ctx context.Context, txs []*entity.Transaction) payoutScheduleReport {
+	calc := service.NewPayoutCalculator()
+
 	type agg struct {
 		amount int64
 		count  int
@@ -152,7 +171,10 @@ func buildPayoutScheduleReport(ctx context.Context, txs []*entity.Transaction) p
 			continue
 		}
 
-		date := formatReportDate(tx.AvailableDate)
+		var date string
+		if cd := chargeDate(tx); !cd.IsZero() {
+			date = calc.WindowFor(cd).PayDate.Format(dateLayout)
+		}
 		key := date + "|" + status
 		a, ok := byKey[key]
 		if !ok {

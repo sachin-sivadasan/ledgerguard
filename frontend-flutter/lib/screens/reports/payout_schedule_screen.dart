@@ -200,7 +200,7 @@ class _PayoutScheduleScreenState extends State<PayoutScheduleScreen>
             _ScheduleTable(report: report, currency: currency),
             const SizedBox(height: LgSpacing.s400),
             Text(
-              'Available Date is estimated as charge date + ~7 days (Shopify clears earnings in 7–37 days). Paid-out earnings live in Payout History.',
+              'Available Date is Shopify\'s payout-window pay date for each charge — an estimate that can land later, never earlier (no bank-holiday calendar, and Shopify\'s \$25 minimum-balance threshold isn\'t modeled). Paid-out earnings live in Payout History.',
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: LgColors.textSecondary),
@@ -230,9 +230,9 @@ class _HeroRow extends StatelessWidget {
       ),
       _KpiCard(
         label: 'Next Payout',
-        value: next != null ? DateFormat('MMM d').format(next) : '—',
+        value: next != null ? '~${DateFormat('MMM d').format(next)}' : '—',
         color: LgColors.textPrimary,
-        footnote: 'next scheduled payout date',
+        footnote: 'estimated next payout date',
       ),
       _KpiCard(
         label: 'Pending',
@@ -344,7 +344,7 @@ class _ScheduleTable extends StatelessWidget {
               [
                 Text(
                   row.date != null
-                      ? DateFormat('MMM d, yyyy').format(row.date!)
+                      ? '~${DateFormat('MMM d, yyyy').format(row.date!)}'
                       : '—',
                   style: theme.textTheme.titleSmall,
                 ),

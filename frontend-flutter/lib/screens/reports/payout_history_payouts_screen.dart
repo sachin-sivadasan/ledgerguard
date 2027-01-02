@@ -87,7 +87,7 @@ class _PayoutHistoryPayoutsScreenState extends State<PayoutHistoryPayoutsScreen>
       title: 'Payout Log',
       breadcrumb: 'Reports › Revenue & Billing › Payout History',
       subtitle:
-          'Every completed payout period — paid earnings by charge month, with available date.',
+          'Every completed payout period — paid earnings by Shopify payout window, with estimated available date.',
       backAction: () => context.go('/reports/payout-history'),
       // scrollable:false — the table owns its own layout: sticky header, scrolling
       // rows, and a fixed footer pager (LgPaginatedTable).
@@ -137,9 +137,7 @@ class _PayoutHistoryPayoutsScreenState extends State<PayoutHistoryPayoutsScreen>
         for (final row in rows)
           [
             Text(
-              row.periodDate != null
-                  ? DateFormat('MMM yyyy').format(row.periodDate!)
-                  : row.period,
+              row.periodLabel,
               style: theme.textTheme.titleSmall,
             ),
             Text('${row.chargeCount}', style: secondary),
@@ -151,7 +149,7 @@ class _PayoutHistoryPayoutsScreenState extends State<PayoutHistoryPayoutsScreen>
             ),
             Text(
               row.availableDateTime != null
-                  ? DateFormat('MMM d, yyyy').format(row.availableDateTime!)
+                  ? '~${DateFormat('MMM d, yyyy').format(row.availableDateTime!)}'
                   : '—',
               style: secondary,
             ),

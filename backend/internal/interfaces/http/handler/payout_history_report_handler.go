@@ -14,21 +14,27 @@ import (
 
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/entity"
 	"github.com/sachin-sivadasan/ledgerguard/internal/domain/repository"
+	"github.com/sachin-sivadasan/ledgerguard/internal/domain/service"
 	"github.com/sachin-sivadasan/ledgerguard/internal/infrastructure/logging"
 	"github.com/sachin-sivadasan/ledgerguard/internal/interfaces/http/middleware"
 	"github.com/sachin-sivadasan/ledgerguard/pkg/apierror"
 )
 
-// periodLayout groups paid earnings by calendar month ("2006-01").
-const periodLayout = "2006-01"
-
 // PayoutHistoryReportHandler serves the "Payout History" report (REPORTS.md —
 // Archetype D, Schedule/Timeline): the historical record of PAID_OUT earnings,
-// aggregated by the calendar month the charge was billed on Shopify (the charge date,
-// NOT the row-ingestion time). It is the completed-payout counterpart to Payout Schedule
-// (which shows only the not-yet-paid PENDING/AVAILABLE earnings). Amounts are net (what
-// the developer received). Mirrors the EarningsReportHandler structure (transactions +
-// stored EarningsStatus, no snapshot).
+// aggregated by the Shopify payout WINDOW the charge falls into (service.PayoutCalculator
+// — see F150), keyed by the charge date (NOT the row-ingestion time). It is the
+// completed-payout counterpart to Payout Schedule (which shows only the not-yet-paid
+// PENDING/AVAILABLE earnings). Amounts are net (what the developer received). Mirrors
+// the EarningsReportHandler structure (transactions + stored EarningsStatus, no
+// snapshot).
+//
+// NOTE (F150 scope): this fixes the report's BUCKETING — which payout period a charge
+// lands in, and when that period's money is estimated to move — not its population.
+// This report still filters on entity.EarningsStatusPaidOut, which nothing in this
+// codebase ever writes (F31, untouched here): EarningsCalculator only ever produces
+// Pending or Available. So this report is correctly bucketed and still empty in
+// practice until F31 is fixed.
 type PayoutHistoryReportHandler struct {
 	txRepo      repository.TransactionRepository
 	appRepo     repository.AppRepository
@@ -48,14 +54,23 @@ func NewPayoutHistoryReportHandler(
 	}
 }
 
-// payoutHistoryRow is one historical payout period (a calendar month of paid earnings).
+// payoutHistoryRow is one historical Shopify payout window (service.PayoutWindow).
 type payoutHistoryRow struct {
-	Period      string `json:"period"`      // charge month, "YYYY-MM"
-	AmountCents int64  `json:"amountCents"` // Σ net paid in the period
+	// Period is the payout window's Label(), "YYYY-MM-DD to YYYY-MM-DD" — NOT a bare
+	// "YYYY-MM" month, because a payout window does not align with a calendar month
+	// (F150). The frontend falls back to displaying this raw string when it can't be
+	// parsed as a month, so this remains backward compatible with existing clients.
+	Period      string `json:"period"`
+	AmountCents int64  `json:"amountCents"` // Σ net paid in the window
 	ChargeCount int    `json:"chargeCount"`
-	// AvailableDate is the latest estimated availability date among the period's charges
-	// ("YYYY-MM-DD", or "" when unset) — EarningsCalculator's ~7-day estimate, NOT
-	// Shopify's authoritative disbursement date.
+	// AvailableDate is the window's service.PayoutWindow.EstimatedPayDate ("YYYY-MM-DD").
+	// Shopify's documented payout calendar (F150), run through business-day math with
+	// NO bank-holiday calendar and NO $25-per-activity-type minimum modeled. It is an
+	// ESTIMATE and a lower bound: the true pay date can be later (a holiday, or the
+	// window's activity-type balance didn't clear $25), never earlier. Always populated
+	// for a real row — a row only exists when at least one charge mapped to this
+	// window, and WindowFor always returns a concrete date, even (nonsensically) for a
+	// missing charge date; see the noChargeDate anomaly log in buildPayoutHistoryReport.
 	AvailableDate string `json:"availableDate"`
 }
 
@@ -134,20 +149,24 @@ func chargeDate(tx *entity.Transaction) time.Time {
 	return tx.TransactionDate
 }
 
-// buildPayoutHistoryReport aggregates PAID_OUT earnings into per-calendar-month payout
-// periods, keyed by the Shopify charge date (see chargeDate). Only PAID_OUT transactions
-// count — PENDING/AVAILABLE (still upcoming) belong to Payout Schedule and are skipped
-// silently by design. Amounts are net (AmountCents = NetAmountCents). Each period's
-// AvailableDate is the LATEST availability date among its charges (EarningsCalculator's
-// ~7-day estimate, not Shopify's actual disbursement date). Rows are sorted by period
-// descending (most recent first). TotalPaid is the sum of all periods; PayoutCount is the
-// number of periods; AvgPayout = TotalPaid ÷ PayoutCount (0 when none).
+// buildPayoutHistoryReport aggregates PAID_OUT earnings into Shopify payout windows
+// (service.PayoutCalculator, F150), keyed by the Shopify charge date (see chargeDate).
+// Only PAID_OUT transactions count — PENDING/AVAILABLE (still upcoming) belong to
+// Payout Schedule and are skipped silently by design. Amounts are net (AmountCents =
+// NetAmountCents). PayoutCalculator.WindowFor is a pure function of the charge date, so
+// every charge date that maps to the same period key (window.Label()) necessarily
+// produces the exact same window — there is no "latest among them" to reconcile; the
+// window is stored once per period and its EstimatedPayDate read straight off it. Rows
+// are sorted by window start descending (most recent first). TotalPaid is the sum of
+// all windows; PayoutCount is the number of windows; AvgPayout = TotalPaid ÷ PayoutCount
+// (0 when none).
 func buildPayoutHistoryReport(ctx context.Context, txs []*entity.Transaction) payoutHistoryReport {
+	calc := service.NewPayoutCalculator()
+
 	type agg struct {
-		amount           int64
-		count            int
-		latestAvailable  time.Time
-		hasAvailableDate bool
+		amount int64
+		count  int
+		window service.PayoutWindow
 	}
 	byPeriod := map[string]*agg{}
 
@@ -161,46 +180,44 @@ func buildPayoutHistoryReport(ctx context.Context, txs []*entity.Transaction) pa
 		cd := chargeDate(tx)
 		if cd.IsZero() {
 			// A PAID_OUT charge with no charge date is a data anomaly; it would bucket
-			// under "0001-01". Count it so the situation is diagnosable rather than a
-			// silent garbage row, but keep the money in (still added below).
+			// under the payout window containing time.Time{}'s zero value (year 1).
+			// Count it so the situation is diagnosable rather than a silent garbage
+			// row, but keep the money in (still added below).
 			noChargeDate++
 		}
-		period := cd.Format(periodLayout)
+		window := calc.WindowFor(cd)
+		period := window.Label()
 		a, ok := byPeriod[period]
 		if !ok {
-			a = &agg{}
+			a = &agg{window: window}
 			byPeriod[period] = a
 		}
 		a.amount += tx.AmountCents()
 		a.count++
 		totalPaidCents += tx.AmountCents()
-		// Track the latest availability date in the period as its representative date.
-		if !tx.AvailableDate.IsZero() && (!a.hasAvailableDate || tx.AvailableDate.After(a.latestAvailable)) {
-			a.latestAvailable = tx.AvailableDate
-			a.hasAvailableDate = true
-		}
 	}
 
 	if noChargeDate > 0 {
-		logging.FromContext(ctx).Warn("PAID_OUT transactions had no charge date (CreatedDate/TransactionDate) — bucketed under 0001-01", zap.Int("count", noChargeDate))
+		logging.FromContext(ctx).Warn("PAID_OUT transactions had no charge date (CreatedDate/TransactionDate) — bucketed under the zero-value payout window", zap.Int("count", noChargeDate))
 	}
 
 	rows := make([]payoutHistoryRow, 0, len(byPeriod))
 	for period, a := range byPeriod {
-		availableDate := ""
-		if a.hasAvailableDate {
-			availableDate = a.latestAvailable.Format(dateLayout)
-		}
 		rows = append(rows, payoutHistoryRow{
 			Period:        period,
 			AmountCents:   a.amount,
 			ChargeCount:   a.count,
-			AvailableDate: availableDate,
+			AvailableDate: a.window.EstimatedPayDate.Format(dateLayout),
 		})
 	}
-	// Most recent period first (period keys are "YYYY-MM", so lexical == chronological).
+	// Most recent window first, by window start date (captured per-row in byPeriod so we
+	// don't have to re-parse the Label() string back into a time.Time).
+	starts := make(map[string]time.Time, len(byPeriod))
+	for period, a := range byPeriod {
+		starts[period] = a.window.Start
+	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		return rows[i].Period > rows[j].Period
+		return starts[rows[i].Period].After(starts[rows[j].Period])
 	})
 
 	payoutCount := len(rows)
